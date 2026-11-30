@@ -112,3 +112,5 @@ projects v2 的专属测试可以用 `assertion_helpers` 将自己负责的某�
 有效输入证据保留配置选定的 `chrono-effective-inputs/v1` 或 `v2`。新生产者设置 `identity_schema: "chrono-effective-input-identity/v2"`，身份是对三项数组 `[identity_schema, schema, endpoints]` 做 RFC 8785 JCS 后的 SHA-256。文件长度从 0 到 9007199254740991 使用 JSON 整数，更大的 u64 使用无前导零的十进制字符串。收集和项目投影先核对原身份，再为筛选后的端点计算同版本的身份。清单中没有 `identity_schema` 时，读取器按旧版 JCS 验证安全范围内的长度。超出该范围的旧记录需要用原始留存输入重新生成。
 
 FILEMAP 的计划和逐操作 `timeout_seconds` 可直接读取正 u64 整数。大于 9007199254740991 的值也可登记为无前导零的十进制字符串，用于需要 JCS 登记摘要的本地 worktree。更换文件中的表示后，请从固定源重新生成计划和回执。
+
+新功能或公开行为变化在实现 PR 中同步更新对应条款及验收依据。可按稳定 ID 查阅依赖及已登记的版本记录。[本产品规范](spec/catalog.json) · [版本与发布规范](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/versions.md)
