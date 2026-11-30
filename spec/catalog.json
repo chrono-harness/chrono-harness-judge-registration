@@ -339,9 +339,10 @@
       "requirement": "judge-registration/linux-arm64-release",
       "tag": "v0.1.19",
       "change": "added",
-      "state": "planned",
+      "state": "ready",
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/152"
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/152",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/actions/runs/46469756999"
       ]
     }
   ]
