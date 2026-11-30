@@ -1,140 +1,17 @@
 {
-  "schema": 1,
+  "schema": 2,
   "repository": "chrono-harness/chrono-harness-judge-registration",
   "requirements": [
     {
-      "id": "judge-registration/section-3",
-      "title": "3. 登记格式与字段合同",
-      "requires": [],
-      "text": "## 3. 登记格式与字段合同\n\nConfig 接受明确的 `schema_version: 1 | 2 | 3 | 4`；projects 接受 1／2，judges 使用 1，当前 FILEMAP／workflow 使用 2。Config v2／v3／v4 要求每个外部输入声明存在或缺失，v1 保留仅摘要的原含义。每份登记都有 `status: \"proposed\" | \"active\"`。候选读取器只按明确的解释约定读取固定历史 v1 数据。\n\n当前五份均为 proposed；`config.enforcement` 为 `not-implemented`。启用前由 AI 对宿主定义的治理／输入范围作负责的 declared-complete 工程声明，补齐该范围的实际输入、依赖、绑定、两端快照、二进制 SHA-256 和全部必需判官，再改为 active/enabled。判官核验声明引用、身份、快照和观察到的操作；普通 full check 不要求证明所有隐藏输入不存在，也不要求 VM 或 OS 隔离。\n\n已知缺输入、未解决的必需依赖、缺绑定／快照及漂移仍须失败，不能以声明或手写成功清除。null 摘要只允许 draft；不能被解释为“任意二进制都已通过验证”。类型表按各登记的现役 schema 描述；registration 严格验证结构。明确支持的历史 scoped 遗留项先由候选解释器转换并保留原始事实（见 §14），不作为第二套当前登记。对象未列出的字段、重复 JSON key、重复 ID、悬空引用由 registration 判官报错。\n\n路径是仓库根相对 UTF-8 POSIX 路径，不含 `..` 或隐式 glob；environment.inputs.location 可显式指定外部绝对路径。所有文件逐个登记；目录条目只用于明确生成物，不允许替代源文件登记。\n\n| config 字段 | 类型与约束 |\n| --- | --- |\n| runner | `{path, version, sha256}`；path 为指定入口，sha256 为 64 位小写 hex 或 draft null |\n| registries | judges/projects/filemap/workflow 四个唯一 JSON 路径 |\n| canonical_check | v1–v3 `{operation, argv: string[]}`；v4 增加 `profile`、可选独立 `initial_profile` 和 `inputs.local/ci` actions `{operation,tool,argv}`；唯一 `validate.delta` 路由 |\n| tools | `{id, program, resolution, version_argv, expected_version}[]`；版本为字符串，draft 可为 null |\n| facts_git | config v3/v4 必填 `{tool, input, guard?}`，前两项分别引用唯一 tools 与 present 文件输入；可选 guard 见下；v1/v2 不接纳此字段，包括 null |\n| environment | `{inherit: string[], values: object, inputs: object[]}`；v4 可加 `credential_environment: string[]`，声明仅用于输入取得、不转发给 Git／判官的 inherit 凭据；v1 输入 `{id, location, sha256}`，v2/v3/v4 输入为 `{id, location, presence: \"present\", sha256}`、`{id, location, presence: \"absent\"}` 或下述运行时来源；变量及输入文件白名单 |\n| input_closure | `{status: \"incomplete\"\\|\"declared-complete\", unresolved: string[], bindings?: {id, consumer, kind, inputs: string[]}[], coverage?: object}`；`bindings` 仅为 config v3 的显式白名单，工程声明不是完备性证明 |\n| protocol | `{id, timeout_seconds, stdout_limit_bytes, encoding}`；正整数限制、UTF-8 |\n| semantic_fields | `{path, pointers: string[], on}[]`；语义字段分类，见 §8 |\n| artifacts | `{path, owner, kind, tracked: false}[]`；明确生成目录白名单 |\n| enforcement | `not-implemented` 或 `enabled`；proposed 不产生通过报告 |\n\ntools 的 `resolution` v1 仅有 `PATH-once`：只解析登记的 program 一次，报告绝对路径、文件摘要和版本输出；不搜索其他同类工具作为替代，不自动纠正版本不匹配。Config v3 在读取 Git 对象前，从显式 candidate 配置绑定 `facts_git`；该配置的原始字节随后必须与固定 candidate 中的 blob 相同。\n\ntool 的 program 按已声明 PATH 或显式路径解析，input.location 必须指向同一执行物，present 摘要先于任何启动核验，expected_version 必须为非空字符串并匹配 version_argv 的实际 UTF-8 stdout（只去末尾空白）。相同 candidate 绑定读取 base 与 candidate，不启动 base 工具。\n\n每次进程使用清空后重建的登记环境及 protocol 的时间／输出上限；显式 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 因重定向 checkout 而拒绝。进程前后核配置、绑定路径与执行物摘要，保留原始输出字节、摘要、退出和边界失败。完整请求及消费者报告通过 `git_facts` 传递观察结果；下游核对绑定和环境，缺失或不符不得回退 环境中的未绑定 Git。执行前的失败以 `E_GIT_FACTS` 携观察返回；尚未启动的进程不伪造回执。\n\n完整调用、initial inventory 和输入 capture 共用该读取器；initial 仍不裁决 DELTA。Config v1/v2、仍有使用方的未绑定 library facts API、scoped CI 与旧版事件准备保持各自合同。库中的索引标记由 `Reader::index_flags` 读取，快照统一通过 `Reader::export_limited` 导出，调用方明确传入容量上限。详见 [Git 事实绑定](docs/git-facts.md)。此绑定不证明 Git 配置、解释器、动态库、OS、委托工具及其它实际输入已完整登记，也不证明无并发瞬时变化或本地/CI 同判。\n\n独立 `facts_config`、完整 `--config`、initial `Profile.host_config`、输入 capture、\nscoped 的可选 `registration_config` 及 full-CI `check_config` 均可显式指向\n`chrono-git-configs/v1`。其唯一数据字段 `platforms` 逐项登记执行二进制的 Rust\n`OS-ARCH` 到完整 v3 Git 配置路径的映射。无匹配平台即拒绝，不探测可用工具、不推断\n语言或目录；各平台文件仍由宿主明确登记。选择器及目标均为 `.chrono-harness/` 下的\n字面相对路径，拒绝链接、自引用、嵌套选择器和旧版目标。\n\nGit 配置的选择器版本由同源 Verus 判定：只有全文为 `chrono-git-configs/v1`、`v2` 或 `v3` 的对应完整标识才是选择器。解析入口拒绝同一前缀下的其他标识；无字符串标识或不同前缀按直接配置处理。v2／v3 使用执行物身份，只有 v3 另读登记路径。选择器目标必须为直接 v3 或 v4 配置，且不得含 `schema` 键，即使该键值为 null。\n\n固定端点读取器独立按各自 commit 解析 entry 与 selected target，并在 registry snapshot中按真实路径保留 selector、target 和五份 status-bearing registry 的原字节和值；不把target JSON 别名到 selector，也不把 candidate target 套到 base。\n\n执行物身份选择器的目标匹配由同源 Verus 判定。已绑定读取先选本端数组中首个完整摘要匹配；仅在没有摘要匹配时，才选首个完整登记路径匹配。打开现役执行物时只匹配实际文件的摘要，没有路径回退。没有匹配项时保留各入口的原错误。\n\n请求、registrationview（选择器模式版本化为 `chrono-registration-view/v2`）、历史 decode（选择器输入版本化为 `chrono-historical-decode/v3`）、FILEMAP provenance、mixed documents 与 workflow checks 同时保留原始 entry identity、effective target identity 和结构化 selector binding，缺失、替换或漂移均拒绝。\n\n从已捕获的登记值恢复执行物身份选择器时，Verus 要求平台登记的配置路径中恰有一项存在于该快照。成功保留该项的完整路径，零项或多项都拒绝；此选择只观察快照，不读取现役执行物。\n\nGit facts 仍按原合同绑定 candidate，历史 endpoint 只读固定对象，不执行历史工具。选中输入快照使用版本化 `chrono-input-snapshot/v3` 绑定 entry、effectivetarget 与 selector；direct v1/v2/v3 和旧快照语义保持不变。\n\n本地与 CI 使用同一 唯一登记入口 argv，routes 仍登记稳定 entry；直接目标 argv\n替换被拒绝。不同平台选中不同政策，实际生效输入就不同，不能据此声称同判。完整宿主启用、可搬运的 initial 判官绑定、完整有效输入、原生 full 派发、Rust 实现的形式化对应及完整 SPEC 仍未完成。旧直接配置保留原义。\n\nConfig v3 可在 facts_git 中采用 `guard: {schema: \"chrono-git-inputs/v1\", inputs: string[]}`。非空 inputs 逐项引用唯一 environment.inputs 文件 ID，拒绝重复、未知引用和未绑定摘要；present 必须匹配 SHA-256，absent 必须实际缺失，目录、符号链接、IO 错误不作缺失。\n\n读取器在第一次版本探测前及每次 Git 调用前后检查这些宿主指定输入；失败不得继续读取对象或 fetch，已运行的子进程保留原始输出与退出。下游请求须绑定相同的初始核验结果。Git 配置、include、解释器或库是否完整仍由宿主显式登记；不扫描或添加输入，不自动解析worktree 元数据位置。省略 guard 保持旧 v3 语义与报告形状，历史配置不补写。\n\n具名 inputs 观察使用 chrono-git-inputs-result/v1，保留实际文件身份／缺失与completeness_proven=false；前后观察不证明瞬时并发隔离、完整输入或确定性同判。\n\n当前宿主显式登记 Cargo、harness 工具和各自实际使用的工具版本合同；尚未具备 Cargo／SDK 输入及其依赖的完整性。换工具链由 AI 显式更新登记，声明版本不代替实际版本观察。`argv` 是原始参数数组；只对注册的整参数占位符 `{base}`、`{candidate}` 做替换。\n\n没有 shell 插值、模板语言或依据当前目录猜测 manifest 的行为。只继承 environment.inherit 逐个列出的变量，缺值记录为 absent，values 显式覆盖。inputs 为逐文件登记的有效输入，ID 唯一。v1 及 v2 present 的摘要 null 仍仅表示未绑定草稿；不得解释为缺失。v2 absent 禁止携带摘要；缺失不同于空文件。v2 快照保留实际 `{absent:true}` 或文件内容身份，判官核对登记与两端快照，并在操作前后核候选路径。\n\n目录、符号链接、权限及 IO 错误不作缺失；路径祖先也不得是符号链接。历史缺失只从保留快照读取，不重读今天的路径。报告绑定实际值，不自动读取 dotenv。\n\nConfig v2 可用于两端均采用该合同的宿主，也可经 workflow v3 显式版本选择的宿主 decoder 从 v1 迁移。v1→v2 仍须 §6 的实际转换及兼容测试；支持读取 v2 本身不证明已有宿主升级成功。文件状态变化通过 input 节点的显式边传播；没有边不推断消费者。捕获成功不是治理成功，缺失检查不是输入及其依赖的完整性或并发隔离证明。外部输入须保留两端快照，变化通过登记的存在状态或摘要进入提交 DELTA；磁盘值不符或快照缺失报输入不足，不隐式扩展 DELTA。\n\nPATH 用于一次解析具名工具，HOME/CARGO_HOME/RUSTUP_HOME 用于已声明的工具链运行；完整输入范围包括实际 cargo/rustc、编译器后端、链接器、SDK、目标库和所读配置文件，包括 HOME/CARGO_HOME 下配置、rust-toolchain、间接依赖、fixture、外部数据及环境变量。会影响裁决的随机种子、时钟值、网络响应和超时/资源条件也须显式固定并登记为有效输入。\n\n文件输入用 FILEMAP 或 environment.inputs 登记；后者以 input:<id> 显式连接消费者，不推断边。宿主实际采用状态与缺口归 docs/spec-coverage.md 及现役输入登记；不能从已有输入数量推出完整闭包。补齐宿主声明范围内的工具、输入、关系与证据后才可声明 declared-complete，unresolved 必须为空。declared-complete 是可信 AI 对该范围承担责任的工程声明；真实工具链、SDK、配置及其它已知适用输入义务仍保留。\n\n判官不自动发现隐含依赖，声明通过不证明普遍输入完备。Config v3 可额外登记 `input_closure.bindings`：每项必须有唯一 `id`、可执行消费者`project:<id>`、`script:<id>`、`test:<id>` 或 `judge:<id>`、非空 `kind` 以及非空`inputs`。\n\n`inputs` 只能逐项引用已登记的 `tool:<id>`、`input:<id>` 或`environment:<name>` 节点；未知节点、错误种类或悬空引用由 registration 报`E_REFERENCE`。v1/v2 拒绝该字段。\n\nbindings 只记录 AI 明确选择的关系，registration不扫描目录、语言、命令、manifest 或工具链来补齐依赖，也不把登记成功解释为现实中没有遗漏输入；声明范围的登记就绪由 `status`、`unresolved` 和各消费者的实际证据共同决定。\n\nConfig v3 可显式采用版本化 `input_closure.coverage`，合同为`{schema: \"chrono-input-coverage/v1\", required: [{consumer, domains: string[]}], rows: [{consumer, domain, state, bindings: string[], reason}]}`。`required` 非空，逐个列出可执行消费者及非空的宿主自定义输入域；rows 必须恰好覆盖这些消费者／域组合一次。\n\n缺行、多行、未知域、重复域、错误消费者、未知 binding 和空 reason 均报错。`bound` 和 `absent` 要求非空 bindings，每个 binding 同属该消费者且有非空 inputs；一个 binding 可以关联多个域。`absent` 只接受显式缺失文件输入，实际存在状态仍由两端快照及操作前后输入核验裁决。`not-applicable` 与 `unresolved`不携带 bindings，前者是 AI 的适用性声明，后者明确缺证。\n\n采用 coverage 且声明`declared-complete` 时，每个 binding 至少被一行覆盖且不能有 unresolved 域。域名由宿主登记，例如 compiler-library、SDK、network、clock 或 randomness；判官不猜项目语言、工具链或读取行为来补域。省略 coverage 保持既有 v3 含义；v1/v2拒绝此扩展，旧二进制拒绝未知扩展。候选判官读取未采用扩展的历史快照，无需重写历史。\n\n通过后产生 `chrono-input-coverage-result/v1`，保留完整声明与 `scope: declared-domains`、`completeness_proven: false`；它证明登记的对应关系和已核验输入状态，不证明没有未登记域或任意程序的读取闭包。完整有效输入、并发一致性和本地／CI 同判仍需实际消费者证据。未知或已知缺失项返回 E_INPUT_UNDECLARED / E_EVIDENCE_UNRESOLVED；登记有效不证明真实输入完整。\n\n| projects 字段 | 类型与约束 |\n| --- | --- |\n| owners | 唯一 owner ID 数组，包括无编译项目的 repository owner |\n| projects | `{id, kind, actions, test_project?, tests_for?, manifest?, lockfile?, root?}[]`；三个 legacy 路径均可省略 |\n| kind | `production` 或 `test`；production 必有 test_project，test 必有 tests_for |\n| actions | 非空的显式具名方法对象；方法名不限定语言或活动；每项 `{operation, tool, argv}`。测试的 `execute` 是其执行入口合同 |\n| scripts | `{id, path, test_script, actions}[]` 或 `{id, path, tests_for, actions}[]` |\n\n每个 production 与一个 test 双向一一对应，test 不再要求递归配一个 test。脚本以同样的一对一关系单独登记，不为它创建虚假的编译项目。operation 在全部 actions 与 canonical_check 中唯一；同名不同参数也属于重复方法。宿主可以没有 manifest、lockfile、统一 source root 或编译输出目录。可选 legacy manifest/lockfile 只是显式归属的 opaque 文件引用；root 不授予内容或输出推断权。\n\n通用 projects 判官检查一对一配对、显式测试边、实际文件归属与声明产物目录的隔离，不解析语言文件，也不根据路径猜 `target/`。产物登记变更与删除按两端显式 owner 唤醒对应 project/script，再沿 FILEMAP 边选择测试。构建、测试依赖只由 FILEMAP 提供。宿主采用的语言工具须消费显式政策与既有边，不能补登记或选测试。\n\n脚本、fixture、环境文件和生成器输入都必须逐个登记依赖，不能按目录名猜测试集。\n\n生成器自举 init/generate 通过已登记 cargo 工具的 `run --locked --manifest-path ... -- ...` 调用，argv 显式指定本仓宿主根 `.`，init 不传材料路径以保留已有定制；首次采用内嵌精选核心与空上下文。不新增工具发现或路径模板。任意外部宿主直接用 §16 的 CLI。\n\n| FILEMAP 字段 | 类型与约束 |\n| --- | --- |\n| cost_models | 成本 ID → `{cpu_ms, wall_ms, peak_rss_bytes, io_bytes, basis}` |\n| files | `{path, owner, surface, cost, edges: Edge[], symlink?, projection?}[]`；每路径恰好一次 |\n| symlink | 可选字面相对目标字符串；登记实际链接身份，不能按解析后相等放宽字面目标 |\n| projection | 可选 `{sources: string[], producer, scope}`；sources 为完整显式已登记源路径（manifest/catalog/file 源），producer 为已登记 project 节点；scope 为 `managed-block`（块外归宿主）或 `whole-file`。这是 proposed 形状扩展，不自动执行 |\n| surface | `product / test / documentation / membership / instruction-policy / judge-policy / judge-implementation` |\n| Edge | `{kind, to}`；from 隐含为 `file:<path>` |\n| project_edges | `{from, kind, to}[]`；显式项目/脚本/外部输入关系 |\n| execution_plans | FILEMAP v2：`test:ID` → `{operations: string[], timeout_seconds, output_limit_bytes, operation_bounds?}`。可按已列操作 ID 另给完整正值 `{timeout_seconds, output_limit_bytes}`，输出不得超过 64 MiB；缺项沿用默认值，映射缺失／空时保留历史序列化。操作 ID 有序、非空、唯一，必须含测试 execute。启动前，共享操作顺序和实际上限必须一致 |\n| execution_scheduling | FILEMAP v2 可选：`{max_running: positive integer, resources: string[], claims: {operation: {resources: string[], outputs: artifact-path[]}}}`。每个参与操作都须声明 claim，空列表也要写明；计划外真实生产操作也可声明，但仍须通过唯一方法、资源与产物核验，声明不选择或启动操作。资源独占，输出命名空间不得重叠。省略保留串行计划身份 |\n| test_costs | `{test, cost}[]`；每个可执行测试项目或脚本有成本引用 |\n\nsymlink/projection 是明确的文件表示及所有权说明，不自动增加编译或测试执行边。\n本仓 AGENTS 的 symlink 恰为 CLAUDE.md，CLAUDE 的受管块与登记的英文 Markdown/skill 由 instructions 从宿主 manifest/catalog 产生；\n框架资产的编译边、资产传输测试边和源/目标读取的 runtime-input 边另行显式登记。\n这些 FILEMAP 扩展仍属 proposed；专用生成器 manifest 的实际链接/源校验不等于通用 FILEMAP 判官已实现。\n\n图节点 ID 使用 `file:<path>`、`input:<id>`、`tool:<id>`、`environment:<name>`、`project:<id>`、`script:<id>`、`test:<id>`、`judge:<id>`。工具和环境记录必须显式连接消费者；不推断执行依赖。input 节点引用对应状态的 environment.inputs；其边在 project_edges 显式列出，变化也成为种子。环境变量及其他非文件输入以显式快照文件登记；两端值无法保留/比较时属于输入不足。\n\ntest 节点指向登记项目的 execute 操作或脚本的测试操作，不是猜出的测试函数。每个 owner、cost、节点及操作引用必须存在；同一文件不能由两个项目隐式共享。成本数字为非负估计，未知为 null，basis 必须解释来源；禁止把 null 当作 0。所有项目都可通过登记演进，无固定项目数量上限；拆分项目时同时迁移归属与测试边。\n\n| judges 字段 | 类型与约束 |\n| --- | --- |\n| migration_validator | candidate 中负责迁移证据的判官 ID；当前草案为 workflow |\n| judges | `{id, executable, version, sha256, argv, selector, after, modes}[]` |\n| selector | v1 使用 `every-delta`；仍然只检查该次 DELTA，不扫描裁决全部历史 |\n| after | 必须存在的判官 ID 数组；有向无环，稳定 ID 顺序打破并列 |\n| modes | v1 仅 `evaluate`；candidate 判官读取两端事实，见 §6 |\n\n默认二进制路径为 `.chrono-harness/bin/chrono-judge-<id>`。七个判官均有范围有限的实现，完整宿主启用仍未完成，见 [workflow 证据](docs/workflow.md)。每个 ID 实现时才创建并登记 `judge-<id>` 与专属 `judge-<id>-tests`，独立 manifest/lockfile/target。\n\n七对判官项目分别编译测试，不由一个总判官二进制耦合；当前存在 runner、judge-registration、judge-filemap、judge-routes、judge-projects、judge-cost、judge-mixed、judge-workflow、judge-ci、ci、instructions 及各自测试，不创建空判官项目。第三方程序可改成自己的 executable/argv，但宿主调用声明仍位于 `.chrono-harness/`。\n\n| workflow 字段 | 类型与约束 |\n| --- | --- |\n| target_branch / feature_prefix / integration_prefix | 分支名与前缀，当前 dev / feature/ / integration/ |\n| staleness | `{max_behind_commits, max_age_hours, combine: \"any-exceeded\"}` |\n| stability | `{id, paths: string[], tests: string[], reason}[]`；精确路径 |\n| semantic_changes_require_integration | bool；当前 true |\n| mixed_change | `{level: \"warning\", code, requires_acknowledgement: false}` |\n| integration | `{tests, bind, evidence}`；精确绑定字段与状态目录路径 |\n| retirements | `{kind, id, replacement: string|null, reason}[]`；显式退出/迁移事实 |\n| historical_profiles | workflow v2 保留具名 FILEMAP v1 profile `{id,filemap_version,profile_path,script,test,mappings,legacy_records,ambiguities}`；v3 也接受 `{id,from_versions,to_versions,script,test,mappings,legacy_records,ambiguities}`。两份版本映射均须明确列全五登记（`config,filemap,projects,judges,workflow`），两端版本精确相符且恰有一个匹配 profile 才能选中 |\n| historical_profiles.method_replacements | workflow v2／v3 可选的明确 `{from,to,reason}` 行。每个方法有精确 `{owner,operation,tool,argv}`，须对应一个原 legacy action 和一个当前方法，operation ID 相同，并明确映射所有者变化。重复、未变、过期或未用声明均失败；省略则保留原独立严格旧方法合同。原定义和操作义务保留，不推断语义等价。这是 beta.13 后的源码扩展，见 docs/workflow.md |\n| migrations | `{from_version, to_version, script, test, mappings, reason}[]`；mappings 为旧/新记录 ID 对 |\n\n本节每份文件有共同 schema_version/status，表格列出其余字段；不另设未登记的规则文件。版本选择合同只登记需要执行哪个 candidate decoder，不推断宿主结构、语言或迁移算法。v3 的版本选择会给 decoder 传原始登记及字节、candidate 登记和所选 profile；原始 config不得被历史视图改写，旧输入快照仍按旧版本及其原始摘要核验。配置 v1→v2 可用此合同验证宿主登记的转换及兼容测试，v1 的 `sha256:null` 仍是未绑定而非缺失。\n\n实际转换收据与同一专属测试的执行结果均须通过 workflow 验证，版本声明本身不认证兼容。指令生成专用 manifest 使用 §16 的独立合同，没有 active/proposed 状态，不参与判官启用。登记的语法/引用约束也由 registration 判官实施；runner 只负责 JSON 传输与协议解析。配置不可解析、进程无法启动等基础故障是运行时错误，不是一个未声明的业务判官。\n\n",
-      "origin": [
-        221,
-        373
-      ]
-    },
-    {
-      "id": "judge-registration/section-6",
-      "title": "6. 登记变化、移除与演进",
-      "requires": [],
-      "text": "## 6. 登记变化、移除与演进\n\n登记自身也是代码数据，其 A/M/D 进入 DELTA；不使用 candidate-only 图或“最后配置赢”。FILEMAP 新增文件行、调整 owner、登记实际 build 输入/测试边是 membership 变化。引用目标删除后仍存在的消费者报 `E_DANGLING_EDGE`；AI 修改消费者或明确登记迁移。删除测试项目必须同步迁移生产项目的专属测试及执行边，不能留下一个无测试项目。合法同时删除生产项目与其测试时，workflow.retirements 明确列出二者及原因。\n\n旧测试计入 `retired_tests` 和成本影响；不存在的候选测试不被误标为已执行。旧测试若无合法 retirement 或 replacement，返回 `E_REQUIRED_TEST_REMOVED`。替代测试必须在 candidate 真正执行，旧成本依然可见；同一方法不永久冻结项目结构。\n\n删除/替换判官要登记 `kind: \"judge\"` 的 retirement、replacement 或 null 和原因。只执行 candidate 指定的当前判官，以 evaluate 模式按新政策判本轮 DELTA。candidate 的 migration_validator 消费 registration/filemap/cost 的结果，核对 base 登记、旧边、成本、retirement/replacement、迁移映射与 integration 证据；旧谓词不永久生效。\n\nbase 只提供历史事实，不启动旧判官，也不要求取得、重建或用适配器包裹失效旧执行物。当前验证器可自主替换；其自身替换同样保留两端证据并经过新候选的 integration 验证。不自动下载猜测的插件、不把未知删除当“关闭成功”；有意规则调整是正常自主工程动作。\n\nschema 版本变更要登记当前替代：旧/新版本、受影响消费者、记录变化与删除原因。无需维持旧接口、旧格式执行或配对历史兼容测试；验证当前合同的成功、失败和边界行为。workflow.migrations 保留版本、mappings 和 reason；仅实际数据转换时成对登记 script/test，二者必须引用已登记脚本。mappings 元素为 `{from, to}`，from/to 可为 null 表示新增/删除，但不能同时为 null；删除原因放同条 reason。\n\n仅现役消费者确需转换已有数据时才登记一次性迁移及其行为验证；不为历史兼容创建脚本或适配器。candidate 按当前合同读取固定基线所需事实，保留原始记录、变化与摘要；缺失必要事实明确失败，不落回默认配置。新判官 ID、项目、语言和适配器都经白名单扩展；runner 无需知道当前项目全集。\n主机／构建环境 policy 也遵守同一移除合同：当其真实消费者退休、迁移到 CI 在线观察或可移植合同，或审计确认只重复 CI 信息时，candidate 必须同时登记 policy retirement、替代来源、受影响消费者、删除原因和迁移验证。迁移验证核对新来源的实际消费及报告，不执行旧 host snapshot 判官；旧快照只在仍有明确保留根时暂存于 state／artifact。没有替代来源且仍是必需输入时报告 `E_INPUT_UNDECLARED`，不能用删除文件假装问题解决。\n\n同一合同适用于所有对象：功能、字段、输入、依赖、测试、脚本、判官、CI job、缓存、报告、文档和生成投影失去必要性链终点时，登记 `retirement` 或删除，并同步移除唯一依赖边、消费者和保留条件。不能因为对象仍有引用、已经写入历史、曾经通过 CI 或删除会降低图指标，就把它继续当作必需；引用本身是待迁移关系，不是必要性证明。\n\n\n",
-      "origin": [
-        604,
-        621
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-002",
-      "title": "未登记新增／ignored 脏文件",
+      "id": "judge-registration/candidate-migration-validation",
+      "title": "用候选验证器核对历史迁移",
+      "behavior": "在替换判官或迁移 schema 时，由本次 migration_validator 按固定历史事实、转换证据和 integration 结果执行 evaluate。",
+      "acceptance": [
+        "旧二进制缺失、已失效或不能读取新 schema 时，原事实仍可按已登记转换核验；缺少必要旧原件时报未决。"
+      ],
       "requires": [
-        "judge-registration/issue-45"
-      ],
-      "text": "| 新文件 A 未登记，包括未跟踪/被 ignore 文件 | E_UNREGISTERED 或 E_SNAPSHOT_DIRTY；非零 |\n",
-      "origin": [
-        1117,
-        1117
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
-        "https://github.com/chrono-harness/chrono-harness-worktree/issues/48#issuecomment-7162004548"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-007",
-      "title": "合法退役",
-      "requires": [
-        "judge-registration/issue-46"
-      ],
-      "text": "| 删除生产项目与专属测试且有合法 retirement | retired 可见，剩余引用闭合；不假称旧测试已执行 |\n",
-      "origin": [
-        1122,
-        1122
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/46",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/46#issuecomment-7162816525"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-008",
-      "title": "移除必需测试",
-      "requires": [
-        "judge-registration/issue-46"
-      ],
-      "text": "| 删除仍需测试、缺 replacement | E_REQUIRED_TEST_REMOVED |\n",
-      "origin": [
-        1123,
-        1123
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/46",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/82#issuecomment-7162989638"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-010",
-      "title": "manifest 依赖未声明",
-      "requires": [
-        "judge-registration/issue-45"
-      ],
-      "text": "| 修改 manifest 且发现依赖未登记 | E_DANGLING_EDGE / E_INPUT_UNDECLARED；不自动补边 |\n",
-      "origin": [
-        1125,
-        1125
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45#issuecomment-7163209390"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-011",
-      "title": "已知缺输入／必需依赖未解决",
-      "requires": [
-        "judge-registration/issue-45",
-        "inputs/issue-15",
-        "judge-projects/issue-22"
-      ],
-      "text": "| 声明范围内 fixture/间接/环境/外部输入已知缺登记或必需依赖未解决 | 输入/证据不足；不因图闭合假称完整，不推断边 |\n",
-      "origin": [
-        1126,
-        1126
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
-        "https://github.com/chrono-harness/chrono-harness-inputs/issues/15",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45#issuecomment-7164447367"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-027",
-      "title": "暂存／未暂存／未跟踪",
-      "requires": [
-        "judge-registration/issue-45",
-        "ci/issue-11"
-      ],
-      "text": "| 暂存/未暂存/未跟踪非生成物变化 | E_SNAPSHOT_DIRTY，不偷偷只判 committed 子集 |\n",
-      "origin": [
-        1142,
-        1142
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
-        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
-        "https://github.com/chrono-harness/chrono-harness-ci/issues/11#issuecomment-7162048994"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-032",
-      "title": "候选迁移验证",
-      "requires": [
-        "judge-registration/issue-46",
-        "judge-registration/issue-45"
-      ],
-      "text": "| 替换/退役判官，旧二进制缺失、崩溃或不支持新 schema | 当前 migration_validator 核对保留的旧事实与迁移证据；candidate evaluate + integration，无旧执行前提 |\n",
-      "origin": [
-        1147,
-        1147
+        "judge-registration/retirement-mapping",
+        "judge-registration/snapshot-input-drift"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/46",
@@ -143,129 +20,15 @@
       ]
     },
     {
-      "id": "judge-registration/scenario-068",
-      "title": "仅测试或假想未来消费者",
+      "id": "judge-registration/changed-consumer-validation",
+      "title": "定位变更后失配的使用方",
+      "behavior": "对本次变更实际影响的消费者核对登记、退役状态及已有调用证据。",
+      "acceptance": [
+        "缺登记、已退役或实际调用不符时报告具名使用方和对应引用，只阻断依赖该证据的结论。"
+      ],
       "requires": [
-        "judge-registration/issue-47"
-      ],
-      "text": "| 新功能仅有专属测试、文档配方或臆想的未来调用 | 不作为功能交付；先核真实现存问题与消费者，必需中间实现随实际接入一起验收 |\n",
-      "origin": [
-        1183,
-        1183
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-069",
-      "title": "明确外部消费者",
-      "requires": [
-        "judge-registration/issue-47"
-      ],
-      "text": "| 消费者在外部仓库或真实用户操作中 | 显式登记身份、固定版本、实际入口、输入输出用途与接入证据；证据不可取得不伪造消费或成功 |\n",
-      "origin": [
-        1184,
-        1184
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7130028750",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22#issuecomment-7129685446"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-070",
-      "title": "任一对象缺少当前必要性链终点",
-      "requires": [
-        "judge-registration/issue-47"
-      ],
-      "text": "| 任一功能、字段、依赖、脚本、判官、CI job、缓存、报告、测试或文档无法追溯到当前必要性链终点 | AI 保留未解决结论；不实现、不激活、不加入构建／CI／保留，已有对象走 retirement／迁移 |\n",
-      "origin": [
-        1185,
-        1185
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-071",
-      "title": "仅以未来用途／审计方便／一致性／一次绿色证明必要性",
-      "requires": [
-        "judge-registration/issue-47"
-      ],
-      "text": "| 必要性只写“未来使用”“方便审计”“保持一致”或只引用一次 CI 绿色 | AI 继续追问当前消费者、失败影响和可观察验收，不能以登记齐全代替必要性 |\n",
-      "origin": [
-        1186,
-        1186
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7161366807"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-072",
-      "title": "有真实消费者但中间依赖缺必要性链",
-      "requires": [
-        "judge-registration/issue-47"
-      ],
-      "text": "| 对象有真实消费者但中间依赖没有独立必要性链 | 沿消费者分支补齐生产者、输入、输出用途和终点；链条未闭合前保持 unknown，不假称完整 |\n",
-      "origin": [
-        1187,
-        1187
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-073",
-      "title": "专属测试成为无产品／接口／SPEC 终点功能的唯一理由",
-      "requires": [
-        "judge-registration/issue-47"
-      ],
-      "text": "| 专属测试是某功能唯一所谓消费者，但没有产品、外部接口或当前 SPEC 终点 | AI 核查真实终点；测试不能单独赋予无用途功能交付资格 |\n",
-      "origin": [
-        1188,
-        1188
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-074",
-      "title": "必要性终点的身份／版本／入口／证据不可取得",
-      "requires": [
-        "judge-registration/issue-47"
-      ],
-      "text": "| 必要性链终点的消费者身份、版本、入口或证据不可取得 | 保留 `unknown` 和原始缺证；不转为 active，不新增替代机制或人工确认门 |\n",
-      "origin": [
-        1189,
-        1189
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
-      ]
-    },
-    {
-      "id": "judge-registration/scenario-075",
-      "title": "受影响消费者缺失／退役／不符",
-      "requires": [
-        "judge-registration/issue-47",
-        "judge-registration/issue-46"
-      ],
-      "text": "| 受影响功能的消费者缺登记、已退役或实际调用不符 | 对该 DELTA 报具体登记／引用／证据错误；保留未验证边界，不自动猜消费者或全仓判红 |\n",
-      "origin": [
-        1190,
-        1190
+        "judge-registration/consumer-gap-diagnostics",
+        "judge-registration/retirement-mapping"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
@@ -274,61 +37,291 @@
       ]
     },
     {
-      "id": "judge-registration/section-registry-boundaries",
-      "title": "登记和固定版本的兼容边界",
-      "requires": [],
-      "text": "registration 负责严格当前 schema、受影响引用、固定快照、登记就绪、所供保留输入验证及有限历史解码；filemap 负责显式类型化 DELTA 并集、记录、因果影响及必需测试事实；routes 负责唯一登记方法、有序计划、单次工具绑定和回执比较；projects 负责受影响双向配对、显式所有权／输出隔离、真实执行、依赖阻断和必需替代执行。通用核心没有语言或目录专用语义。这些项目及专属测试各有独立 manifest、lockfile、target。\n\n",
-      "origin": [
-        1245,
-        1246
-      ]
-    },
-    {
-      "id": "judge-registration/section-type-proof",
-      "title": "登记类型与边端点范围",
-      "requires": [],
-      "text": "实际登记的八种 NodeKind 由同源 Verus 拥有，复制与相等保全变体身份。\nFILEMAP 的五种边必须通过同源 Verus 的完整起点／终点类型关系；独立表覆盖全部320种组合，\n包括 Script 可作 build／runtime／test 输入起点而不能作 judge-trigger 起点，以及 Test／Judge 不能作这些输入的边界。\nregistration 和 filemap 的实际计划强制验证其生产／独立根；JSON 节点提取与外层组合仍待迁移。\n其他逻辑、完整 SPEC 对应与全仓强制覆盖尚未完成。详见 [Verus 实施范围](docs/verus.md)。\n\n",
-      "origin": [
-        1475,
-        1480
-      ]
-    },
-    {
-      "id": "judge-registration/issue-47",
-      "title": "用真实外部宿主验收受影响消费者及缺证分支",
-      "requires": [
-        "main/section-1",
-        "instructions/section-1-1",
-        "main/section-14"
+      "id": "judge-registration/consumer-gap-diagnostics",
+      "title": "报告独立宿主的消费者证据缺口",
+      "behavior": "用独立宿主核验变化影响到的消费者、当前固定版本与真实入口。",
+      "acceptance": [
+        "合法引用可回到使用方与原始输入；替换成无效或缺失的消费者证据时，返回有位置的错误。"
       ],
-      "text": "用真实外部宿主验收受影响消费者及缺证分支",
+      "requires": [
+        "main/consumer-driven-change",
+        "instructions/consumer-necessity",
+        "main/coverage-claims"
+      ],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47"
       ]
     },
     {
-      "id": "judge-registration/issue-45",
-      "title": "用独立宿主的五份登记验收输入绑定、缺失与漂移",
-      "requires": [
-        "judge-registration/section-3"
+      "id": "judge-registration/coordinated-retirement",
+      "title": "同时退役生产单元及测试",
+      "behavior": "按明确的 retirement 同步移除已取消的生产项目与专属测试，检查剩余使用方和边。",
+      "acceptance": [
+        "报告列出 retired 及其旧身份。其余引用仍闭合，被移除的测试不会标为 executed。"
       ],
-      "text": "用独立宿主的五份登记验收输入绑定、缺失与漂移",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
-      ]
-    },
-    {
-      "id": "judge-registration/issue-46",
-      "title": "用候选登记验证退役、替换和一次性数据迁移",
       "requires": [
-        "judge-registration/section-6"
+        "judge-registration/retirement-mapping"
       ],
-      "text": "用候选登记验证退役、替换和一次性数据迁移",
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/46",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/46#issuecomment-7162816525"
+      ]
+    },
+    {
+      "id": "judge-registration/dirty-worktree-evidence",
+      "title": "检测未提交的受治理变更",
+      "behavior": "读取固定提交时，同时验证宿主要求的工作区、索引及未跟踪输入状态。",
+      "acceptance": [
+        "暂存、未暂存和未跟踪的非生成物变化分别导致 E_SNAPSHOT_DIRTY，并能定位变化路径。"
+      ],
+      "requires": [
+        "judge-registration/snapshot-input-drift",
+        "ci/github-job-acceptance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
+        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
+        "https://github.com/chrono-harness/chrono-harness-ci/issues/11#issuecomment-7162048994"
+      ]
+    },
+    {
+      "id": "judge-registration/external-consumer-binding",
+      "title": "绑定外部使用方的固定入口",
+      "behavior": "对仓外用户或下游记录其身份、固定版本、实际入口、输入输出用途和接入证据。",
+      "acceptance": [
+        "可由登记定位真实调用和结果。任一必要证据缺失时保留未核实项。"
+      ],
+      "requires": [
+        "judge-registration/consumer-gap-diagnostics"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7130028750",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22#issuecomment-7129685446"
+      ]
+    },
+    {
+      "id": "judge-registration/feature-consumer-evidence",
+      "title": "验证新能力的真实使用方",
+      "behavior": "新增功能需要可观察的产品或外部接口目标；中间实现随实际接入场景一起验收。",
+      "acceptance": [
+        "仅有专属测试、文档命令或设想中的未来调用时，验收状态保留待接入。"
+      ],
+      "requires": [
+        "judge-registration/consumer-gap-diagnostics"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
+      ]
+    },
+    {
+      "id": "judge-registration/fixed-endpoint-registration",
+      "title": "交付固定端点的登记视图",
+      "behavior": "registration 解释固定快照、当前 schema、输入就绪、受影响引用与声明的历史转换，向其他判官提供有来源的登记视图。",
+      "acceptance": [
+        "同一请求的基线、候选及快照绑定在读取方一致。路径、语言和目录名称不能单独决定依赖。",
+        "filemap 能用视图选择类型边和测试，routes 取得唯一方法，projects 取得配对及执行义务。来源漂移时停止采用结果。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "judge-registration/host-registry-contracts",
+      "title": "验证宿主登记、输入和调用关系",
+      "behavior": "读取宿主登记的 config、projects、FILEMAP、judges 和 workflow，核对各文档版本、状态、引用、输入身份与执行方法。生产者只能按声明选择资料和工具。",
+      "acceptance": [
+        "在读取固定提交前核验 Git 绑定。缺失文件与空文件分别处理，目录、链接、访问失败不得冒充缺失。工具预期与实际身份不匹配时报错。",
+        "受影响引用悬空、两端快照不完整、工具或环境输入缺失时给出相应错误与来源。声明的输入域覆盖各自的消费者、binding 和原件，完整登记不自动证明不存在隐含输入。"
+      ],
+      "details": "文件与状态。登记文件的 status 为 proposed 或 active。config 的 enforcement 在 not-implemented 与 enabled 之间显式选择。启用时以 declared-complete 记录宿主对已声明范围的判断，unresolved 为空，所要求的工具、依赖、两端快照、可执行文件 SHA-256 和判官均需核实。拒绝重复 JSON key、重复 ID、未知字段及悬空引用。仓内路径为根相对的 UTF-8 POSIX 字面路径，拒绝 ..、隐式 glob 及以生成目录代替源码文件。environment.inputs 可明确登记仓外绝对路径。\n\n检查和运行输入。config 登记 runner 的 path、version、sha256，四个其余登记路径及唯一 validate.delta 操作。v4 的 canonical_check 显式给出 profile、可选 initial_profile 以及本地与 CI 的 inputs action。tools 登记 program、resolution、version_argv、expected_version，PATH-once 将命令绑定至实际绝对路径。argv 逐参数传递，只替换登记的完整 {base}、{candidate} 参数。protocol 规定正值 timeout_seconds、stdout_limit_bytes 和 UTF-8。artifacts 明确 path、owner、kind 与 tracked=false。semantic_fields 指定 path、pointers 与适用事件。以清空后重建的环境启动进程，只继承 environment.inherit 并应用 values。v4 的 credential_environment 仅供取得输入，不转交 Git 或判官。\n\nGit 事实。config v3、v4 的 facts_git 必须绑定惟一工具和 present 文件输入，v1、v2 不接纳此字段。启动前核 present 摘要与预期版本，比较版本输出仅去末尾空白。v4 按所选配置处理显式 null 版本预期。候选配置原字节须等于固定提交内的 blob。同一个候选 Git 读取两端，禁止环境中 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 重定向检出。启动前后核绑定路径、配置及摘要。E_GIT_FACTS 保留实际失败阶段，已启动进程保留原始输出、退出及摘要。initial inventory 不判普通 DELTA。带上限的导出及索引标记从同一读取器取得。\n\n选择器。facts_config、完整配置、initial、capture 和采用相应协议的检查入口可登记 chrono-git-configs/v1、v2 或 v3。v1 按明确 OS-ARCH，身份选择器优先本端首个完整摘要匹配，仅在准许的绑定恢复路径上回退到首个完整登记路径。打开现役执行物只用实测摘要。选择器及目标位于 .chrono-harness 下，拒绝链接、自指、二级选择器及带 schema 键的目标。恢复快照时须恰有一个登记目标。各端点分别解析其本身的提交。chrono-registration-view/v2、chrono-historical-decode/v3、chrono-input-snapshot/v3 均保留入口、实际目标和绑定，防止错用另一端的目标。\n\n外部输入。v1 的 null 摘要表示草稿。v2 起区分 present 与 absent，前者核文件摘要，后者要求实际缺失。祖先或目标为链接、目录、访问失败与 IO 异常均不能按 absent 处理。固定历史状态从保存的快照读取。可选 chrono-git-inputs/v1 guard 的 inputs 唯一且非空，第一次版本探测前及每次 Git 调用前后核验。失败即停，并保留已执行观察。chrono-git-inputs-result/v1 报告具名观察及 completeness_proven=false。编译器、后端、SDK、链接器、目标库、配置、fixture、随机、时钟或网络等实际影响因素由宿主逐项登记。\n\n输入覆盖。input_closure.bindings 的每项具有唯一 ID、可执行消费者、非空 kind 和输入，允许引用 tool、input、environment。悬空、错误种类或未知 ID 报 E_REFERENCE。chrono-input-coverage/v1 的 required 逐消费者声明非空域集合，rows 对每个消费者与域组合恰有一行且说明原因。bound、absent 的 bindings 非空且属于同一消费者，absent 所绑内容必须是显式缺失文件。not-applicable、unresolved 不带 bindings。declared-complete 要求全部 binding 有覆盖且没有 unresolved。结果 chrono-input-coverage-result/v1 限于 declared-domains。缺少有效输入或证据分别报告 E_INPUT_UNDECLARED、E_EVIDENCE_UNRESOLVED。\n\n项目、文件与执行图。projects 具有唯一 owner、project 或 script，分别用 test_project/test_script 和 tests_for 做双向一对一配对。方法给出明确 operation、tool 和 argv，测试使用 execute；同一 operation 不允许多入口。可选 manifest、lockfile、root 不赋予路径推断权。FILEMAP 每路径一个 owner、surface、cost 和 edges。字面 symlink、projection 的 sources/producer/scope 另作归属登记。project_edges 显式连接 file、input、tool、environment、project、script、test、judge。cost_models 的四项估计为非负量或 null 并给出 basis，test_costs 指向对应模型。execution_plans 为每个 test 指定有序且唯一的 operations，含 execute，超时和输出上限为正且输出不大于 64 MiB。共享操作的执行顺序及上限须一致。采用 execution_scheduling 时，作业声明资源、并发上限和不重叠的输出 claim；声明本身不选择操作。\n\n判官和迁移。judges 为每项登记可执行路径、版本、SHA-256、argv、selector、after 与 modes。after 引用必须存在且无环，v1 的 every-delta 与 evaluate 作用于本轮变更。由候选 migration_validator 核验历史输入和转换证据。workflow 显式给出目标分支及工作分支前缀、陈旧阈值、stability、mixed_change、integration 与 retirements。historical_profiles 按全部五份登记两端版本唯一选中已登记的 decoder，保留原始 config 字节和旧快照摘要。method_replacements 逐项核旧方法和现方法的 owner、operation、tool、argv 以及变更理由，拒绝重复、未变、过期、歧义或未用声明。migrations 指定版本、脚本、专属测试、mappings 和原因，采用实际转换及测试回执判断。",
+      "requires": []
+    },
+    {
+      "id": "judge-registration/intermediate-consumer-chain",
+      "title": "核对中间依赖的使用分支",
+      "behavior": "有真实末端使用方时，仍须逐跳解释中间输入与生产、消费关系及替代方案。",
+      "acceptance": [
+        "有一段缺少输入、输出用途或真实使用方时，该段保留 unknown，已核实的独立分支可继续。"
+      ],
+      "requires": [
+        "judge-registration/consumer-gap-diagnostics"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
+      ]
+    },
+    {
+      "id": "judge-registration/manifest-input-binding",
+      "title": "核对清单声明的依赖",
+      "behavior": "已观察到的 manifest 依赖须由宿主登记显式连接到实际输入和使用方。",
+      "acceptance": [
+        "清单新增依赖后缺少登记输入或指向不存在节点时，返回 E_INPUT_UNDECLARED 或 E_DANGLING_EDGE，并保留缺口。"
+      ],
+      "requires": [
+        "judge-registration/snapshot-input-drift"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45#issuecomment-7163209390"
+      ]
+    },
+    {
+      "id": "judge-registration/necessity-endpoint",
+      "title": "核对受影响对象的需求终点",
+      "behavior": "沿功能、字段、脚本、检查、缓存或报告的使用关系追溯到当前需求和可观察结果。",
+      "acceptance": [
+        "找不到需求终点时保留未决，新对象不能据此加入构建、CI 或保留流程；已有对象按迁移或退役要求处理。"
+      ],
+      "requires": [
+        "judge-registration/consumer-gap-diagnostics"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
+      ]
+    },
+    {
+      "id": "judge-registration/necessity-rationale",
+      "title": "验证需求理由与验收的关系",
+      "behavior": "每项新增义务须能说明哪位当前使用方会因缺少它而失去哪项结果。",
+      "acceptance": [
+        "理由只剩未来用途、方便审计、一致性或单次绿色 CI 时，记录仍需补充的使用方与验收证据。"
+      ],
+      "requires": [
+        "judge-registration/consumer-gap-diagnostics"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7161366807"
+      ]
+    },
+    {
+      "id": "judge-registration/registry-evolution",
+      "title": "验证登记的迁移、替换与退役",
+      "behavior": "以候选验证器解释固定基线与候选登记，保留变更前的依赖、成本、测试及语义记录。使用方迁移必须有替代或明确退役原因。",
+      "acceptance": [
+        "仍有引用的目标被删除时返回 E_DANGLING_EDGE。仍需的测试缺少有效替代时返回 E_REQUIRED_TEST_REMOVED，替代测试须实际执行。",
+        "历史执行物不可用时仍可读取已封存的基线数据。版本转换须核对声明过的 mappings、迁移脚本与成对测试的结果。"
+      ],
+      "details": "被移除的检查计入 retired_tests 和旧成本。替代检查在候选真实执行。删除判官时记录 kind=judge、旧 ID、replacement（可空）及原因，不要求重建旧判官。每个数据 mappings 条目包含 from、to，允许一端为空，禁止两端同时为空。需要转换已使用的旧数据时，以实际配对脚本和验证回执为证据。主机政策迁移为 CI 观察时，核验下游实际消费新的来源；仍然必需却找不到替代输入时报 E_INPUT_UNDECLARED。",
+      "requires": []
+    },
+    {
+      "id": "judge-registration/required-test-preservation",
+      "title": "保留仍有使用方的测试",
+      "behavior": "移除仍要求执行的测试前须有覆盖原义务的替代，并实际验收。",
+      "acceptance": [
+        "候选删除必需测试且 replacement 缺失时，返回 E_REQUIRED_TEST_REMOVED。"
+      ],
+      "requires": [
+        "judge-registration/retirement-mapping"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/46",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/82#issuecomment-7162989638"
+      ]
+    },
+    {
+      "id": "judge-registration/retirement-mapping",
+      "title": "验证替换记录与一次性迁移",
+      "behavior": "候选需说明旧记录的处置、替代对象、仍在使用的消费者，以及需要一次性转换的数据。",
+      "acceptance": [
+        "双方记录和映射可追溯。目标删除、缺少必需旧事实、迁移回执或替代测试未执行时不能完成退役。"
+      ],
+      "requires": [
+        "judge-registration/registry-evolution"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/46"
+      ]
+    },
+    {
+      "id": "judge-registration/snapshot-input-drift",
+      "title": "检测登记输入缺失与漂移",
+      "behavior": "在独立宿主的五份登记上，对同一请求核对基线及候选快照、实际输入绑定与现场读数。",
+      "acceptance": [
+        "有效输入通过。分别使必要输入缺失或改变内容，检查能区分原始缺失、后续漂移及对应端点。"
+      ],
+      "requires": [
+        "judge-registration/host-registry-contracts"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45"
+      ]
+    },
+    {
+      "id": "judge-registration/test-only-consumer",
+      "title": "核查只有专属测试消费的功能",
+      "behavior": "专属测试可以提供正确性证据。功能本身还须有产品、外部接口或明确在研需求的验收终点。",
+      "acceptance": [
+        "移除测试引用后仍找不到需求终点的功能，不能仅凭用例通过认定已交付。"
+      ],
+      "requires": [
+        "judge-registration/consumer-gap-diagnostics"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
+      ]
+    },
+    {
+      "id": "judge-registration/typed-reference-endpoints",
+      "title": "验证节点种类与边端点",
+      "behavior": "以同源 Verus 校验八种 NodeKind 的身份以及五种 FILEMAP 边的合法起点与终点。",
+      "acceptance": [
+        "独立预期覆盖全部 320 种组合。Script 可作 build、runtime、test 输入起点，不能作 judge-trigger 起点。",
+        "生产根和独立预期根均由实际计划核验，已验证范围注明 JSON 取值及外围组合的边界。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "judge-registration/unknown-consumer-endpoint",
+      "title": "标记无法核实的需求终点",
+      "behavior": "无法取得使用方身份、版本、入口或必要凭据时保留原始缺证信息及 unknown。",
+      "acceptance": [
+        "遇到不可读取的证据时，不推进 active，也不建立通用替代机制或人工审批门。"
+      ],
+      "requires": [
+        "judge-registration/consumer-gap-diagnostics"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
+      ]
+    },
+    {
+      "id": "judge-registration/unregistered-path",
+      "title": "拒绝未登记的新文件",
+      "behavior": "核对候选树及现场工作区中的新增路径，包含未跟踪或被 ignore 但属于受治理输入的文件。",
+      "acceptance": [
+        "缺少文件登记或快照不干净时返回 E_UNREGISTERED 或 E_SNAPSHOT_DIRTY，进程非零退出。"
+      ],
+      "requires": [
+        "judge-registration/snapshot-input-drift"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
+        "https://github.com/chrono-harness/chrono-harness-worktree/issues/48#issuecomment-7162004548"
+      ]
+    },
+    {
+      "id": "judge-registration/unresolved-inputs",
+      "title": "报告未解决的必需输入",
+      "behavior": "fixture、间接依赖、环境变量和外部数据等已知必需输入缺少登记或原件时，向消费方报告具体未决项。",
+      "acceptance": [
+        "即使现有登记图可遍历，缺失输入仍不能得到完整结论；修复输入绑定后再核同一判定。"
+      ],
+      "requires": [
+        "judge-registration/snapshot-input-drift",
+        "inputs/runtime-input-observation",
+        "judge-projects/plugin-input-errors"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/15",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45#issuecomment-7164447367"
       ]
     }
   ],
