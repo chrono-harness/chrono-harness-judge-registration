@@ -18,6 +18,9 @@ fn accepts_installer(digest: &String) -> (accepted: bool)
 #[test]
 fn checked_installer_is_the_deployed_installer() {
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(deployed_installer().as_bytes()));
+    let digest = Sha256::digest(deployed_installer().as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     assert!(accepts_installer(&digest));
 }
