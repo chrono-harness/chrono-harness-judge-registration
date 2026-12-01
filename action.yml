@@ -1,5 +1,5 @@
 name: Install the pinned Chrono component
-description: Download the platform release recorded in this commit and verify its SHA-256.
+description: Download this component's platform assets and verify their SHA-256 digests.
 inputs:
   add-to-path:
     description: Make the verified command available on PATH in subsequent steps
@@ -23,6 +23,7 @@ runs:
         set -euo pipefail
         case "$RUNNER_OS/$RUNNER_ARCH" in
           Linux/X64) platform=linux-x64 ;;
+          Linux/ARM64) platform=linux-arm64 ;;
           macOS/ARM64) platform=macos-arm64 ;;
           *) echo "Unsupported platform $RUNNER_OS/$RUNNER_ARCH" >&2; exit 2 ;;
         esac
@@ -31,21 +32,26 @@ runs:
         import tomllib
 
         with open(sys.argv[1], "rb") as recipe:
-            tool = tomllib.load(recipe)["tools"]["http:chrono-judge-registration"]
-        asset = tool["platforms"][sys.argv[2]]
-        print(asset["url"])
-        print(asset["checksum"])
+            tools = tomllib.load(recipe)["tools"]
+        platform = sys.argv[2]
+        for tool in tools.values():
+            asset = tool["platforms"].get(platform)
+            if asset is None:
+                sys.exit(f"{tool['bin']} has no fixed release asset for {platform}")
+            print(tool["bin"], asset["url"], asset["checksum"], sep="\t")
         PYTHON
         )
-        url=${values%$'\n'*}
-        checksum=${values##*$'\n'}
         install_dir=$(mktemp -d "$RUNNER_TEMP/chrono-component.XXXXXXXX")
+        while IFS=$'\t' read -r name url checksum; do
+          binary=$install_dir/$name
+          curl --disable --fail --silent --show-error --location --header 'Cache-Control: no-cache' \
+            "$url?request=${install_dir##*/}" --output "$binary"
+          actual=$(shasum -a 256 < "$binary")
+          test "sha256:${actual%% *}" = "$checksum"
+          chmod 755 "$binary"
+        done <<< "$values"
         binary=$install_dir/chrono-judge-registration
-        curl --disable --fail --silent --show-error --location --header 'Cache-Control: no-cache' \
-          "$url?request=${install_dir##*/}" --output "$binary"
-        actual=$(shasum -a 256 < "$binary")
-        test "sha256:${actual%% *}" = "$checksum"
-        chmod 755 "$binary"
+        test -x "$binary"
         if [[ "$ADD_TO_PATH" == true ]]; then
           printf '%s\n' "${binary%/*}" >> "$GITHUB_PATH"
         fi

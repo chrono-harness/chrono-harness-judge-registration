@@ -4,3 +4,4 @@ bin = "chrono-judge-registration"
 [tools."http:chrono-judge-registration".platforms]
 linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-registration/releases/download/v0.1.20/chrono-judge-registration-linux-x86_64", checksum = "sha256:6a4880b12eea105be64b75ee0f1d7918cb4f00c8e65aaae9923d3f5d1d9506eb" }
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-registration/releases/download/v0.1.20/chrono-judge-registration-macos-aarch64", checksum = "sha256:0b9428aecb675183bded9ea619d2244271a495c421f3d068405853684b2e3944" }
+linux-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-registration/releases/download/v0.1.20/chrono-judge-registration-linux-aarch64", checksum = "sha256:e57c29127c2e64700cb81d5d1be0cc278c522360076f2ed640641057e37c46de" }
