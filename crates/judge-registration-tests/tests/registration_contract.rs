@@ -54,6 +54,156 @@ fn metadata_acceptance_distinguishes_all_ascii_cases_from_neighbors() {
 }
 }
 
+#[cfg(not(verus_keep_ghost))]
+fn registration_cli(root: &Path) -> Command {
+    let mut command = Command::new(env!("CHRONO_TEST_REGISTRATION"));
+    command.current_dir(root);
+    command
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn closed_stdout() -> std::process::Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer.into()
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_version_writes_full_line_to_stdout() {
+    let root = TempDir::new().unwrap();
+    let output = registration_cli(root.path())
+        .arg("--version")
+        .output()
+        .unwrap();
+    let registries = fixture_registries();
+    let version = registries["judges"]["judges"][0]["version"]
+        .as_str()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        format!("chrono-judge-registration {version}\n").as_bytes()
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_version_reports_closed_stdout() {
+    let root = TempDir::new().unwrap();
+    let output = registration_cli(root.path())
+        .arg("--version")
+        .stdout(closed_stdout())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.starts_with("E_OUTPUT: stdout write failed: Broken pipe (os error "),
+        "{stderr}"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_version_joins_logging_after_stdout_failure() {
+    let root = TempDir::new().unwrap();
+    write(root.path(), ".chrono-harness/logging.json", &json!({}));
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_chrono-harness-test-cli"),
+        root.path().join("chrono-diagnostics"),
+    )
+    .unwrap();
+    let output = registration_cli(root.path())
+        .env("PATH", root.path())
+        .arg("--version")
+        .stdout(closed_stdout())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let mut lines = stderr.lines();
+    let diagnostic = lines.next().unwrap();
+    assert!(
+        diagnostic.starts_with("E_OUTPUT: stdout write failed: Broken pipe (os error "),
+        "{stderr}"
+    );
+    // The fixture returns its distinct status only after reading the full session through EOF.
+    assert_eq!(
+        lines.collect::<Vec<_>>(),
+        ["chrono-diagnostics exited exit status: 70 after business exit 2"],
+        "{stderr}"
+    );
+    let events: Value =
+        serde_json::from_slice(&fs::read(root.path().join("events.json")).unwrap()).unwrap();
+    assert_eq!(events, json!([{"diagnostic":diagnostic}, {"exit_code":2}]));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_protocol_reports_stdin_read_failure() {
+    use std::io::Read;
+
+    let root = TempDir::new().unwrap();
+    let mut stdin = fs::File::open(root.path()).unwrap();
+    let reason = stdin.read(&mut [0]).unwrap_err();
+    let output = registration_cli(root.path())
+        .args(["--protocol", "chrono-judge/v1"])
+        .stdin(stdin)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        format!("E_PROTOCOL: stdin read failed: {reason}\n").as_bytes()
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn protocol_request_of_size(size: u64) -> std::process::Output {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("request.json");
+    fs::write(&path, b"{}").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    registration_cli(root.path())
+        .args(["--protocol", "chrono-judge/v1"])
+        .stdin(fs::File::open(&path).unwrap())
+        .output()
+        .unwrap()
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_protocol_reports_request_over_limit() {
+    let output = protocol_request_of_size(64 * 1024 * 1024 + 1);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        b"E_PROTOCOL: request exceeds 67108864 bytes\n"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_protocol_parses_request_at_limit() {
+    let output = protocol_request_of_size(64 * 1024 * 1024);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        b"E_PROTOCOL: trailing characters at line 1 column 3\n"
+    );
+}
+
 #[test]
 fn project_registry_query_preserves_first_error_during_pair_and_helper_repairs() {
     use chrono_judge_registration::project_views::check_projects;

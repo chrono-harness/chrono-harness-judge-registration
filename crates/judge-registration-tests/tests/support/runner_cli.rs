@@ -378,9 +378,32 @@ fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn record_cli_events(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(b"{\"ready\":true}\n")?;
+    out.flush()?;
+    let events = std::io::stdin()
+        .lock()
+        .lines()
+        .map(|line| Ok(serde_json::from_str::<Value>(&line?)?))
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+    fs::write(root.join("events.json"), serde_json::to_vec(&events)?)?;
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [op, root, judge, operation, _pid]
+            if op == "cli-events-v1"
+                && judge == "chrono-judge-registration"
+                && operation == "--version" =>
+        {
+            match record_cli_events(Path::new(root)) {
+                Ok(()) => return ExitCode::from(70),
+                Err(error) => Err(error),
+            }
+        }
         [op] if op == "record-command-v1" => record_classification(),
         [op] if op == "compiler-output-v1" => compiler_fixture(),
         [op] if op == "git-facts-v1" => facts_session(),
