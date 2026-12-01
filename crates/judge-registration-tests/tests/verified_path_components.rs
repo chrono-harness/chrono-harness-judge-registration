@@ -1,5 +1,9 @@
 //! Independent expectations for bytes of a component from std::path.
 #![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+#[path = "support/runner_cli.rs"]
+mod runner_cli;
+
 #[cfg(not(verus_keep_ghost))]
 use chrono_judge_registration as registration;
 #[cfg(verus_keep_ghost)]

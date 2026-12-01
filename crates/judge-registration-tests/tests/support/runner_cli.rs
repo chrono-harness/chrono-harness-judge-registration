@@ -1,23 +1,43 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+fn accepts_version_events(protocol: &str, tool: &str, operation: &str) -> (accepted: bool)
+    ensures accepted == (protocol@ == "cli-events-v1"@ && tool@ == "chrono-judge-registration"@ && operation@ == "--version"@),
+{
+    protocol == "cli-events-v1" && tool == "chrono-judge-registration" && operation == "--version"
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use chrono_judge_registration::wire;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::{
     fs,
     io::{BufRead, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
+#[cfg(not(verus_keep_ghost))]
 fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str, String> {
     row[key]
         .as_str()
         .ok_or_else(|| format!("missing fixture field {key}"))
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn reply(out: &mut impl Write, value: Result<Value, String>) -> std::io::Result<()> {
     serde_json::to_writer(&mut *out, &value)?;
     out.write_all(b"\n")?;
     out.flush()
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn checked(root: &Path, path: &str) -> Result<PathBuf, String> {
     let mut current = root.to_path_buf();
     for component in Path::new(path).components() {
@@ -32,6 +52,7 @@ fn checked(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(current)
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn facts_session() -> Result<(), Box<dyn std::error::Error>> {
     let mut lines = std::io::stdin().lock().lines();
     let open: Value = serde_json::from_str(&lines.next().ok_or("missing facts header")??)?;
@@ -112,6 +133,7 @@ fn facts_session() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+#[cfg(not(verus_keep_ghost))]
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let result = Command::new(env!("CHRONO_TEST_GIT"))
         .arg("--no-replace-objects")
@@ -126,6 +148,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         Err(String::from_utf8_lossy(&result.stderr).into_owned())
     }
 }
+#[cfg(not(verus_keep_ghost))]
 fn retained_session() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::current_dir()?;
     let mut out = std::io::stdout().lock();
@@ -191,6 +214,7 @@ fn retained_session() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn compiler_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let query: Value = serde_json::from_reader(std::io::stdin().lock())?;
     let reply = match query["operation"].as_str() {
@@ -244,6 +268,7 @@ fn compiler_fixture() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
@@ -353,6 +378,7 @@ fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 // Emulate the runner boundary and return exactly the preregistered selector reply.
+#[cfg(not(verus_keep_ghost))]
 fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Read;
     let mut input = std::io::stdin().lock();
@@ -378,6 +404,7 @@ fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn record_cli_events(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut out = std::io::stdout().lock();
     out.write_all(b"{\"ready\":true}\n")?;
@@ -391,13 +418,16 @@ fn record_cli_events(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [op, root, judge, operation, _pid]
-            if op == "cli-events-v1"
-                && judge == "chrono-judge-registration"
-                && operation == "--version" =>
+            if accepts_version_events(
+                op.to_str().unwrap_or_default(),
+                judge.to_str().unwrap_or_default(),
+                operation.to_str().unwrap_or_default(),
+            ) =>
         {
             match record_cli_events(Path::new(root)) {
                 Ok(()) => return ExitCode::from(70),
