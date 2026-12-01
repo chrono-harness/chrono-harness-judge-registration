@@ -28,14 +28,14 @@ pub(crate) fn classification_selector<T>(command: Option<&str>, selector: Option
 use std::io::{Read, Write};
 #[cfg(not(verus_keep_ghost))]
 fn read_request() -> Result<Vec<u8>, String> {
+    let limit = chrono_judge_registration::PROJECTS_INPUT_LIMIT;
     let mut bytes = Vec::new();
-    if std::io::stdin()
-        .take(chrono_judge_registration::PROJECTS_INPUT_LIMIT as u64 + 1)
+    std::io::stdin()
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() > chrono_judge_registration::PROJECTS_INPUT_LIMIT
-    {
-        return Err("E_PROTOCOL: request read/bound".into());
+        .map_err(|error| format!("E_PROTOCOL: stdin read failed: {error}"))?;
+    if bytes.len() > limit {
+        return Err(format!("E_PROTOCOL: request exceeds {limit} bytes"));
     }
     Ok(bytes)
 }
@@ -43,7 +43,14 @@ fn read_request() -> Result<Vec<u8>, String> {
 #[cfg(not(verus_keep_ghost))]
 fn run(args: &[String]) -> Result<u8, String> {
     if args == ["--version"] {
-        println!("chrono-judge-registration {}", env!("CARGO_PKG_VERSION"));
+        let mut out = std::io::stdout().lock();
+        writeln!(
+            out,
+            "chrono-judge-registration {}",
+            env!("CARGO_PKG_VERSION")
+        )
+        .and_then(|()| out.flush())
+        .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"))?;
         return Ok(0);
     }
     let initial = args
