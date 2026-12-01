@@ -70,3 +70,7 @@ path = "tests/reference_syntax.rs"
 [[test]]
 name = "verified_path_components"
 path = "tests/verified_path_components.rs"
+
+[[test]]
+name = "ci_installer"
+path = "tests/ci_installer.rs"
