@@ -2085,6 +2085,153 @@ fn capture_plan_resolves_pinned_members_of_the_selected_installation() {
 
 #[cfg(unix)]
 #[test]
+fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
+    use std::os::unix::fs::symlink;
+
+    let (platform, target, other_target) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => (
+            "macos_aarch64",
+            "aarch64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+        ),
+        ("linux", "x86_64") => (
+            "linux_x86_64",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+        ),
+        _ => return,
+    };
+    let toolchain = format!("1.95.0-{target}");
+    let version =
+        format!("Verus\n  Version: fixture\n  Platform: {platform}\n  Toolchain: {toolchain}");
+    let host = TempDir::new().unwrap();
+    let install = TempDir::new().unwrap();
+    let install = fs::canonicalize(install.path()).unwrap();
+    let bin = host.path().join(".chrono-harness/bin");
+    let state = host.path().join(".chrono-harness/state");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    for name in ["verus", "rust_verify"] {
+        fs::write(install.join(name), name).unwrap();
+    }
+    symlink(install.join("verus"), bin.join("verus")).unwrap();
+
+    let location = format!("lib/rustlib/{target}/lib/libstd.rlib");
+    let content = b"pinned rust archive";
+    let mut documents = support::values();
+    let cfg = documents.get_mut(support::CONFIG).unwrap();
+    cfg["schema_version"] = json!(4);
+    cfg["facts_git"] = json!({"tool": "git"});
+    cfg["input_closure"] = json!({"status":"incomplete","unresolved":["test"]});
+    cfg["tools"] = json!([{"id":"verus","program":".chrono-harness/bin/verus","resolution":"PATH-once",
+        "version_argv":["--version"],"expected_version":version}]);
+    cfg["environment"] = json!({"inherit":["PATH","RUSTUP_HOME"],"values":{},"inputs":[
+        {"id":"launcher","relative_to_tool":"verus","location":"verus","presence":"present","sha256":sha256(b"verus")},
+        {"id":"backend","relative_to_tool":"verus","location":"rust_verify","presence":"present","sha256":sha256(b"rust_verify")},
+        {"id":"std","relative_to_sysroot":{"tool":"verus","toolchain":toolchain,"target":target},
+         "location":location,"presence":"present","sha256":sha256(content),"length":content.len()}
+    ]});
+    let mut request = json!({"config":support::CONFIG,"documents":documents,"unit":null});
+    let collect = |q: &Value| {
+        chrono_judge_registration::inputs::capture_plan_at(q.to_string().as_bytes(), host.path())
+    };
+    assert!(
+        collect(&request)
+            .unwrap_err()
+            .contains("requires inherited_environment")
+    );
+    let receipt = |kind: &str, stdout: &str, exit: i32, failure: Value, stderr: &str| {
+        fs::write(state.join(format!("{kind}-receipt.json")), json!({
+            "exit_code":exit,"failure":failure,"executable":install.join("verus"),"sha256":sha256(b"verus"),
+            "cwd":host.path(),"argv":[],"environment":{},"stdin_sha256":sha256(b""),
+            "stdout_bytes":stdout.as_bytes(),"stdout_sha256":sha256(stdout.as_bytes()),"stdout":stdout,"stderr":stderr,
+        }).to_string()).unwrap();
+    };
+    receipt("version", &version, 0, Value::Null, "");
+    let mut roots = Vec::new();
+    for name in ["rust-a", "rust-b"] {
+        let home = install.join(name);
+        let root = home.join("toolchains").join(&toolchain);
+        let member = root.join(&location);
+        fs::create_dir_all(member.parent().unwrap()).unwrap();
+        fs::write(&member, content).unwrap();
+        let pair = format!(
+            "{}\n{}\n",
+            root.display(),
+            member.parent().unwrap().display()
+        );
+        receipt("sysroot", &pair.repeat(2), 0, Value::Null, "");
+        request["inherited_environment"] = json!({"PATH":"/own/bin","RUSTUP_HOME":home});
+        assert_eq!(
+            collect(&request).unwrap()["installed_paths"]["std"],
+            json!(member)
+        );
+        let observed: Value =
+            serde_json::from_slice(&fs::read(state.join("sysroot-observed.json")).unwrap())
+                .unwrap();
+        assert_eq!(observed["env"], request["inherited_environment"]);
+        assert_eq!(observed["program"], json!(install.join("verus")));
+        assert_eq!(observed["expected_sha256"], sha256(b"verus"));
+        assert_eq!(observed["output_limit_bytes"], 16384);
+        roots.push((root, member, pair));
+    }
+
+    let (_, member, pair) = &roots[1];
+    let rejects = |query: &Value, cause: &str| {
+        let error = collect(query).unwrap_err();
+        assert!(
+            error.contains(&location) && error.contains(cause),
+            "{error}"
+        );
+    };
+    let with = |key: &str, val: Value| {
+        let mut changed = request.clone();
+        changed["documents"][support::CONFIG]["environment"]["inputs"][2]["relative_to_sysroot"]
+            [key] = val;
+        changed
+    };
+    rejects(&with("target", json!(other_target)), "native platform");
+    rejects(
+        &with("toolchain", json!(format!("1.96.0-{target}"))),
+        "registered Verus platform or toolchain differs",
+    );
+    receipt("version", "wrong version", 0, Value::Null, "");
+    rejects(&request, "Verus version differs");
+    receipt("version", &version, 0, Value::Null, "");
+    receipt(
+        "sysroot",
+        &format!("{pair}{}", roots[0].2),
+        0,
+        Value::Null,
+        "",
+    );
+    rejects(&request, "different sysroot or target-libdir");
+    receipt("sysroot", "", 124, json!("timeout"), "deadline reached");
+    rejects(&request, "deadline reached");
+    receipt("sysroot", pair, 0, Value::Null, "");
+    fs::write(member, b"changed").unwrap();
+    rejects(&request, "digest or length differs");
+    fs::write(member, content).unwrap();
+    let mut wrong_length = request.clone();
+    wrong_length["documents"][support::CONFIG]["environment"]["inputs"][2]["length"] =
+        json!(content.len() + 1);
+    rejects(&wrong_length, "digest or length differs");
+    fs::remove_file(member).unwrap();
+    rejects(&request, "missing sysroot member");
+    symlink(&roots[0].1, member).unwrap();
+    rejects(&request, "symlink input");
+    fs::remove_file(member).unwrap();
+    fs::rename(
+        member.parent().unwrap(),
+        member.parent().unwrap().with_extension("original"),
+    )
+    .unwrap();
+    symlink(roots[0].1.parent().unwrap(), member.parent().unwrap()).unwrap();
+    rejects(&request, "symlink input");
+}
+
+#[cfg(unix)]
+#[test]
 fn capture_plan_resolves_only_pinned_external_program_inputs() {
     use std::os::unix::fs::symlink;
 
@@ -2442,4 +2589,61 @@ fn input_queries_reject_duplicate_registration_members_before_planning() {
             "{err}"
         );
     }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn sdk_alias_records_require_a_selected_v3_blob() {
+    use chrono_judge_registration::inputs::snapshot_shape;
+
+    let digest = "a".repeat(64);
+    let alias = json!({
+        "platform":"macos-aarch64","sdk_root":"/SDKs/Selected.sdk",
+        "resolved":"/SDKs/Installed.sdk/lib.tbd",
+        "links":[{"path":"/SDKs/Selected.sdk","target":"Installed.sdk"}]
+    });
+    let snapshot = json!({
+        "schema":"chrono-input-snapshot/v3","commit":"b".repeat(40),
+        "config_path":"config.json","effective_config_path":"macos.json",
+        "config_digest":digest,"environment":{},
+        "selection":{"schema":"chrono-registry-selection/v1","path":"config.json",
+            "platform":"macos-aarch64","config_path":"macos.json"},
+        "files":{"sdk":{"blob":".chrono-harness/state/inputs/blobs/example",
+            "sha256":digest,"length":7,"sdk_alias":alias}}
+    });
+    assert!(snapshot_shape(&snapshot).is_ok());
+
+    let mut wrong = snapshot.clone();
+    wrong["selection"]["platform"] = json!("linux-x86_64");
+    assert!(
+        snapshot_shape(&wrong)
+            .unwrap_err()
+            .contains("SDK platform mismatch")
+    );
+
+    let mut wrong = snapshot.clone();
+    wrong["files"]["sdk"]["sdk_alias"]["links"][0]["target"] = json!("../Outside.sdk");
+    assert!(
+        snapshot_shape(&wrong)
+            .unwrap_err()
+            .contains("invalid SDK alias")
+    );
+
+    for file in [json!({"absent":true}), json!({"bytes":[1]})] {
+        let mut wrong = snapshot.clone();
+        wrong["files"]["sdk"] = file;
+        wrong["files"]["sdk"]["sdk_alias"] = alias.clone();
+        assert!(snapshot_shape(&wrong).is_err());
+    }
+
+    let mut old = snapshot;
+    old["schema"] = json!("chrono-input-snapshot/v2");
+    let fields = old.as_object_mut().unwrap();
+    fields.remove("selection");
+    fields.remove("effective_config_path");
+    assert!(
+        snapshot_shape(&old)
+            .unwrap_err()
+            .contains("SDK alias evidence requires v3")
+    );
 }

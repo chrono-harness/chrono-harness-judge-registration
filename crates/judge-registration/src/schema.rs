@@ -580,15 +580,56 @@ pub fn config(v: &Value) -> Result {
                 object(i, &["id", "location", "presence"], &[])?;
             } else {
                 let optional: &[&str] = if v["schema_version"] == 4 {
-                    &["relative_to_tool"]
+                    &[
+                        "relative_to_tool",
+                        "relative_to_sysroot",
+                        "length",
+                        "sdk_alias",
+                    ]
                 } else {
                     &[]
                 };
                 object(i, &["id", "location", "presence", "sha256"], optional)?;
                 hash(&i["sha256"])?;
+                if let Some(alias) = i.get("sdk_alias") {
+                    let location = string(&i["location"])?;
+                    if i.get("relative_to_tool").is_some() || i.get("relative_to_sysroot").is_some()
+                    {
+                        return Err(format!("{location}: SDK input requires its own origin"));
+                    }
+                    crate::sdk_alias::SdkAlias::declaration(alias, location)
+                        .map_err(|e| format!("{location}: {e}"))?;
+                }
                 if let Some(tool) = i.get("relative_to_tool") {
                     installed_member_program(v, string(tool)?)?;
                     path(&i["location"])?;
+                }
+                if let Some(sysroot) = i.get("relative_to_sysroot") {
+                    let location = string(&i["location"])?;
+                    (|| {
+                        object(sysroot, &["tool", "toolchain", "target"], &[])?;
+                        if i.get("relative_to_tool").is_some() || i["length"].as_u64().is_none() {
+                            return Err("sysroot input requires its own origin and a length".into());
+                        }
+                        let tool = string(&sysroot["tool"])?;
+                        if installed_member_program(v, tool)? != ".chrono-harness/bin/verus" {
+                            return Err(
+                                "sysroot input requires the registered Verus launcher".into()
+                            );
+                        }
+                        for field in ["toolchain", "target"] {
+                            if !string(&sysroot[field])?.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
+                            }) || matches!(sysroot[field].as_str(), Some("." | ".."))
+                            {
+                                return Err(format!("invalid sysroot {field}"));
+                            }
+                        }
+                        path(&i["location"])
+                    })()
+                    .map_err(|error| format!("{location}: {error}"))?;
+                } else if i.get("length").is_some() {
+                    return Err("input length requires relative_to_sysroot".into());
                 }
             }
         } else {
