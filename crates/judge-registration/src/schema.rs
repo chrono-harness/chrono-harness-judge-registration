@@ -530,10 +530,7 @@ pub fn config(v: &Value) -> Result {
     for a in array(&v["artifacts"])? {
         object(a, &["path", "owner", "kind", "tracked"], &[])?;
         let p = string(&a["path"])?;
-        if !p.ends_with('/') {
-            return Err("artifact must be directory ending /".into());
-        }
-        path(&Value::from(p.trim_end_matches('/')))?;
+        path(&Value::from(p.strip_suffix('/').unwrap_or(p)))?;
         string(&a["owner"])?;
         string(&a["kind"])?;
         if a["tracked"] != false {

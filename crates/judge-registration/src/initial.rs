@@ -139,24 +139,9 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> Re
                 .into(),
         );
     }
-    let observed = reader.checkout_excluding(
-        root,
-        &req.candidate.commit,
-        &facts::artifact_directories(r.config())?,
-    )?;
-    let nonartifact = |paths: &[String]| -> Vec<String> {
-        paths
-            .iter()
-            .filter(|p| {
-                !r.config()["artifacts"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|a| p.starts_with(a["path"].as_str().unwrap()))
-            })
-            .cloned()
-            .collect()
-    };
+    let artifacts = facts::artifact_directories(r.config())?;
+    let observed = reader.checkout_excluding(root, &req.candidate.commit, &artifacts)?;
+    let nonartifact = |paths: &[String]| super::outside_artifacts(&artifacts, paths);
     if observed.head != req.candidate.commit
         || observed.head != req.checkout.head
         || !observed.tracked.is_empty()
