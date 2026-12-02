@@ -6,7 +6,7 @@ publish = false
 autotests = false
 
 [dependencies]
-vstd = "=0.0.0-2026-11-22-0344"
+vstd = "=0.0.0-2026-11-29-0413"
 chrono-registration-fixture = { path = "../registration-fixture" }
 chrono-judge-registration = { path = "../judge-registration" }
 verus_builtin_macros = "=0.0.0-2026-11-22-0344"
