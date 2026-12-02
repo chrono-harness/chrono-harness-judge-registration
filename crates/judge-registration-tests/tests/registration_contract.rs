@@ -1942,6 +1942,59 @@ fn classification_view_projects_changed_surfaces_and_interpreted_documents() {
 
 #[cfg(unix)]
 #[test]
+fn capture_plan_resolves_pinned_members_of_the_selected_installation() {
+    use std::os::unix::fs::symlink;
+
+    let host = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let bin = host.path().join(".chrono-harness/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let tool = bin.join("verus");
+    let member = "lib/vstd.vir";
+    let content = b"verus proof metadata";
+    let mut documents = support::values();
+    let cfg = documents.get_mut(support::CONFIG).unwrap();
+    cfg["schema_version"] = json!(4);
+    cfg["input_closure"] =
+        json!({"status":"incomplete","unresolved":["Full activation is outside this capture."]});
+    cfg["facts_git"] = json!({"tool": "git"});
+    cfg["tools"] = json!([{"id":"verus","program":".chrono-harness/bin/verus","resolution":"PATH-once",
+        "version_argv":["--version"],"expected_version":"Verus v1"}]);
+    cfg["environment"]["inputs"] = json!([{"id":"proof","relative_to_tool":"verus",
+        "location":member,"presence":"present","sha256":sha256(content)}]);
+    let mut q = json!({"config":support::CONFIG,"documents":documents,"unit":null});
+    let collect = |q: &Value| {
+        chrono_judge_registration::inputs::capture_plan_at(q.to_string().as_bytes(), host.path())
+    };
+    for installation in [first.path(), second.path()] {
+        fs::create_dir(installation.join("lib")).unwrap();
+        fs::write(installation.join("verus"), b"compiler").unwrap();
+        fs::write(installation.join(member), content).unwrap();
+        symlink(installation.join("verus"), &tool).unwrap();
+        assert_eq!(
+            collect(&q).unwrap()["installed_paths"]["proof"],
+            json!(fs::canonicalize(installation.join(member)).unwrap())
+        );
+        fs::remove_file(&tool).unwrap();
+    }
+    symlink(first.path().join("verus"), &tool).unwrap();
+    fs::write(first.path().join(member), b"changed").unwrap();
+    assert!(collect(&q).unwrap_err().contains("digest differs"));
+    fs::remove_file(first.path().join(member)).unwrap();
+    assert!(collect(&q).is_err());
+    symlink(second.path().join(member), first.path().join(member)).unwrap();
+    assert!(collect(&q).is_err());
+    q["documents"][support::CONFIG]["environment"]["inputs"][0]["location"] = json!("../vstd.vir");
+    assert!(collect(&q).is_err());
+    q["documents"][support::CONFIG]["environment"]["inputs"][0]["location"] = json!(member);
+    q["documents"][support::CONFIG]["environment"]["inputs"][0]["relative_to_tool"] =
+        json!("missing");
+    assert!(collect(&q).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn capture_plan_resolves_only_pinned_external_program_inputs() {
     use std::os::unix::fs::symlink;
 

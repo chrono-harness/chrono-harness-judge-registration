@@ -437,6 +437,23 @@ pub(crate) fn protocol_limits(protocol: &Value) -> std::result::Result<(u64, u64
 }
 
 #[cfg(not(verus_keep_ghost))]
+pub(crate) fn installed_member_program<'a>(config: &'a Value, id: &str) -> Result<&'a str> {
+    use std::path::Path;
+    let tool = array(&config["tools"])?
+        .iter()
+        .find(|tool| tool["id"] == id)
+        .ok_or_else(|| format!("unknown installed tool for input member: {id}"))?;
+    let program = string(&tool["program"])?;
+    relative_path(program)?;
+    if Path::new(program).parent() != Some(Path::new(".chrono-harness/bin")) {
+        return Err(format!(
+            "input member requires a registered host-local tool: {id}"
+        ));
+    }
+    Ok(program)
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub fn config(v: &Value) -> Result {
     let mut fields = vec![
         "enforcement",
@@ -562,8 +579,17 @@ pub fn config(v: &Value) -> Result {
             if i["presence"] == "absent" {
                 object(i, &["id", "location", "presence"], &[])?;
             } else {
-                object(i, &["id", "location", "presence", "sha256"], &[])?;
+                let optional: &[&str] = if v["schema_version"] == 4 {
+                    &["relative_to_tool"]
+                } else {
+                    &[]
+                };
+                object(i, &["id", "location", "presence", "sha256"], optional)?;
                 hash(&i["sha256"])?;
+                if let Some(tool) = i.get("relative_to_tool") {
+                    installed_member_program(v, string(tool)?)?;
+                    path(&i["location"])?;
+                }
             }
         } else {
             object(i, &["id", "location", "sha256"], &[])?;

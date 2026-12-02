@@ -100,6 +100,32 @@ fn installed_input(
 ) -> Result<Option<(std::path::PathBuf, (String, u64))>, String> {
     let location = input["location"].as_str().ok_or("input location missing")?;
     let path = Path::new(location);
+    if let Some(tool) = input.get("relative_to_tool") {
+        let program = schema::installed_member_program(config, schema::string(tool)?)?;
+        let bin = checked_path(root, ".chrono-harness/bin")?;
+        let name = Path::new(program)
+            .file_name()
+            .ok_or("missing installed tool name")?;
+        let executable = std::fs::canonicalize(bin.join(name))
+            .map_err(|error| format!("E_INPUT_PATH: {program}: {error}"))?;
+        if !executable.is_file() {
+            return Err(format!(
+                "E_INPUT_PATH: installed tool must be a file: {program}"
+            ));
+        }
+        let checkout = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+        admit_installed_input_location(executable.starts_with(checkout))
+            .map_err(|error| format!("{error}: {program}"))?;
+        let installation = executable
+            .parent()
+            .ok_or("missing tool installation directory")?;
+        let member = checked_path(installation, location)?;
+        let identity = observe_file(&member)?
+            .ok_or_else(|| format!("missing installed tool member: {location}"))?;
+        admit_installed_input_digest(schema::string(&input["sha256"])?, &identity.0)
+            .map_err(|error| format!("{error}: {location}"))?;
+        return Ok(Some((member, identity)));
+    }
     let Some(expected) = installed_input_pin(
         input["sha256"].as_str(),
         input["presence"] == "present",
