@@ -2024,23 +2024,35 @@ fn filemap_tree_view_materializes_declared_rows_with_source_pointers() {
     let root = support::FM;
     let fragment = ".chrono-harness/filemap.site.json";
     let literal = support::file("guide.md", json!([]));
-    let dir_paths = ["dir/Modules/Top.lean", "dir/Modules/Sub/Deep.lean"];
-    let exact = "dir/Solution.lean";
+    let modules = "lean/proofs/detlefs-counterexample/Modules";
+    let dir_paths = [
+        "lean/proofs/detlefs-counterexample/Modules/Top.lean",
+        "lean/proofs/detlefs-counterexample/Modules/Inventory/Nested.lean",
+    ];
+    let exact = "lean/proofs/detlefs-counterexample/Solution.lean";
     let edge = json!([{"kind":"compile", "to":"project:p"}]);
-    let expanded = |path| json!({"path":path, "owner":"p", "surface":"product", "cost":"unknown", "edges":edge});
+    let verification = json!({"role":"data", "roots":[]});
+    let expanded = |path| {
+        json!({"path":path, "owner":"p", "surface":"product", "cost":"unknown", "edges":edge,
+            "verification":verification})
+    };
+    let mut exact_reservation = reservation(json!({"path":exact}));
+    exact_reservation["verification"] = verification.clone();
+    let mut directory_reservation = reservation(json!({"directory":modules, "suffix":".lean"}));
+    directory_reservation["verification"] = verification.clone();
     for version in [1, 2] {
         let mut query = tree_filemap_query(version);
         query["documents"][root]["reserved_files"] = json!([
-            reservation(json!({"path":exact})),
-            reservation(json!({"directory":"dir/Modules", "suffix":".lean"})),
+            exact_reservation,
+            directory_reservation,
             reservation(json!({"path":"dir/Optional.lean"}))
         ]);
         query["documents"][fragment] = json!({"files":[literal]});
         query["tree"] = json!({
             root: "100644", fragment: "100644", "doc.txt": "100644", "guide.md": "100644",
             exact: "100644", dir_paths[0]: "100644", dir_paths[1]: "100755",
-            "dir/Modules/NotLean.lean.txt": "100644", "dir/Modules/Case.LEAN": "100644",
-            "dir/ModulesOther/Sibling.lean": "100644", "other/Solution.lean": "100644"
+            (format!("{modules}/NotLean.lean.txt")): "100644", (format!("{modules}/Case.LEAN")): "100644",
+            (format!("{modules}Other/Sibling.lean")): "100644", "other/Solution.lean": "100644"
         });
         let view = filemap_cli_view(filemap_cli("filemap-tree-view-v1", &query));
         assert!(view["filemap"].get("reserved_files").is_none());

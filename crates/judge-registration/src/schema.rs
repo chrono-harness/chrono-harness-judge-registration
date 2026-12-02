@@ -949,7 +949,11 @@ fn file_registration(v: &Value) -> Result {
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::ReservationSelector<'_>> {
     use crate::registrations::ReservationSelector;
-    object(v, &["selector", "owner", "surface", "cost", "edges"], &[])?;
+    object(
+        v,
+        &["selector", "owner", "surface", "cost", "edges"],
+        &["verification"],
+    )?;
     file_registration(v)?;
     let selector = &v["selector"];
     if selector.get("path").is_some() {
