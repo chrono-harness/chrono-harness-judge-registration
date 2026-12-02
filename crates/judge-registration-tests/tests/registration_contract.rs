@@ -2961,7 +2961,7 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
     let mut documents = support::values();
     documents.insert(
         entry.into(),
-        json!({"schema":"chrono-git-configs/v1","platforms":{platform:support::CONFIG}}),
+        json!({"schema":"chrono-git-configs/v1","platforms":{platform.as_str():support::CONFIG}}),
     );
     let cfg = documents.get_mut(support::CONFIG).unwrap();
     cfg["schema_version"] = json!(4);
