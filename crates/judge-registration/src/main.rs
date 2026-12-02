@@ -53,9 +53,8 @@ fn run(args: &[String]) -> Result<u8, String> {
         .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"))?;
         return Ok(0);
     }
-    if let [command, path] = args
-        && command == "filemap"
-    {
+    if args.len() == 2 && args[0] == "filemap" {
+        let path = &args[1];
         let map = chrono_judge_registration::read_filemap(std::path::Path::new("."), path)?;
         let mut out = std::io::stdout().lock();
         serde_json::to_writer(&mut out, &map).map_err(|e| e.to_string())?;
