@@ -77,7 +77,7 @@ stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$
   coverage_failure "native library was not identified"
 chrono-host-bootstrap check-compiler-sources native "$stem" \
   src/lib.rs src/registrations.rs src/verified_nodes.rs src/verified_path_components.rs \
-  src/inputs.rs src/verified_readiness.rs src/input_coverage.rs src/verified_input_coverage.rs \
+  src/inputs.rs src/system_alias.rs src/verified_readiness.rs src/input_coverage.rs src/verified_input_coverage.rs \
   src/execution.rs src/classification_inputs.rs src/verified_scheduling.rs src/verified_snapshot_header.rs \
   src/verified_snapshot_records.rs src/schema.rs src/verified_object_fields.rs \
   src/verified_reference_syntax.rs || coverage_failure "native registration decisions differ from required sources"

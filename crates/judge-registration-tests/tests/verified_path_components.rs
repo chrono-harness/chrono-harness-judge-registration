@@ -559,7 +559,15 @@ fn checkout_facts_determine_dirtiness(observed: &str, different: &str, changes: 
     expect(registration::checkout_is_dirty(observed, observed, 0, changes));
 }
 
-
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn system_link_components_require_the_expected_node_type() {
+    expect(registration::system_alias_node(true, true, false, false, false));
+    expect(!registration::system_alias_node(true, false, true, true, false));
+    expect(!registration::system_alias_node(false, true, false, false, true));
+    expect(registration::system_alias_node(false, false, true, true, false));
+    expect(!registration::system_alias_node(false, false, true, false, true));
+    expect(registration::system_alias_node(false, false, false, false, true));
+}
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn sdk_directory_hops_require_the_selected_root_and_a_sibling_sdk() {

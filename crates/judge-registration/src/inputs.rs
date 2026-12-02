@@ -412,6 +412,7 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
     let mut sysroots = Sysroots::default();
     let mut sdk = crate::sdk_alias::SdkLookup::default();
     let mut sdk_aliases = BTreeMap::new();
+    let mut system_aliases = BTreeMap::new();
     let mut effective = None;
     for declaration in endpoint.config()["environment"]["inputs"]
         .as_array()
@@ -442,6 +443,9 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
                 let (path, _) =
                     sysroots.member(root, &endpoint, declaration, effective.as_ref().unwrap())?;
                 installed_paths.insert(id, path);
+            } else if let Some(alias) = declaration.get("system_alias") {
+                let (digest, length) = crate::system_alias::observe(declaration)?;
+                system_aliases.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
             } else if sdk_alias {
                 let (digest, length) = sdk.observe(
                     root,
@@ -467,6 +471,9 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
     if !installed_paths.is_empty() {
         plan["installed_paths"] =
             serde_json::to_value(installed_paths).map_err(|error| error.to_string())?;
+    }
+    if !system_aliases.is_empty() {
+        plan["system_aliases"] = json!(system_aliases);
     }
     if !sdk_aliases.is_empty() {
         plan["sdk_aliases"] = json!(sdk_aliases);
@@ -501,7 +508,7 @@ pub fn retained_shape(value: &Value) -> Result<Retained<'_>, String> {
             .as_object()
             .into_iter()
             .flat_map(|map| map.keys().map(String::as_str))
-            .filter(|key| !(blob && *key == "sdk_alias"))
+            .filter(|key| !(blob && matches!(*key, "sdk_alias" | "system_alias")))
             .collect(),
         absent: value.get("absent").map(Value::as_bool),
         bytes: value.get("bytes"),
@@ -605,6 +612,16 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
         }
         admit_snapshot_retained(value["schema"].as_str(), &retained_shape(file)?)
             .map_err(str::to_string)?;
+        if let Some(alias) = file.get("system_alias") {
+            if !snapshot_uses_selector(value["schema"].as_str()) || file.get("sdk_alias").is_some()
+            {
+                return Err(
+                    "E_INPUT_SNAPSHOT: system alias evidence requires a single v3 origin".into(),
+                );
+            }
+            crate::system_alias::SystemAlias::parse(alias, value["selection"]["platform"].as_str())
+                .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
+        }
         if let Some(alias) = file.get("sdk_alias") {
             if !snapshot_uses_selector(value["schema"].as_str()) {
                 return Err("E_INPUT_SNAPSHOT: SDK alias evidence requires v3".into());
@@ -1240,6 +1257,11 @@ fn validate_endpoints(
             let value = retained["files"]
                 .get(id)
                 .ok_or_else(|| format!("{name}: missing retained input {label}"))?;
+            if value.get("system_alias") != input.get("system_alias") {
+                return Err(format!(
+                    "{name}: retained Linux system alias differs from declaration: {label}"
+                ));
+            }
             if value.get("sdk_alias") != sdk_alias {
                 return Err(format!(
                     "{name}: retained SDK alias differs from declaration: {label}"
@@ -1254,7 +1276,8 @@ fn validate_endpoints(
                 Some((digest, length))
                     if input["presence"] != "absent"
                         && input["sha256"].as_str() == Some(digest)
-                        && (!sysroot || input["length"].as_u64() == Some(*length)) => {}
+                        && (!(sysroot || input.get("system_alias").is_some())
+                            || input["length"].as_u64() == Some(*length)) => {}
                 _ => {
                     return Err(format!(
                         "{name}: retained input digest/presence mismatch: {label}{}",
@@ -1273,7 +1296,9 @@ fn validate_endpoints(
                 } else {
                     req.candidate.root.join(path)
                 };
-                let actual = if sdk_alias.is_some() {
+                let actual = if input.get("system_alias").is_some() {
+                    crate::system_alias::observe(input).map(Some)
+                } else if sdk_alias.is_some() {
                     let environment = effective
                         .as_ref()
                         .map_err(|e| format!("candidate input {label}: {e}"))?;
