@@ -562,6 +562,14 @@ fn checkout_facts_determine_dirtiness(observed: &str, different: &str, changes: 
 
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn sdk_directory_hops_require_the_selected_root_and_a_sibling_sdk() {
+    expect(policy::sdk_alias_at_component(true, false, false));
+    expect(policy::sdk_alias_at_component(false, true, true));
+    expect(!policy::sdk_alias_at_component(false, false, true));
+    expect(!policy::sdk_alias_at_component(false, true, false));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn literal_prefixes_include_only_matching_bytes() {
     broadcast use vstd::array::group_array_axioms;
     // ASCII o, u, t, slash, and a. The uppercase O differs by a single byte.

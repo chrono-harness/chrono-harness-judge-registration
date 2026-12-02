@@ -95,7 +95,11 @@ impl SdkAlias {
                 }
                 let link = links.next_if(|link| Path::new(&link.path) == path);
                 if let Some(link) = link {
-                    if !terminal && (path != sdk_root || !link.target.ends_with(".sdk")) {
+                    if !crate::verified_path_components::sdk_alias_at_component(
+                        terminal,
+                        path == sdk_root,
+                        link.target.ends_with(".sdk"),
+                    ) {
                         return Err(format!("invalid SDK directory alias: {}", path.display()));
                     }
                 }
