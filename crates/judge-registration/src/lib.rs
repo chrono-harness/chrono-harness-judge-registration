@@ -26,7 +26,7 @@ mod sdk_alias;
 pub use sdk_alias::sdk_alias_at_component;
 pub mod wire;
 #[cfg(not(verus_keep_ghost))]
-pub use registrations::{check_documents, filemap_view, read_filemap};
+pub use registrations::{check_documents, filemap_tree_view, filemap_view, read_filemap};
 pub mod ci_transition;
 pub mod route_views;
 pub mod snapshot_queries;
@@ -258,6 +258,7 @@ impl ConfigurationEntry for Value {
 
 #[cfg(not(verus_keep_ghost))]
 fn configuration_edges<'a>(filemap: &'a Value, config: Option<&str>) -> Result<&'a [Value]> {
+    schema::require_concrete_filemap(filemap)?;
     let Some(table) = filemap.get("configuration_edges") else {
         return Ok(&[]);
     };

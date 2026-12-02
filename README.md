@@ -122,3 +122,13 @@ FILEMAP 的计划和逐操作 `timeout_seconds` 可直接读取正 u64 整数。
 在 `.chrono-harness/` 下放入 `filemap.template.json` 和 `filemap.project.json`，每个文件使用 `{"files": [...]}`。运行 `chrono-judge-registration filemap .chrono-harness/FILEMAP.json` 即可读到合并后的文件行。工具先读根表，再按文件名顺序读取同目录的 `filemap.*.json`。保存后再次运行即可看到修改。
 
 Place files such as `filemap.template.json` and `filemap.project.json` beside the root FILEMAP. Each contains a `files` array. Run the command above from the project directory to read the current files. Root rows come first, followed by matching siblings in filename order. Duplicate registrations identify both source locations.
+
+## 固定 Git 树的 FILEMAP 保留登记
+
+宿主可在 FILEMAP v1 或 v2 根文档中添加 `reserved_files` 数组。每行填写 `selector`、`owner`、`surface`、`cost` 和 `edges`，也可填写普通文件行的 `verification`。选择器使用 `{"path":"dir/Solution.lean"}` 或 `{"directory":"dir/Modules","suffix":".lean"}`。路径是规范的仓库相对字面路径。目录选择器递归匹配该目录内具有指定字面后缀的文件。
+
+调用 `chrono-judge-registration filemap-tree-view-v1` 时，将 `{"path":ROOT,"documents":DOCUMENTS,"tree":TREE}` 作为 JSON 写入 stdin。`path` 是根 FILEMAP 的路径，`documents` 是同一固定端点按路径索引的登记文档，`tree` 是该端点 Git 树中按路径索引的模式字符串。成功退出 0 并输出 `filemap` 与 `file_origins`。结果用匹配的常规 blob（`100644` 或 `100755`）生成具体文件行，移除 `reserved_files`，并为生成的行记录根文档路径和 `/reserved_files/<index>` 指针。生成的行原样保留声明中的 `verification`，使用方针对具体路径执行普通文件行的验证分类检查。未出现的文件不生成行，未命中的路径仍由常规清单检查处理。
+
+选择器彼此重叠或与根表及分片中的字面行重叠时，即使没有匹配文件也会拒绝。匹配到符号链接（`120000`）或 gitlink（`160000`）也会拒绝。输入或登记错误写入 stderr 并退出 2。保留登记仅在提供固定 Git 树的入口生效。未采用保留登记的宿主可继续使用 `filemap-view-v1`。
+
+仅提交证明的 PR 由调用方核对受保护的基线和两端的保留声明一致。普通所有者维护可新增保留声明。

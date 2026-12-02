@@ -1955,6 +1955,276 @@ fn filemap_siblings_require_a_files_array() {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+fn filemap_cli(operation: &str, input: &Value) -> std::process::Output {
+    use std::process::Stdio;
+
+    let root = TempDir::new().unwrap();
+    let mut child = registration_cli(root.path())
+        .arg(operation)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn tree_filemap_query(version: u64) -> Value {
+    let mut filemap = support::values().remove(support::FM).unwrap();
+    filemap["schema_version"] = json!(version);
+    filemap["files"] = json!([support::file("doc.txt", json!([]))]);
+    if version == 2 {
+        filemap["execution_plans"] = json!({});
+    }
+    json!({
+        "path": support::FM,
+        "documents": {support::FM: filemap},
+        "tree": {support::FM: "100644", "doc.txt": "100644"}
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn reservation(selector: Value) -> Value {
+    json!({
+        "selector": selector, "owner": "p", "surface": "product", "cost": "unknown",
+        "edges": [{"kind":"compile", "to":"project:p"}]
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn filemap_cli_view(output: std::process::Output) -> Value {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn assert_tree_filemap_rejected(query: &Value) {
+    let output = filemap_cli("filemap-tree-view-v1", query);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "input: {query}\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "input: {query}");
+    assert!(!output.stderr.is_empty(), "input: {query}");
+}
+
+#[test]
+fn filemap_tree_view_materializes_declared_rows_with_source_pointers() {
+    let root = support::FM;
+    let fragment = ".chrono-harness/filemap.site.json";
+    let literal = support::file("guide.md", json!([]));
+    let modules = "lean/proofs/detlefs-counterexample/Modules";
+    let dir_paths = [
+        "lean/proofs/detlefs-counterexample/Modules/Top.lean",
+        "lean/proofs/detlefs-counterexample/Modules/Inventory/Nested.lean",
+    ];
+    let exact = "lean/proofs/detlefs-counterexample/Solution.lean";
+    let edge = json!([{"kind":"compile", "to":"project:p"}]);
+    let verification = json!({"role":"data", "roots":[]});
+    let expanded = |path| {
+        json!({"path":path, "owner":"p", "surface":"product", "cost":"unknown", "edges":edge,
+            "verification":verification})
+    };
+    let mut exact_reservation = reservation(json!({"path":exact}));
+    exact_reservation["verification"] = verification.clone();
+    let mut directory_reservation = reservation(json!({"directory":modules, "suffix":".lean"}));
+    directory_reservation["verification"] = verification.clone();
+    for version in [1, 2] {
+        let mut query = tree_filemap_query(version);
+        query["documents"][root]["reserved_files"] = json!([
+            exact_reservation,
+            directory_reservation,
+            reservation(json!({"path":"dir/Optional.lean"}))
+        ]);
+        query["documents"][fragment] = json!({"files":[literal]});
+        query["tree"] = json!({
+            root: "100644", fragment: "100644", "doc.txt": "100644", "guide.md": "100644",
+            exact: "100644", dir_paths[0]: "100644", dir_paths[1]: "100755",
+            (format!("{modules}/NotLean.lean.txt")): "100644", (format!("{modules}/Case.LEAN")): "100644",
+            (format!("{modules}Other/Sibling.lean")): "100644", "other/Solution.lean": "100644"
+        });
+        let view = filemap_cli_view(filemap_cli("filemap-tree-view-v1", &query));
+        assert!(view["filemap"].get("reserved_files").is_none());
+        assert_eq!(view["filemap"]["schema_version"], version);
+        let rows = view["filemap"]["files"].as_array().unwrap();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        for expected in [
+            support::file("doc.txt", json!([])),
+            literal.clone(),
+            expanded(exact),
+            expanded(dir_paths[0]),
+            expanded(dir_paths[1]),
+        ] {
+            assert!(rows.contains(&expected), "missing row {expected}");
+        }
+        let origins = &view["file_origins"];
+        assert_eq!(
+            origins["doc.txt"],
+            json!({"path":root, "pointer":"/files/0"})
+        );
+        assert_eq!(
+            origins["guide.md"],
+            json!({"path":fragment, "pointer":"/files/0"})
+        );
+        assert_eq!(
+            origins[exact],
+            json!({"path":root, "pointer":"/reserved_files/0"})
+        );
+        for path in dir_paths {
+            assert_eq!(
+                origins[path],
+                json!({"path":root, "pointer":"/reserved_files/1"})
+            );
+        }
+        assert_eq!(origins.as_object().unwrap().len(), rows.len());
+    }
+}
+
+#[test]
+fn filemap_tree_view_rejects_overlaps_before_a_matching_file_exists() {
+    let exact = "dir/Modules/Nested/Solution.lean";
+    let by_path = reservation(json!({"path": exact}));
+    let by_directory = reservation(json!({"directory":"dir/Modules", "suffix":".lean"}));
+    let mut query = tree_filemap_query(1);
+    query["documents"][support::FM]["reserved_files"] = json!([by_directory]);
+    filemap_cli_view(filemap_cli("filemap-tree-view-v1", &query));
+    for reservations in [
+        json!([by_path, by_path]),
+        json!([by_path, by_directory]),
+        json!([
+            by_directory,
+            reservation(json!({"directory":"dir/Modules/Nested", "suffix":".proof.lean"}))
+        ]),
+    ] {
+        query["documents"][support::FM]["reserved_files"] = reservations;
+        assert_tree_filemap_rejected(&query);
+    }
+    let row = support::file(exact, json!([]));
+    query["documents"][support::FM]["reserved_files"] = json!([by_directory]);
+    query["documents"][support::FM]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(row.clone());
+    assert_tree_filemap_rejected(&query);
+    query["documents"][support::FM]["files"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let fragment = ".chrono-harness/filemap.site.json";
+    query["documents"][fragment] = json!({"files":[row]});
+    query["tree"][fragment] = json!("100644");
+    assert_tree_filemap_rejected(&query);
+}
+
+#[test]
+fn filemap_tree_view_rejects_reserved_symlinks_and_gitlinks() {
+    let exact = "dir/Solution.lean";
+    let nested = "dir/Modules/Sub/Proof.lean";
+    let mut query = tree_filemap_query(1);
+    query["documents"][support::FM]["reserved_files"] = json!([
+        reservation(json!({"path":exact})),
+        reservation(json!({"directory":"dir/Modules", "suffix":".lean"}))
+    ]);
+    filemap_cli_view(filemap_cli("filemap-tree-view-v1", &query));
+    for path in [exact, nested] {
+        for mode in ["120000", "160000"] {
+            query["tree"][path] = json!(mode);
+            assert_tree_filemap_rejected(&query);
+        }
+        query["tree"].as_object_mut().unwrap().remove(path);
+    }
+}
+
+#[test]
+fn filemap_tree_view_validates_reservation_schema_even_with_no_matches() {
+    let mut query = tree_filemap_query(2);
+    let valid = reservation(json!({"path":"dir/Solution.lean"}));
+    query["documents"][support::FM]["reserved_files"] = json!([valid]);
+    filemap_cli_view(filemap_cli("filemap-tree-view-v1", &query));
+    for selector in [
+        json!({}),
+        json!({"path":"dir/Solution.lean", "directory":"dir", "suffix":".lean"}),
+        json!({"directory":"dir"}),
+        json!({"path":"../Solution.lean"}),
+        json!({"path":"dir//Solution.lean"}),
+        json!({"directory":"dir/.GiT", "suffix":".lean"}),
+        json!({"directory":"dir", "suffix":""}),
+        json!({"directory":"dir", "suffix":"sub/.lean"}),
+    ] {
+        query["documents"][support::FM]["reserved_files"] = json!([valid]);
+        query["documents"][support::FM]["reserved_files"][0]["selector"] = selector;
+        assert_tree_filemap_rejected(&query);
+    }
+    for (field, value) in [
+        ("owner", json!("")),
+        ("surface", json!("invalid-surface")),
+        ("cost", json!(17)),
+        ("edges", json!([{"kind":"unknown-edge","to":"project:p"}])),
+        ("symlink", json!("dir/other.lean")),
+    ] {
+        query["documents"][support::FM]["reserved_files"] = json!([valid]);
+        query["documents"][support::FM]["reserved_files"][0][field] = value;
+        assert_tree_filemap_rejected(&query);
+    }
+    query["documents"][support::FM]
+        .as_object_mut()
+        .unwrap()
+        .remove("reserved_files");
+    let fragment = ".chrono-harness/filemap.site.json";
+    query["documents"][fragment] = json!({"files":[], "reserved_files":[valid]});
+    query["tree"][fragment] = json!("100644");
+    assert_tree_filemap_rejected(&query);
+}
+
+#[test]
+fn filemap_tree_view_is_explicit_and_preserves_the_legacy_view() {
+    let mut query = tree_filemap_query(1);
+    let fragment = ".chrono-harness/filemap.site.json";
+    let literal = support::file("guide.md", json!([]));
+    query["documents"][fragment] = json!({"files":[literal]});
+    query["tree"][fragment] = json!("100644");
+    query["tree"]["guide.md"] = json!("100644");
+    let tree_view = filemap_cli_view(filemap_cli("filemap-tree-view-v1", &query));
+    query.as_object_mut().unwrap().remove("tree");
+    let legacy = filemap_cli_view(filemap_cli("filemap-view-v1", &query));
+    assert_eq!(tree_view, legacy);
+    assert_eq!(
+        legacy["filemap"]["files"],
+        json!([support::file("doc.txt", json!([])), literal])
+    );
+    assert_eq!(
+        legacy["file_origins"]["guide.md"],
+        json!({"path":fragment, "pointer":"/files/0"})
+    );
+
+    query["documents"][support::FM]["reserved_files"] =
+        json!([reservation(json!({"path":"dir/Optional.lean"}))]);
+    assert_tree_filemap_rejected(&query);
+    let output = filemap_cli("filemap-view-v1", &query);
+    if output.status.success() {
+        let view = filemap_cli_view(output);
+        let mut unexpanded = legacy;
+        unexpanded["filemap"]["reserved_files"] =
+            query["documents"][support::FM]["reserved_files"].clone();
+        assert_eq!(view, unexpanded);
+    } else {
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+}
+
 #[test]
 fn worktree_input_queries_preserve_selected_views_and_path_boundaries() {
     let mut documents = support::values();
