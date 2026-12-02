@@ -55,6 +55,8 @@
 
 配置 v4 的 `present` 文件可设 `relative_to_sysroot`，包含 `tool`、`toolchain` 和 `target`，并登记 sysroot 相对 `location`、字节数 `length` 与 `sha256`。`tool` 指向宿主登记的 Verus，`verus` 和 `rust_verify` 须有同一工具的 `relative_to_tool` 摘要登记。采集者在请求中传入快照所用的 `inherited_environment`，包括以 `null` 表示的缺失值及凭据，然后按现有 `installed_paths` 读取成员并复核快照的长度与摘要。需要该成员时，登记判官以同一有效环境复核现役候选的 Verus 版本、sysroot 和目标库目录。路径必须位于该环境选定的 `$RUSTUP_HOME/toolchains/<toolchain>` 下，未设置 `RUSTUP_HOME` 时用 `$HOME/.rustup`。当前接纳 macOS ARM64 和 Linux x86-64 的本机 Rust 目标。历史快照仍使用原件的长度和摘要。
 
+使用平台选择器的 v4 macOS 配置可在 `present` 文件上登记 `sdk_alias`。它固定 `platform`、绝对 `sdk_root`、绝对 `resolved` 和按经过顺序排列的 `links`，每个链接包含绝对 `path` 和同级名称 `target`。原 `location` 是链接器请求的 SDK 内路径。`capture-plan-v1` 依据同一份 `inherited_environment`，用系统 `xcrun` 查找实际的 macOS SDK，核对选择结果及每级路径，只在 SDK 根和文件终点接纳登记的同级跳转。匹配后在 `sdk_aliases` 按输入 ID 返回 `{alias, sha256, length}`。登记核对 v3 blob 的别名与固定配置、平台一致，并重读 blob 验证摘要和长度。现役必需输入还重新核对 SDK 查找、路径链和最终文件字节。
+
 `collection-inputs-v1` 从标准输入读取 `config`、`base`、`candidate` 和 `selected`。两端的登记文档用路径到 JSON 对象的映射表示。命令按选中的测试返回两端收集所需的输入 ID，保留基线独有或候选新增执行单元的处理。成功写出 `base` 和 `candidate` 数组，错误写入 stderr 并退出 2。
 
 `impact-views-v1` 供 FILEMAP 解释两个固定端点的登记。stdin 中的 `originals` 按基线、候选顺序给出两个按仓内路径索引的 UTF-8 原文表，保留换行和空白。`operation.mode` 为 `endpoints` 时提供 `base`、`candidate`、`config` 和可选的 `scheduling`。为 `request` 或 `collection` 时提供已封存的 `request`，收集时还可提供按原单元绑定的 `migration` 原件。

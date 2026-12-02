@@ -580,12 +580,26 @@ pub fn config(v: &Value) -> Result {
                 object(i, &["id", "location", "presence"], &[])?;
             } else {
                 let optional: &[&str] = if v["schema_version"] == 4 {
-                    &["relative_to_tool", "relative_to_sysroot", "length"]
+                    &[
+                        "relative_to_tool",
+                        "relative_to_sysroot",
+                        "length",
+                        "sdk_alias",
+                    ]
                 } else {
                     &[]
                 };
                 object(i, &["id", "location", "presence", "sha256"], optional)?;
                 hash(&i["sha256"])?;
+                if let Some(alias) = i.get("sdk_alias") {
+                    let location = string(&i["location"])?;
+                    if i.get("relative_to_tool").is_some() || i.get("relative_to_sysroot").is_some()
+                    {
+                        return Err(format!("{location}: SDK input requires its own origin"));
+                    }
+                    crate::sdk_alias::SdkAlias::declaration(alias, location)
+                        .map_err(|e| format!("{location}: {e}"))?;
+                }
                 if let Some(tool) = i.get("relative_to_tool") {
                     installed_member_program(v, string(tool)?)?;
                     path(&i["location"])?;

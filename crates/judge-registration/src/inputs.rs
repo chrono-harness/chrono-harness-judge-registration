@@ -397,6 +397,8 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
     let required = required_files(&endpoint, scope.as_ref())?;
     let mut installed_paths = BTreeMap::new();
     let mut sysroots = Sysroots::default();
+    let mut sdk = crate::sdk_alias::SdkLookup::default();
+    let mut sdk_aliases = BTreeMap::new();
     let mut effective = None;
     for declaration in endpoint.config()["environment"]["inputs"]
         .as_array()
@@ -404,22 +406,40 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
     {
         let id = declaration["id"].as_str().ok_or("missing input ID")?;
         if required.contains(id) {
-            if declaration.get("relative_to_sysroot").is_some() {
-                if effective.is_none() {
-                    if !query.inherited_environment.is_object() {
-                        return Err(format!(
-                            "E_INPUT_SYSROOT: {}: capture requires inherited_environment",
-                            declaration["location"]
-                        ));
-                    }
-                    effective = Some(environment(
-                        endpoint.config(),
-                        &query.inherited_environment,
-                    )?);
+            let sysroot = declaration.get("relative_to_sysroot").is_some();
+            let sdk_alias = declaration.get("sdk_alias").is_some();
+            if (sysroot || sdk_alias) && effective.is_none() {
+                if !query.inherited_environment.is_object() {
+                    let code = if sysroot {
+                        "E_INPUT_SYSROOT"
+                    } else {
+                        "E_INPUT_SDK"
+                    };
+                    return Err(format!(
+                        "{code}: {}: capture requires inherited_environment",
+                        declaration["location"]
+                    ));
                 }
+                effective = Some(environment(
+                    endpoint.config(),
+                    &query.inherited_environment,
+                )?);
+            }
+            if sysroot {
                 let (path, _) =
                     sysroots.member(root, &endpoint, declaration, effective.as_ref().unwrap())?;
                 installed_paths.insert(id, path);
+            } else if sdk_alias {
+                let (digest, length) = sdk.observe(
+                    root,
+                    endpoint.config(),
+                    declaration,
+                    effective.as_ref().unwrap(),
+                )?;
+                sdk_aliases.insert(
+                    id,
+                    json!({"alias":declaration["sdk_alias"],"sha256":digest,"length":length}),
+                );
             } else if let Some((path, _)) = installed_input(root, endpoint.config(), declaration)? {
                 installed_paths.insert(id, path);
             }
@@ -434,6 +454,9 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
     if !installed_paths.is_empty() {
         plan["installed_paths"] =
             serde_json::to_value(installed_paths).map_err(|error| error.to_string())?;
+    }
+    if !sdk_aliases.is_empty() {
+        plan["sdk_aliases"] = json!(sdk_aliases);
     }
     Ok(plan)
 }
@@ -454,12 +477,18 @@ pub use records::*;
 
 #[cfg(not(verus_keep_ghost))]
 pub fn retained_shape(value: &Value) -> Result<Retained<'_>, String> {
+    // The extension belongs only to a blob. Keep the core representation parser
+    // responsible for all other fields and for rejecting it on absent/inline records.
+    let blob = value.get("blob").is_some()
+        && value.get("absent").is_none()
+        && value.get("bytes").is_none();
     let observed = RetainedObservation {
         object: value.is_object(),
         keys: value
             .as_object()
             .into_iter()
             .flat_map(|map| map.keys().map(String::as_str))
+            .filter(|key| !(blob && *key == "sdk_alias"))
             .collect(),
         absent: value.get("absent").map(Value::as_bool),
         bytes: value.get("bytes"),
@@ -563,6 +592,14 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
         }
         admit_snapshot_retained(value["schema"].as_str(), &retained_shape(file)?)
             .map_err(str::to_string)?;
+        if let Some(alias) = file.get("sdk_alias") {
+            if !snapshot_uses_selector(value["schema"].as_str()) {
+                return Err("E_INPUT_SNAPSHOT: SDK alias evidence requires v3".into());
+            }
+            crate::sdk_alias::SdkAlias::parse(alias)
+                .and_then(|alias| alias.bind_platform(value["selection"]["platform"].as_str()))
+                .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
+        }
     }
     Ok(())
 }
@@ -1167,6 +1204,7 @@ fn validate_endpoints(
         }
         let mut evidence = BTreeMap::new();
         let mut sysroots = Sysroots::default();
+        let mut sdk = crate::sdk_alias::SdkLookup::default();
         if let Some(retained_files) = retained["files"].as_object() {
             for id in retained_files.keys() {
                 if !files.iter().any(|i| i["id"] == *id) {
@@ -1177,7 +1215,8 @@ fn validate_endpoints(
         for input in files {
             let id = input["id"].as_str().unwrap();
             let sysroot = input.get("relative_to_sysroot").is_some();
-            let label = if sysroot {
+            let sdk_alias = input.get("sdk_alias");
+            let label = if sysroot || sdk_alias.is_some() {
                 format!("{id} ({})", input["location"].as_str().unwrap())
             } else {
                 id.to_owned()
@@ -1188,6 +1227,11 @@ fn validate_endpoints(
             let value = retained["files"]
                 .get(id)
                 .ok_or_else(|| format!("{name}: missing retained input {label}"))?;
+            if value.get("sdk_alias") != sdk_alias {
+                return Err(format!(
+                    "{name}: retained SDK alias differs from declaration: {label}"
+                ));
+            }
             let identity = store
                 .identity(value, originals)
                 .map_err(|e| format!("{name}: retained input {label}: {e}"))?;
@@ -1216,7 +1260,13 @@ fn validate_endpoints(
                 } else {
                     req.candidate.root.join(path)
                 };
-                let actual = if sysroot {
+                let actual = if sdk_alias.is_some() {
+                    let environment = effective
+                        .as_ref()
+                        .map_err(|e| format!("candidate input {label}: {e}"))?;
+                    sdk.observe(&req.candidate.root, cfg, input, environment)
+                        .map(Some)
+                } else if sysroot {
                     let environment = effective
                         .as_ref()
                         .map_err(|e| format!("candidate input {label}: {e}"))?;

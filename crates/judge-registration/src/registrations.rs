@@ -221,6 +221,17 @@ impl Registrations {
             .ok_or("missing effective config")?
             .clone();
         schema::config(&config).map_err(|e| format!("config: {e}"))?;
+        let platform = identity
+            .selection
+            .as_ref()
+            .and_then(|s| s["platform"].as_str());
+        for input in config["environment"]["inputs"].as_array().unwrap() {
+            if let Some(alias) = input.get("sdk_alias") {
+                crate::sdk_alias::SdkAlias::parse(alias)?
+                    .bind_platform(platform)
+                    .map_err(|e| format!("config: {}: {e}", input["location"]))?;
+            }
+        }
         let get = |k: &str| -> Result<Value> {
             registered_document(config["registries"][k].as_str(), |path| v.get(path))
                 .cloned()

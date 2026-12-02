@@ -2590,3 +2590,60 @@ fn input_queries_reject_duplicate_registration_members_before_planning() {
         );
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn sdk_alias_records_require_a_selected_v3_blob() {
+    use chrono_judge_registration::inputs::snapshot_shape;
+
+    let digest = "a".repeat(64);
+    let alias = json!({
+        "platform":"macos-aarch64","sdk_root":"/SDKs/Selected.sdk",
+        "resolved":"/SDKs/Installed.sdk/lib.tbd",
+        "links":[{"path":"/SDKs/Selected.sdk","target":"Installed.sdk"}]
+    });
+    let snapshot = json!({
+        "schema":"chrono-input-snapshot/v3","commit":"b".repeat(40),
+        "config_path":"config.json","effective_config_path":"macos.json",
+        "config_digest":digest,"environment":{},
+        "selection":{"schema":"chrono-registry-selection/v1","path":"config.json",
+            "platform":"macos-aarch64","config_path":"macos.json"},
+        "files":{"sdk":{"blob":".chrono-harness/state/inputs/blobs/example",
+            "sha256":digest,"length":7,"sdk_alias":alias}}
+    });
+    assert!(snapshot_shape(&snapshot).is_ok());
+
+    let mut wrong = snapshot.clone();
+    wrong["selection"]["platform"] = json!("linux-x86_64");
+    assert!(
+        snapshot_shape(&wrong)
+            .unwrap_err()
+            .contains("SDK platform mismatch")
+    );
+
+    let mut wrong = snapshot.clone();
+    wrong["files"]["sdk"]["sdk_alias"]["links"][0]["target"] = json!("../Outside.sdk");
+    assert!(
+        snapshot_shape(&wrong)
+            .unwrap_err()
+            .contains("invalid SDK alias")
+    );
+
+    for file in [json!({"absent":true}), json!({"bytes":[1]})] {
+        let mut wrong = snapshot.clone();
+        wrong["files"]["sdk"] = file;
+        wrong["files"]["sdk"]["sdk_alias"] = alias.clone();
+        assert!(snapshot_shape(&wrong).is_err());
+    }
+
+    let mut old = snapshot;
+    old["schema"] = json!("chrono-input-snapshot/v2");
+    let fields = old.as_object_mut().unwrap();
+    fields.remove("selection");
+    fields.remove("effective_config_path");
+    assert!(
+        snapshot_shape(&old)
+            .unwrap_err()
+            .contains("SDK alias evidence requires v3")
+    );
+}
