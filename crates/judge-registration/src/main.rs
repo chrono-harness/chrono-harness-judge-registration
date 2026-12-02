@@ -53,6 +53,15 @@ fn run(args: &[String]) -> Result<u8, String> {
         .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"))?;
         return Ok(0);
     }
+    if let [command, path] = args
+        && command == "filemap"
+    {
+        let map = chrono_judge_registration::read_filemap(std::path::Path::new("."), path)?;
+        let mut out = std::io::stdout().lock();
+        serde_json::to_writer(&mut out, &map).map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
     let initial = args
         == [
             "--protocol",
@@ -213,6 +222,7 @@ fn main() -> std::process::ExitCode {
                     | "project-evidence-v1"
                     | "check-project-registry-v1"
                     | "check-documents-v1"
+                    | "filemap-view-v1"
                     | "ci-transition-v1"
                     | "route-views-v1"
                     | "route-inputs-v1"
@@ -228,6 +238,7 @@ fn main() -> std::process::ExitCode {
         ) {
             let input = std::io::stdin().lock();
             let result = match operation {
+                Some("filemap-view-v1") => chrono_judge_registration::filemap_view(input),
                 Some("check-documents-v1") => {
                     chrono_judge_registration::check_documents(input).map(serde_json::Value::String)
                 }

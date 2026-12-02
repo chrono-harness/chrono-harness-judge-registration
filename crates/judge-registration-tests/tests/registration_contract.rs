@@ -1866,6 +1866,123 @@ fn filemap_projection_preserves_declared_cost_data_and_test_group_identities() {
 }
 
 #[test]
+fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
+    use chrono_registration_fixture::{FM, values};
+    let base = values();
+    let mut candidate = base.clone();
+    let row = candidate.get_mut(FM).unwrap()["files"]
+        .as_array_mut()
+        .unwrap()
+        .pop()
+        .unwrap();
+    let path = row["path"].as_str().unwrap().to_owned();
+    let fragment = ".chrono-harness/filemap/project.json";
+    candidate.get_mut(FM).unwrap()["fragments"] = json!([fragment]);
+    candidate.insert(fragment.into(), json!({"files":[row]}));
+    let full = support::load(&candidate);
+    let read = |candidate: &support::Values| {
+        chrono_judge_registration::filemap_view(
+            json!({"path":FM,"documents":candidate})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    let view = read(&candidate).unwrap();
+    assert_eq!(full.filemap(), support::load(&base).filemap());
+    assert_eq!(view["filemap"], base[FM]);
+    assert_eq!(
+        view["file_origins"][&path],
+        json!({"path":fragment,"pointer":"/files/0"})
+    );
+
+    let other = ".chrono-harness/filemap/template.json";
+    candidate.get_mut(FM).unwrap()["fragments"] = json!([fragment, other]);
+    assert!(read(&candidate).unwrap_err().contains(other));
+    candidate.insert(other.into(), candidate[fragment].clone());
+    let error = read(&candidate).unwrap_err();
+    for detail in [&path, fragment, other, "/files/0"] {
+        assert!(error.contains(detail), "{error}");
+    }
+}
+
+#[test]
+fn filemap_reads_edits_in_an_ordinary_directory() {
+    let dir = TempDir::new().unwrap();
+    let root = "filemap.json";
+    let member = "filemap/project.json";
+    fs::create_dir(dir.path().join("filemap")).unwrap();
+    fs::write(
+        dir.path().join(root),
+        br#"{"files":[],"fragments":["filemap/template.json","filemap/project.json"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("filemap/template.json"),
+        br#"{"files":[{"path":"guide.md"}]}"#,
+    )
+    .unwrap();
+    let read = || chrono_judge_registration::read_filemap(dir.path(), root).unwrap();
+    for name in ["en.html", "zh.html"] {
+        fs::write(
+            dir.path().join(member),
+            json!({"files":[{"path":name}]}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(read(), json!({"files":[{"path":"guide.md"},{"path":name}]}));
+    }
+    fs::remove_file(dir.path().join(member)).unwrap();
+    assert!(
+        chrono_judge_registration::read_filemap(dir.path(), root)
+            .unwrap_err()
+            .contains(member)
+    );
+}
+
+#[test]
+fn filemap_fragments_accept_only_explicit_unique_flat_declarations() {
+    let root = ".chrono-harness/FILEMAP.json";
+    let member = ".chrono-harness/filemap/project.json";
+    let read = |members: Value, data: Value| {
+        let request = json!({"path":root,"documents":{
+            (root):{"files":[],"fragments":members},(member):data
+        }});
+        chrono_judge_registration::filemap_view(request.to_string().as_bytes())
+    };
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!([1]),
+        json!([root]),
+        json!([member, member]),
+        json!(["../other.json"]),
+        json!(["/other.json"]),
+        json!([".git/config.json"]),
+        json!(["a/./b.json"]),
+        json!(["a//b.json"]),
+        json!(["a.toml"]),
+    ] {
+        assert!(
+            read(invalid.clone(), json!({"files":[]})).is_err(),
+            "{invalid}"
+        );
+    }
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!({"files":null}),
+        json!({"files":[{}]}),
+        json!({"files":[],"fragments":[]}),
+        json!({"files":[],"cost_models":{}}),
+    ] {
+        assert!(read(json!([member]), invalid.clone()).is_err(), "{invalid}");
+    }
+    assert_eq!(
+        read(json!([]), json!({"unused":true})).unwrap()["filemap"],
+        json!({"files":[]})
+    );
+}
+
+#[test]
 fn worktree_input_queries_preserve_selected_views_and_path_boundaries() {
     let mut documents = support::values();
     let entry = support::CONFIG;
