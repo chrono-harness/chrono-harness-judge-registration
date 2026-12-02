@@ -2264,6 +2264,11 @@ fn capture_plan_resolves_only_pinned_external_program_inputs() {
     );
     std::fs::write(&external_file, b"different").unwrap();
     assert!(collect(&q).unwrap_err().contains("digest differs"));
+    q["required"] = json!([]);
+    let skipped = collect(&q).unwrap();
+    assert_eq!(skipped["required"], json!([]));
+    assert!(skipped.get("installed_paths").is_none());
+    q.as_object_mut().unwrap().remove("required");
     std::fs::write(&external_file, body).unwrap();
     std::fs::remove_file(&link).unwrap();
     std::fs::write(host.path().join("unrelated"), body).unwrap();
@@ -2295,6 +2300,18 @@ fn capture_plan_binds_the_input_set_and_rejects_unregistered_units() {
         json!({"effective_config":support::CONFIG,"schema":"chrono-input-snapshot/v1",
                              "required":["sdk"],"selection":null})
     );
+    input["required"] = json!(["sdk"]);
+    assert_eq!(query(&input).unwrap(), plan);
+    input["required"] = json!(["unknown"]);
+    assert!(
+        query(&input)
+            .unwrap_err()
+            .contains("unknown endpoint input unknown")
+    );
+    input["unit"] = json!("ci");
+    input["required"] = json!([]);
+    assert!(query(&input).unwrap_err().contains("mutually exclusive"));
+    input.as_object_mut().unwrap().remove("required");
     input["unit"] = json!("missing");
     assert!(query(&input).is_err());
     input["documents"]

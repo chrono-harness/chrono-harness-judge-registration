@@ -51,7 +51,7 @@
 
 `chrono-judge-registration classification-views-v1` 从 stdin 读取封存的 chrono-judge/v1 请求。它校验请求身份，按相同固定端点和历史转换规则解释登记，返回 request_id、base、candidate。每端的 endpoint 给出 workflow 路径、变更路径在 FILEMAP 的 surfaces 和 semantic_fields；documents 包含此次变更涉及的已解释登记文档，warning_code 取自本端工作流。mixed 可据此选择所需文档，外部文档仍从指定提交读取。登记拒绝返回原始 error，绑定 Git 的请求同时返回 git_facts。解码或传输失败退出 2。
 
-`chrono-judge-registration capture-plan-v1` 接受 config（配置入口路径）、documents（调用方从固定提交读取的登记文档）和可选 unit。它执行登记校验并返回 effective_config、selection、schema 及该次捕获所需的输入 ID 集合 required。成功退出 0，未知单元或无效登记退出 2 并写出原错误。实际环境、文件和输出快照由 inputs 负责。 对已声明存在、固定 SHA-256 且同路径登记为工具的输入，若 `.chrono-harness/bin/` 下最后一级是树外普通发行文件的链接，返回 `installed_paths`，按输入 ID 给出本机通过摘要核对的文件地址。采集器用此地址读原件，输入登记和快照继续引用宿主内的逻辑位置。普通输入仍按原路径核对。
+`chrono-judge-registration capture-plan-v1` 接受 config（配置入口路径）、documents（调用方从固定提交读取的登记文档）。指定 unit 可捕获一个单元。对固定端点调用 collection-inputs-v1 后，可将该端点返回的输入 ID 数组传入 required。登记判官核对每个 ID，并只解析所选安装文件。unit 和 required 同时出现会退出 2。它执行登记校验并返回 effective_config、selection、schema 及该次捕获所需的输入 ID 集合 required。成功退出 0，未知单元或无效登记退出 2 并写出原错误。实际环境、文件和输出快照由 inputs 负责。 对已声明存在、固定 SHA-256 且同路径登记为工具的输入，若 `.chrono-harness/bin/` 下最后一级是树外普通发行文件的链接，返回 `installed_paths`，按输入 ID 给出本机通过摘要核对的文件地址。采集器用此地址读原件，输入登记和快照继续引用宿主内的逻辑位置。普通输入仍按原路径核对。
 
 配置 v4 的 `present` 文件可设 `relative_to_sysroot`，包含 `tool`、`toolchain` 和 `target`，并登记 sysroot 相对 `location`、字节数 `length` 与 `sha256`。`tool` 指向宿主登记的 Verus，`verus` 和 `rust_verify` 须有同一工具的 `relative_to_tool` 摘要登记。采集者在请求中传入快照所用的 `inherited_environment`，包括以 `null` 表示的缺失值及凭据，然后按现有 `installed_paths` 读取成员并复核快照的长度与摘要。需要该成员时，登记判官以同一有效环境复核现役候选的 Verus 版本、sysroot 和目标库目录。路径必须位于该环境选定的 `$RUSTUP_HOME/toolchains/<toolchain>` 下，未设置 `RUSTUP_HOME` 时用 `$HOME/.rustup`。当前接纳 macOS ARM64 和 Linux x86-64 的本机 Rust 目标。历史快照仍使用原件的长度和摘要。
 

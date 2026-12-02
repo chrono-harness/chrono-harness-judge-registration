@@ -388,13 +388,26 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
         #[serde(deserialize_with = "crate::wire::strict_value")]
         documents: BTreeMap<String, Value>,
         unit: Option<String>,
+        required: Option<std::collections::BTreeSet<String>>,
         #[serde(default, deserialize_with = "crate::wire::strict_value")]
         inherited_environment: Value,
     }
     let query: Query = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let endpoint = Registrations::load(&query.documents, &query.config)?;
     let scope = query.unit.map(|unit| crate::wire::Scope::Unit { unit });
-    let required = required_files(&endpoint, scope.as_ref())?;
+    let required = match query.required {
+        Some(requested) => {
+            if scope.is_some() {
+                return Err("E_CAPTURE_PLAN: unit and required are mutually exclusive".into());
+            }
+            let declared = required_files(&endpoint, None)?;
+            if let Some(unknown) = requested.difference(&declared).next() {
+                return Err(format!("E_CAPTURE_PLAN: unknown endpoint input {unknown}"));
+            }
+            requested
+        }
+        None => required_files(&endpoint, scope.as_ref())?,
+    };
     let mut installed_paths = BTreeMap::new();
     let mut sysroots = Sysroots::default();
     let mut sdk = crate::sdk_alias::SdkLookup::default();
