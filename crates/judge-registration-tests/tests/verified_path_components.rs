@@ -579,9 +579,9 @@ fn literal_prefixes_include_only_matching_bytes() {
 // An asymmetric result distinguishes reversal from preserving repeated paths.
 #[cfg(verus_keep_ghost)]
 fn ordered_repeats(directory: String, first: String, artifact: String, second: String)
-    requires !policy::matches_directory(first, directory),
-        policy::matches_directory(artifact, directory),
-        !policy::matches_directory(second, directory),
+    requires !policy::matches_artifact(first, directory),
+        policy::matches_artifact(artifact, directory),
+        !policy::matches_artifact(second, directory),
 {
     broadcast use vstd::array::group_array_axioms;
     let dirs = [directory];

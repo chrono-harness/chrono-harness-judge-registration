@@ -286,6 +286,8 @@ fn git_metadata_cannot_be_registered_as_a_host_file_or_external_input() {
         (".git/", false),
         ("nested/.GiT/", false),
         (".github/", true),
+        (".chrono-harness/pr.json", true),
+        (".git/HEAD", false),
         (".git-cache/", true),
         ("nested/.gitkeep/", true),
     ] {
@@ -1865,8 +1867,11 @@ fn filemap_projection_preserves_declared_cost_data_and_test_group_identities() {
 
 #[test]
 fn worktree_input_queries_preserve_selected_views_and_path_boundaries() {
-    let documents = support::values();
+    let mut documents = support::values();
     let entry = support::CONFIG;
+    documents.get_mut(entry).unwrap()["artifacts"].as_array_mut().unwrap().push(
+        json!({"path":".chrono-harness/pr.json","kind":"binding","owner":"repository","tracked":false})
+    );
     let regs = chrono_judge_registration::Registrations::load(&documents, entry).unwrap();
     let request = |input| {
         let bytes = serde_json::to_vec(&input).unwrap();
@@ -1885,13 +1890,18 @@ fn worktree_input_queries_preserve_selected_views_and_path_boundaries() {
         ".chrono-harness/State/file",
         ".chrono-harness/state/报告",
         "src/main.rs",
+        ".chrono-harness/pr.json",
+        ".chrono-harness/pr.json.bak",
+        ".chrono-harness/pr.json/child",
     ];
     let filtered =
         request(json!({"operation":"nonartifact-paths","config":regs.config(),"paths":paths}))
             .unwrap();
     assert_eq!(
         filtered["paths"],
-        json!([paths[1], paths[2], paths[3], paths[4], paths[6]])
+        json!([
+            paths[1], paths[2], paths[3], paths[4], paths[6], paths[8], paths[9]
+        ])
     );
     let path = request(json!({"operation":"custody-config","config":regs.config()})).unwrap();
     assert_eq!(path["filemap_path"], regs.config()["registries"]["filemap"]);

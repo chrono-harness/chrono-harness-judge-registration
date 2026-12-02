@@ -1,4 +1,4 @@
-//! Protect Git metadata and classify observed paths against literal artifact prefixes.
+//! Protect Git metadata and classify observed paths against declared artifact files and directories.
 #![allow(unexpected_cfgs)]
 use vstd::prelude::*;
 
@@ -33,22 +33,38 @@ pub fn has_byte_prefix(path: &[u8], prefix: &[u8]) -> (matches: bool)
     head == prefix
 }
 
-pub open spec fn matches_directory(path: String, directory: String) -> bool {
-    byte_prefix(vstd::utf8::encode_utf8(path@), vstd::utf8::encode_utf8(directory@))
+pub open spec fn matches_artifact(path: String, declaration: String) -> bool {
+    let observed = vstd::utf8::encode_utf8(path@);
+    let declared = vstd::utf8::encode_utf8(declaration@);
+    matches_artifact_bytes(observed, declared)
+}
+
+pub open spec fn matches_artifact_bytes(observed: Seq<u8>, declared: Seq<u8>) -> bool {
+    byte_prefix(observed, declared)
+        && (observed.len() == declared.len() || (declared.len() > 0 && declared.last() == 47))
+}
+
+pub fn artifact_matches(path: &str, declaration: &str) -> (matches: bool)
+    ensures matches == matches_artifact_bytes(vstd::utf8::encode_utf8(path@), vstd::utf8::encode_utf8(declaration@)),
+{
+    let observed = path.as_bytes();
+    let declared = declaration.as_bytes();
+    has_byte_prefix(observed, declared) && (observed.len() == declared.len()
+        || (declared.len() > 0 && declared[declared.len() - 1] == 47))
 }
 
 pub open spec fn governed(path: String, directories: Seq<String>) -> bool {
-    forall|i: int| 0 <= i < directories.len() ==> !matches_directory(path, #[trigger] directories[i])
+    forall|i: int| 0 <= i < directories.len() ==> !matches_artifact(path, #[trigger] directories[i])
 }
 
 fn outside_directories(path: &String, directories: &[String]) -> (keep: bool)
     ensures keep == governed(*path, directories@),
 {
     for i in 0..directories.len()
-        invariant forall|j: int| 0 <= j < i ==> !matches_directory(*path, #[trigger] directories@[j]),
+        invariant forall|j: int| 0 <= j < i ==> !matches_artifact(*path, #[trigger] directories@[j]),
     {
-        if has_byte_prefix(path.as_str().as_bytes(), directories[i].as_str().as_bytes()) {
-            assert(matches_directory(*path, directories@[i as int]));
+        if artifact_matches(path.as_str(), directories[i].as_str()) {
+            assert(matches_artifact(*path, directories@[i as int]));
             return false;
         }
     }
