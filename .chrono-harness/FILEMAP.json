@@ -166,8 +166,13 @@
         }
       ],
       "verification": {
-        "role": "data",
-        "roots": []
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration-tests/tests/ci_installer.rs",
+            "operation": "verify.registration-ci-installer"
+          }
+        ]
       }
     },
     {
@@ -327,8 +332,13 @@
         }
       ],
       "verification": {
-        "role": "data",
-        "roots": []
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration-tests/tests/ci_installer.rs",
+            "operation": "verify.registration-ci-installer"
+          }
+        ]
       }
     },
     {
