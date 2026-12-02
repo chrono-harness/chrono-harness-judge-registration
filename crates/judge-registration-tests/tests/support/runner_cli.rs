@@ -387,6 +387,21 @@ fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
     let header: Value = serde_json::from_str(&line)?;
     let mut payload = Vec::new();
     input.read_to_end(&mut payload)?;
+    if payload.is_empty() {
+        let args = &header["args"];
+        let state = Path::new(".chrono-harness/state");
+        let kind = if *args == json!(["--version"]) {
+            "version"
+        } else if *args == json!(["--print", "sysroot", "--print", "target-libdir"]) {
+            "sysroot"
+        } else {
+            return Err(format!("unexpected Verus probe {args}").into());
+        };
+        fs::write(state.join(format!("{kind}-observed.json")), line)?;
+        let process = fs::read(state.join(format!("{kind}-receipt.json")))?;
+        std::io::stdout().write_all(&process)?;
+        return Ok(());
+    }
     let message: Value = serde_json::from_slice(&payload)?;
     let state = Path::new(".chrono-harness/state");
     fs::write(
