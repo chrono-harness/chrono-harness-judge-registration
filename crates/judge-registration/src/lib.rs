@@ -24,7 +24,7 @@ pub(crate) mod registrations;
 pub(crate) mod runner_session;
 pub mod wire;
 #[cfg(not(verus_keep_ghost))]
-pub use registrations::check_documents;
+pub use registrations::{check_documents, filemap_view, read_filemap};
 pub mod ci_transition;
 pub mod route_views;
 pub mod snapshot_queries;

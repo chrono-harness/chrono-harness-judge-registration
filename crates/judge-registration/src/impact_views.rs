@@ -186,12 +186,16 @@ fn endpoint(registry: &Registrations) -> Result<Value, String> {
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
-    Ok(json!({
+    let mut endpoint = json!({
         "config":registry.config(), "effective_config_path":registry.effective_config_path(),
         "filemap":registry.filemap(), "projects":registry.projects(), "judges":registry.judges(),
         "workflow":registry.workflow(), "original_schemas":registry.original_schemas(),
         "nodes":nodes, "active_test_aliases":aliases, "claim_conflicts":conflicts,
-    }))
+    });
+    if !registry.file_origins.is_empty() {
+        endpoint["file_origins"] = json!(registry.file_origins);
+    }
+    Ok(endpoint)
 }
 
 #[cfg(not(verus_keep_ghost))]

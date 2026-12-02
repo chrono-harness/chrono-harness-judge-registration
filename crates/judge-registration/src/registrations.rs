@@ -35,6 +35,154 @@ use serde_json::Value;
 #[cfg(not(verus_keep_ghost))]
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(verus_keep_ghost))]
+#[derive(serde::Serialize)]
+pub(crate) struct FileOrigin {
+    path: String,
+    pointer: String,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(serde::Serialize)]
+struct FilemapView {
+    filemap: Value,
+    file_origins: BTreeMap<String, FileOrigin>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn matches_filemap(name: &str) -> bool {
+    name.strip_prefix("filemap.")
+        .is_some_and(|suffix| suffix.ends_with(".json"))
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn compose_filemap(
+    path: &str,
+    siblings: Vec<String>,
+    mut read: impl FnMut(&str) -> Result<Value>,
+) -> Result<FilemapView> {
+    schema::relative_path(path)?;
+    let mut root = read(path)?;
+    let mut origins = BTreeMap::new();
+    if !siblings.is_empty() {
+        let files = root["files"]
+            .as_array_mut()
+            .ok_or_else(|| format!("{path}#/files must be an array"))?;
+        register_origins(path, files, &mut origins)?;
+        for source in siblings {
+            let mut document = read(&source)?;
+            schema::object(&document, &["files"], &[]).map_err(|e| format!("{source}: {e}"))?;
+            let rows = document["files"]
+                .as_array_mut()
+                .ok_or_else(|| format!("{source}#/files must be an array"))?;
+            register_origins(&source, rows, &mut origins)?;
+            files.append(rows);
+        }
+    }
+    Ok(FilemapView {
+        filemap: root,
+        file_origins: origins,
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn register_origins(
+    source: &str,
+    rows: &[Value],
+    origins: &mut BTreeMap<String, FileOrigin>,
+) -> Result<()> {
+    for (index, row) in rows.iter().enumerate() {
+        let pointer = format!("/files/{index}");
+        let name = row["path"]
+            .as_str()
+            .ok_or_else(|| format!("{source}#{pointer}/path must be a string"))?;
+        if let Some(first) = origins.get(name) {
+            return Err(format!(
+                "duplicate FILEMAP path {name}: {}#{} and {source}#{pointer}",
+                first.path, first.pointer
+            ));
+        }
+        origins.insert(
+            name.into(),
+            FileOrigin {
+                path: source.into(),
+                pointer,
+            },
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn from_documents(path: &str, documents: &BTreeMap<String, Value>) -> Result<FilemapView> {
+    let (parent, _) = path.rsplit_once('/').unwrap_or(("", path));
+    let siblings = documents
+        .keys()
+        .filter(|source| {
+            let (directory, name) = source.rsplit_once('/').unwrap_or(("", source.as_str()));
+            source.as_str() != path && directory == parent && matches_filemap(name)
+        })
+        .cloned()
+        .collect();
+    compose_filemap(path, siblings, |source| {
+        documents
+            .get(source)
+            .cloned()
+            .ok_or_else(|| format!("missing FILEMAP {source}"))
+    })
+}
+
+/// Read matching files beside the root in lexical order.
+#[cfg(not(verus_keep_ghost))]
+pub fn read_filemap(directory: &std::path::Path, path: &str) -> Result<Value> {
+    use std::path::Path;
+    schema::relative_path(path)?;
+    let parent = Path::new(path).parent().unwrap_or(Path::new(""));
+    let mut siblings = Vec::new();
+    for entry in std::fs::read_dir(directory.join(parent))
+        .map_err(|e| format!("{}: {e}", parent.display()))?
+    {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !matches_filemap(name) {
+            continue;
+        }
+        let source = parent.join(name).to_string_lossy().into_owned();
+        if source == path {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|e| format!("{source}: {e}"))?;
+        if kind.is_dir() {
+            continue;
+        }
+        if !kind.is_file() {
+            return Err(format!("{source}: expected a regular JSON file"));
+        }
+        siblings.push(source);
+    }
+    siblings.sort();
+    compose_filemap(path, siblings, |source| {
+        let bytes = std::fs::read(directory.join(source)).map_err(|e| format!("{source}: {e}"))?;
+        crate::wire::json(&bytes).map_err(|e| format!("{source}: {e}"))
+    })
+    .map(|view| view.filemap)
+}
+
+/// Compose the scoped CI endpoint from the exact documents supplied by its Git reader.
+#[cfg(not(verus_keep_ghost))]
+pub fn filemap_view(input: impl std::io::Read) -> Result<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        path: String,
+        #[serde(deserialize_with = "crate::wire::strict_value")]
+        documents: BTreeMap<String, Value>,
+    }
+    let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
+    serde_json::to_value(from_documents(&query.path, &query.documents)?).map_err(|e| e.to_string())
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub struct Registrations {
     entry_path: String,
     effective_path: String,
@@ -44,6 +192,7 @@ pub struct Registrations {
     pub(crate) judges: Value,
     pub(crate) projects: Value,
     pub(crate) filemap: Value,
+    pub(crate) file_origins: BTreeMap<String, FileOrigin>,
     pub(crate) workflow: Value,
     pub(crate) historical: BTreeMap<String, Vec<(String, Value)>>,
     pub(crate) original_schemas: BTreeMap<String, (String, u64)>,
@@ -77,6 +226,10 @@ impl Registrations {
                 .cloned()
                 .map_err(String::from)
         };
+        let map_path = config["registries"]["filemap"]
+            .as_str()
+            .ok_or("missing registry path")?;
+        let view = from_documents(map_path, v)?;
         let mut s = Self {
             entry: v[config_path].clone(),
             entry_path: identity.entry_path,
@@ -84,7 +237,8 @@ impl Registrations {
             selection: identity.selection,
             judges: get("judges")?,
             projects: get("projects")?,
-            filemap: get("filemap")?,
+            filemap: view.filemap,
+            file_origins: view.file_origins,
             workflow: get("workflow")?,
             config,
             historical: BTreeMap::new(),

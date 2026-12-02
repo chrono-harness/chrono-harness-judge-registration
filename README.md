@@ -112,3 +112,9 @@ projects v2 的专属测试可以用 `assertion_helpers` 将自己负责的某�
 FILEMAP 的计划和逐操作 `timeout_seconds` 可直接读取正 u64 整数。大于 9007199254740991 的值也可登记为无前导零的十进制字符串，用于需要 JCS 登记摘要的本地 worktree。更换文件中的表示后，请从固定源重新生成计划和回执。
 
 在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list judge-registration` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+
+## FILEMAP 分片 / FILEMAP fragments
+
+在 `.chrono-harness/` 下放入 `filemap.template.json` 和 `filemap.project.json`，每个文件使用 `{"files": [...]}`。运行 `chrono-judge-registration filemap .chrono-harness/FILEMAP.json` 即可读到合并后的文件行。工具先读根表，再按文件名顺序读取同目录的 `filemap.*.json`。保存后再次运行即可看到修改。
+
+Place files such as `filemap.template.json` and `filemap.project.json` beside the root FILEMAP. Each contains a `files` array. Run the command above from the project directory to read the current files. Root rows come first, followed by matching siblings in filename order. Duplicate registrations identify both source locations.

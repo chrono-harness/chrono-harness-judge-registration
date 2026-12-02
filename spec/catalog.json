@@ -116,6 +116,19 @@
       ]
     },
     {
+      "id": "judge-registration/filemap-fragments",
+      "title": "按文件名合并 FILEMAP",
+      "behavior": "读取根表，同时按文件名顺序合并同目录 filemap.*.json 的文件行。",
+      "acceptance": [
+        "在普通目录放入、修改或删除两份 JSON 后，重新读取即可看到最新的行。",
+        "单表仍可使用；重复登记标出两个源文件与行指针。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/169"
+      ]
+    },
+    {
       "id": "judge-registration/fixed-endpoint-registration",
       "title": "交付固定端点的登记视图",
       "behavior": "registration 解释固定快照、当前 schema、输入就绪、受影响引用与声明的历史转换，向其他判官提供有来源的登记视图。",
