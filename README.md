@@ -22,7 +22,7 @@
 | `scheduling-tests` | 完整和不完整的执行计划 | 包含额外声明和缺一个声明得到不同结果 |
 | `snapshot-header-tests` | `inputs::snapshot_shape`、快照生产和读取共用头与选择器判定 | v1/v2/v3、未知 schema、选择器字段和链接、absent 表示、直接版本边界；JSON 入口区分字段为 null 和字段缺省；端点缺少或版本不符时按配置选择返回首个版本诊断。 |
 | `snapshot-records-tests` | `inputs::retained_shape` 把 JSON 字段交给 `parse_retained`，解析器调用字节解码或返回原错误 | 缺失与未知字段的先后，absent、bytes、blob 分支，路径、摘要、长度和解码调用次数 |
-| `path-components`、`path-components-tests` | 宿主相对路径和外部绝对路径通过标准库枚举组件，出现精确的 ASCII 大小写混合 .git 名称即拒绝 | 名称的四个原始字节、全部大小写、相近名称与非 ASCII 字节；原生登记入口另核完整路径错误与调用顺序 |
+| `path-components`、`path-components-tests` | 宿主相对路径和外部绝对路径通过标准库枚举组件，出现精确的 ASCII 大小写混合 .git 名称即拒绝 | 名称的四个原始字节、全部大小写、相近名称与非 ASCII 字节，及 SDK 目录跳转只允许选中 SDK 根的同级 SDK；原生登记入口另核完整路径错误与调用顺序 |
 | `reference-syntax-tests` | `schema::validate_reference_syntax` 解码声明，向 runner 查询路径判定，再调用前后缀与 base 检查 | 独立前后缀、base、空串及路径判定组合；原生适配器检查输入路径和 250/251 条边界 |
 
 机器证明作用于表内根的 Verus 模型。原生测试另行检查 JSON 适配、实际调用和错误传播。Git 及 runner 的进程接口在这些测试中使用协议替身。调用正确性还依赖 Cargo/rustc 与 Verus 的真实输出、所选二进制、文件系统对该临时目录的隔离，以及摘要比较。检查完成后清理临时构建目录，GitHub 原件保留一天。
@@ -52,6 +52,10 @@
 `chrono-judge-registration classification-views-v1` 从 stdin 读取封存的 chrono-judge/v1 请求。它校验请求身份，按相同固定端点和历史转换规则解释登记，返回 request_id、base、candidate。每端的 endpoint 给出 workflow 路径、变更路径在 FILEMAP 的 surfaces 和 semantic_fields；documents 包含此次变更涉及的已解释登记文档，warning_code 取自本端工作流。mixed 可据此选择所需文档，外部文档仍从指定提交读取。登记拒绝返回原始 error，绑定 Git 的请求同时返回 git_facts。解码或传输失败退出 2。
 
 `chrono-judge-registration capture-plan-v1` 接受 config（配置入口路径）、documents（调用方从固定提交读取的登记文档）。指定 unit 可捕获一个单元。对固定端点调用 collection-inputs-v1 后，可将该端点返回的输入 ID 数组传入 required。登记判官核对每个 ID，并只解析所选安装文件。unit 和 required 同时出现会退出 2。它执行登记校验并返回 effective_config、selection、schema 及该次捕获所需的输入 ID 集合 required。成功退出 0，未知单元或无效登记退出 2 并写出原错误。实际环境、文件和输出快照由 inputs 负责。 对已声明存在、固定 SHA-256 且同路径登记为工具的输入，若 `.chrono-harness/bin/` 下最后一级是树外普通发行文件的链接，返回 `installed_paths`，按输入 ID 给出本机通过摘要核对的文件地址。采集器用此地址读原件，输入登记和快照继续引用宿主内的逻辑位置。普通输入仍按原路径核对。
+
+配置 v4 的 `present` 文件可设 `relative_to_sysroot`，包含 `tool`、`toolchain` 和 `target`，并登记 sysroot 相对 `location`、字节数 `length` 与 `sha256`。`tool` 指向宿主登记的 Verus，`verus` 和 `rust_verify` 须有同一工具的 `relative_to_tool` 摘要登记。采集者在请求中传入快照所用的 `inherited_environment`，包括以 `null` 表示的缺失值及凭据，然后按现有 `installed_paths` 读取成员并复核快照的长度与摘要。需要该成员时，登记判官以同一有效环境复核现役候选的 Verus 版本、sysroot 和目标库目录。路径必须位于该环境选定的 `$RUSTUP_HOME/toolchains/<toolchain>` 下，未设置 `RUSTUP_HOME` 时用 `$HOME/.rustup`。当前接纳 macOS ARM64 和 Linux x86-64 的本机 Rust 目标。历史快照仍使用原件的长度和摘要。
+
+使用平台选择器的 v4 macOS 配置可在 `present` 文件上登记 `sdk_alias`。它固定 `platform`、绝对 `sdk_root`、绝对 `resolved` 和按经过顺序排列的 `links`，每个链接包含绝对 `path` 和同级名称 `target`。原 `location` 是链接器请求的 SDK 内路径。`capture-plan-v1` 依据同一份 `inherited_environment`，用系统 `xcrun` 查找实际的 macOS SDK，核对选择结果及每级路径，只在 SDK 根和文件终点接纳登记的同级跳转。匹配后在 `sdk_aliases` 按输入 ID 返回 `{alias, sha256, length}`。登记核对 v3 blob 的别名与固定配置、平台一致，并重读 blob 验证摘要和长度。现役必需输入还重新核对 SDK 查找、路径链和最终文件字节。
 
 `collection-inputs-v1` 从标准输入读取 `config`、`base`、`candidate` 和 `selected`。两端的登记文档用路径到 JSON 对象的映射表示。命令按选中的测试返回两端收集所需的输入 ID，保留基线独有或候选新增执行单元的处理。成功写出 `base` 和 `candidate` 数组，错误写入 stderr 并退出 2。
 
