@@ -20,13 +20,6 @@ pub fn is_git_metadata(name: &[u8]) -> (protected: bool)
         && (name[3] == 116u8 || name[3] == 84u8)
 }
 
-/// SDK aliases can occur at the terminal file or replace the selected SDK root with a sibling SDK.
-pub fn sdk_alias_at_component(terminal: bool, selected_root: bool, sdk_sibling: bool) -> (allowed: bool)
-    ensures allowed == (terminal || (selected_root && sdk_sibling)),
-{
-    terminal || (selected_root && sdk_sibling)
-}
-
 pub open spec fn byte_prefix(path: Seq<u8>, prefix: Seq<u8>) -> bool {
     prefix.len() <= path.len() && path.take(prefix.len() as int) =~= prefix
 }

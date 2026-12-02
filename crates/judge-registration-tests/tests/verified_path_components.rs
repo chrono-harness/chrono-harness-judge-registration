@@ -563,10 +563,10 @@ fn checkout_facts_determine_dirtiness(observed: &str, different: &str, changes: 
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn sdk_directory_hops_require_the_selected_root_and_a_sibling_sdk() {
-    expect(policy::sdk_alias_at_component(true, false, false));
-    expect(policy::sdk_alias_at_component(false, true, true));
-    expect(!policy::sdk_alias_at_component(false, false, true));
-    expect(!policy::sdk_alias_at_component(false, true, false));
+    expect(registration::sdk_alias_at_component(true, false, false));
+    expect(registration::sdk_alias_at_component(false, true, true));
+    expect(!registration::sdk_alias_at_component(false, false, true));
+    expect(!registration::sdk_alias_at_component(false, true, false));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
