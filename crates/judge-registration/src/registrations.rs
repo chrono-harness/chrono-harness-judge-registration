@@ -24,6 +24,88 @@ pub(crate) fn registered_document<'a, T, F>(path: Option<&str>, lookup: F)
     assert(lookup.ensures((name,), value));
     match value { Some(original) => Ok(original), None => Err("missing registry bytes") }
 }
+
+pub(crate) enum ReservationSelector<'a> {
+    Path(&'a str),
+    Directory { directory: &'a str, suffix: &'a str },
+}
+
+pub(crate) open spec fn bytes(value: &str) -> Seq<u8> {
+    vstd::utf8::encode_utf8(value@)
+}
+
+pub(crate) open spec fn below(path: Seq<u8>, directory: Seq<u8>) -> bool {
+    path.len() > directory.len() + 1 && path[directory.len() as int] == 47
+        && super::verified_path_components::byte_prefix(path, directory)
+}
+
+fn strictly_below(path: &str, directory: &str) -> (yes: bool)
+    ensures yes == below(bytes(path), bytes(directory)),
+{
+    let path = path.as_bytes();
+    let directory = directory.as_bytes();
+    path.len() > directory.len() && path.len() - directory.len() > 1
+        && path[directory.len()] == b'/'
+        && super::verified_path_components::has_byte_prefix(path, directory)
+}
+
+pub(crate) open spec fn byte_suffix(path: Seq<u8>, suffix: Seq<u8>) -> bool {
+    suffix.len() <= path.len() && path.skip((path.len() - suffix.len()) as int) =~= suffix
+}
+
+fn has_suffix(path: &str, suffix: &str) -> (yes: bool)
+    ensures yes == byte_suffix(bytes(path), bytes(suffix)),
+{
+    let path = path.as_bytes();
+    let suffix = suffix.as_bytes();
+    if path.len() < suffix.len() { return false; }
+    let (_, tail) = path.split_at(path.len() - suffix.len());
+    proof { assert(tail.deep_view() =~= tail@); assert(suffix.deep_view() =~= suffix@); }
+    tail == suffix
+}
+
+impl<'a> ReservationSelector<'a> {
+    pub(crate) open spec fn selects(&self, path: &str) -> bool {
+        match self {
+            Self::Path(exact) => path@ == exact@,
+            Self::Directory { directory, suffix } =>
+                below(bytes(path), bytes(directory)) && byte_suffix(bytes(path), bytes(suffix)),
+        }
+    }
+
+    pub(crate) fn matches(&self, path: &str) -> (yes: bool)
+        ensures yes == self.selects(path),
+    {
+        match self {
+            Self::Path(exact) => path == *exact,
+            Self::Directory { directory, suffix } =>
+                strictly_below(path, directory) && has_suffix(path, suffix),
+        }
+    }
+
+    pub(crate) open spec fn intersects(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Path(path), _) => other.selects(path),
+            (_, Self::Path(path)) => self.selects(path),
+            (Self::Directory { directory: a, suffix: x }, Self::Directory { directory: b, suffix: y }) =>
+                (a@ == b@ || below(bytes(a), bytes(b)) || below(bytes(b), bytes(a)))
+                    && (byte_suffix(bytes(x), bytes(y)) || byte_suffix(bytes(y), bytes(x))),
+        }
+    }
+
+    /// Compare declaration scopes before consulting the inventory.
+    pub(crate) fn overlaps(&self, other: &Self) -> (yes: bool)
+        ensures yes == self.intersects(other),
+    {
+        match (self, other) {
+            (Self::Path(path), _) => other.matches(path),
+            (_, Self::Path(path)) => self.matches(path),
+            (Self::Directory { directory: a, suffix: x }, Self::Directory { directory: b, suffix: y }) =>
+                (*a == *b || strictly_below(a, b) || strictly_below(b, a))
+                    && (has_suffix(x, y) || has_suffix(y, x)),
+        }
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -49,6 +131,98 @@ struct FilemapView {
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[derive(serde::Deserialize)]
+enum TreeMode {
+    #[serde(rename = "100644")]
+    Regular,
+    #[serde(rename = "100755")]
+    Executable,
+    #[serde(rename = "040000")]
+    Directory,
+    #[serde(rename = "120000")]
+    Symlink,
+    #[serde(rename = "160000")]
+    Gitlink,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl FilemapView {
+    fn expand_reservations(
+        &mut self,
+        source: &str,
+        tree: &BTreeMap<String, TreeMode>,
+    ) -> Result<()> {
+        let Some(declaration) = self
+            .filemap
+            .as_object_mut()
+            .and_then(|root| root.remove("reserved_files"))
+        else {
+            return Ok(());
+        };
+        schema::filemap_header(&self.filemap).map_err(|e| format!("{source}: {e}"))?;
+        let reserved =
+            schema::array(&declaration).map_err(|e| format!("{source}#/reserved_files: {e}"))?;
+        let mut selectors = Vec::with_capacity(reserved.len());
+        for (index, row) in reserved.iter().enumerate() {
+            let selector = schema::reservation(row)
+                .map_err(|e| format!("{source}#/reserved_files/{index}: {e}"))?;
+            for (prior, other) in selectors.iter().enumerate() {
+                if selector.overlaps(other) {
+                    return Err(format!(
+                        "overlapping FILEMAP reservations: {source}#/reserved_files/{prior} and {source}#/reserved_files/{index}"
+                    ));
+                }
+            }
+            selectors.push(selector);
+        }
+        for (name, origin) in &self.file_origins {
+            schema::literal_path(name)
+                .map_err(|e| format!("{}#{}/path: {e}", origin.path, origin.pointer))?;
+            if let Some(reservation) = selectors.iter().position(|selector| selector.matches(name))
+            {
+                return Err(format!(
+                    "FILEMAP reservation overlaps literal file {name}: {}#{} and {source}#/reserved_files/{reservation}",
+                    origin.path, origin.pointer
+                ));
+            }
+        }
+        let files = self.filemap["files"].as_array_mut().unwrap();
+        for (name, mode) in tree {
+            let Some(index) = selectors.iter().position(|selector| selector.matches(name)) else {
+                continue;
+            };
+            match mode {
+                TreeMode::Regular | TreeMode::Executable => {}
+                TreeMode::Directory => continue,
+                TreeMode::Symlink | TreeMode::Gitlink => {
+                    return Err(format!(
+                        "{source}#/reserved_files/{index}: reserved path {name} must be a regular Git blob (found {})",
+                        if matches!(mode, TreeMode::Symlink) {
+                            "symlink"
+                        } else {
+                            "gitlink"
+                        }
+                    ));
+                }
+            }
+            let mut row = reserved[index].clone();
+            let fields = row.as_object_mut().unwrap();
+            fields.remove("selector");
+            fields.insert("path".into(), Value::String(name.clone()));
+            files.push(row);
+            self.file_origins.insert(
+                name.clone(),
+                FileOrigin {
+                    path: source.into(),
+                    pointer: format!("/reserved_files/{index}"),
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn matches_filemap(name: &str) -> bool {
     name.strip_prefix("filemap.")
         .is_some_and(|suffix| suffix.ends_with(".json"))
@@ -59,11 +233,12 @@ fn compose_filemap(
     path: &str,
     siblings: Vec<String>,
     mut read: impl FnMut(&str) -> Result<Value>,
+    tree: Option<&BTreeMap<String, TreeMode>>,
 ) -> Result<FilemapView> {
     schema::relative_path(path)?;
     let mut root = read(path)?;
     let mut origins = BTreeMap::new();
-    if !siblings.is_empty() {
+    if !siblings.is_empty() || (tree.is_some() && root.get("reserved_files").is_some()) {
         let files = root["files"]
             .as_array_mut()
             .ok_or_else(|| format!("{path}#/files must be an array"))?;
@@ -78,10 +253,16 @@ fn compose_filemap(
             files.append(rows);
         }
     }
-    Ok(FilemapView {
+    let mut view = FilemapView {
         filemap: root,
         file_origins: origins,
-    })
+    };
+    if let Some(tree) = tree {
+        view.expand_reservations(path, tree)?;
+    } else {
+        schema::require_concrete_filemap(&view.filemap).map_err(|e| format!("{path}: {e}"))?;
+    }
+    Ok(view)
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -113,7 +294,11 @@ fn register_origins(
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn from_documents(path: &str, documents: &BTreeMap<String, Value>) -> Result<FilemapView> {
+fn from_documents(
+    path: &str,
+    documents: &BTreeMap<String, Value>,
+    tree: Option<&BTreeMap<String, TreeMode>>,
+) -> Result<FilemapView> {
     let (parent, _) = path.rsplit_once('/').unwrap_or(("", path));
     let siblings = documents
         .keys()
@@ -123,12 +308,17 @@ fn from_documents(path: &str, documents: &BTreeMap<String, Value>) -> Result<Fil
         })
         .cloned()
         .collect();
-    compose_filemap(path, siblings, |source| {
-        documents
-            .get(source)
-            .cloned()
-            .ok_or_else(|| format!("missing FILEMAP {source}"))
-    })
+    compose_filemap(
+        path,
+        siblings,
+        |source| {
+            documents
+                .get(source)
+                .cloned()
+                .ok_or_else(|| format!("missing FILEMAP {source}"))
+        },
+        tree,
+    )
 }
 
 /// Read matching files beside the root in lexical order.
@@ -161,10 +351,16 @@ pub fn read_filemap(directory: &std::path::Path, path: &str) -> Result<Value> {
         siblings.push(source);
     }
     siblings.sort();
-    compose_filemap(path, siblings, |source| {
-        let bytes = std::fs::read(directory.join(source)).map_err(|e| format!("{source}: {e}"))?;
-        crate::wire::json(&bytes).map_err(|e| format!("{source}: {e}"))
-    })
+    compose_filemap(
+        path,
+        siblings,
+        |source| {
+            let bytes =
+                std::fs::read(directory.join(source)).map_err(|e| format!("{source}: {e}"))?;
+            crate::wire::json(&bytes).map_err(|e| format!("{source}: {e}"))
+        },
+        None,
+    )
     .map(|view| view.filemap)
 }
 
@@ -179,7 +375,33 @@ pub fn filemap_view(input: impl std::io::Read) -> Result<Value> {
         documents: BTreeMap<String, Value>,
     }
     let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
-    serde_json::to_value(from_documents(&query.path, &query.documents)?).map_err(|e| e.to_string())
+    serde_json::to_value(from_documents(&query.path, &query.documents, None)?)
+        .map_err(|e| e.to_string())
+}
+
+/// Resolve reservations against the caller's fixed Git tree inventory.
+#[cfg(not(verus_keep_ghost))]
+pub fn filemap_tree_view(input: impl std::io::Read) -> Result<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        path: String,
+        #[serde(deserialize_with = "crate::wire::strict_value")]
+        documents: BTreeMap<String, Value>,
+        #[serde(deserialize_with = "crate::wire::strict_value")]
+        tree: BTreeMap<String, TreeMode>,
+    }
+    let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
+    schema::literal_path(&query.path)?;
+    for path in query.tree.keys() {
+        schema::literal_path(path).map_err(|e| format!("tree: {e}"))?;
+    }
+    serde_json::to_value(from_documents(
+        &query.path,
+        &query.documents,
+        Some(&query.tree),
+    )?)
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -240,7 +462,7 @@ impl Registrations {
         let map_path = config["registries"]["filemap"]
             .as_str()
             .ok_or("missing registry path")?;
-        let view = from_documents(map_path, v)?;
+        let view = from_documents(map_path, v, None)?;
         let mut s = Self {
             entry: v[config_path].clone(),
             entry_path: identity.entry_path,

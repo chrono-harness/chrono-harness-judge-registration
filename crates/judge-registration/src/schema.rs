@@ -301,7 +301,10 @@ fn choice(v: &Value, choices: &[&str]) -> Result {
 }
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn path(v: &Value) -> Result {
-    let p = string(v)?;
+    literal_path(string(v)?)
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn literal_path(p: &str) -> Result {
     relative_path(p)?;
     canonical_path(p)
 }
@@ -887,8 +890,15 @@ pub(crate) fn project_bindings(
     Ok(bindings)
 }
 #[cfg(not(verus_keep_ghost))]
-pub fn filemap(v: &Value) -> Result {
-    let mut plan_operations = Vec::new();
+pub(crate) fn require_concrete_filemap(v: &Value) -> Result {
+    if v.get("reserved_files").is_some() {
+        return Err("reserved_files requires filemap-tree-view-v1 with a fixed Git tree".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn filemap_header(v: &Value) -> Result {
     if v["schema_version"] == 2 {
         object(
             v,
@@ -908,7 +918,63 @@ pub fn filemap(v: &Value) -> Result {
                 "reference_syntax",
             ],
         )?;
-        choice(&v["status"], &["active", "proposed"])?;
+        choice(&v["status"], &["active", "proposed"])
+    } else {
+        common(v, &["cost_models", "files", "project_edges", "test_costs"])
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn file_registration(v: &Value) -> Result {
+    string(&v["owner"])?;
+    string(&v["cost"])?;
+    choice(
+        &v["surface"],
+        &[
+            "product",
+            "test",
+            "documentation",
+            "membership",
+            "instruction-policy",
+            "judge-policy",
+            "judge-implementation",
+        ],
+    )?;
+    for e in array(&v["edges"])? {
+        edge(e, false)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::ReservationSelector<'_>> {
+    use crate::registrations::ReservationSelector;
+    object(v, &["selector", "owner", "surface", "cost", "edges"], &[])?;
+    file_registration(v)?;
+    let selector = &v["selector"];
+    if selector.get("path").is_some() {
+        object(selector, &["path"], &[])?;
+        let path = string(&selector["path"])?;
+        literal_path(path)?;
+        Ok(ReservationSelector::Path(path))
+    } else {
+        object(selector, &["directory", "suffix"], &[])?;
+        let directory = string(&selector["directory"])?;
+        literal_path(directory)?;
+        let suffix = string(&selector["suffix"])?;
+        if suffix.contains(['/', '\\', '\0', '\n', '\r']) {
+            return Err(format!("invalid FILEMAP reservation suffix: {suffix:?}"));
+        }
+        Ok(ReservationSelector::Directory { directory, suffix })
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub fn filemap(v: &Value) -> Result {
+    require_concrete_filemap(v)?;
+    filemap_header(v)?;
+    let mut plan_operations = Vec::new();
+    if v["schema_version"] == 2 {
         if let Some(required) = v.get("require_new_file_classification") {
             boolean(required)?;
         }
@@ -924,8 +990,6 @@ pub fn filemap(v: &Value) -> Result {
                 serde_json::from_value(policy.clone()).map_err(|e| e.to_string())?;
             policy.validate()?;
         }
-    } else {
-        common(v, &["cost_models", "files", "project_edges", "test_costs"])?;
     }
     for c in v["cost_models"]
         .as_object()
@@ -957,23 +1021,7 @@ pub fn filemap(v: &Value) -> Result {
                 .push(serde_json::json!({"path":f["path"],"verification":f["verification"]}));
         }
         path(&f["path"])?;
-        string(&f["owner"])?;
-        string(&f["cost"])?;
-        choice(
-            &f["surface"],
-            &[
-                "product",
-                "test",
-                "documentation",
-                "membership",
-                "instruction-policy",
-                "judge-policy",
-                "judge-implementation",
-            ],
-        )?;
-        for e in array(&f["edges"])? {
-            edge(e, false)?;
-        }
+        file_registration(f)?;
         if let Some(s) = f.get("symlink") {
             let s = string(s)?;
             if std::path::Path::new(s).is_absolute() {

@@ -129,6 +129,24 @@
       ]
     },
     {
+      "id": "judge-registration/filemap-tree-reservations",
+      "title": "在固定 Git 树中解析 FILEMAP 保留登记",
+      "behavior": "宿主在 FILEMAP v1 或 v2 根表选择 reserved_files。CI 使用 filemap-tree-view-v1，将固定端点的登记文档及路径到 Git 模式的映射交给登记判官。",
+      "acceptance": [
+        "每行用一个规范字面路径或一个规范目录和字面后缀选择常规 blob，目录递归匹配。输出具体行及根表的原始 JSON 指针。缺失文件不生成行，其他未登记路径交给常规清单检查。",
+        "无效字段、选择器重叠、与根表或分片的字面行重叠，以及匹配到符号链接或 gitlink 均拒绝。没有匹配文件时也检查声明和重叠。",
+        "保留登记只在显式提供固定 Git 树时生效。没有保留声明的宿主沿用现行接口。仅提交证明的 PR 由调用方核对受保护基线及声明一致性，普通所有者维护可新增声明。"
+      ],
+      "requires": [
+        "judge-registration/filemap-fragments",
+        "judge-registration/fixed-endpoint-registration"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/180",
+        "https://github.com/chrono-harness/chrono-harness-ci/issues/157"
+      ]
+    },
+    {
       "id": "judge-registration/fixed-endpoint-registration",
       "title": "交付固定端点的登记视图",
       "behavior": "registration 解释固定快照、当前 schema、输入就绪、受影响引用与声明的历史转换，向其他判官提供有来源的登记视图。",

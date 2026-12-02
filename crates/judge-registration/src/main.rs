@@ -222,6 +222,7 @@ fn main() -> std::process::ExitCode {
                     | "check-project-registry-v1"
                     | "check-documents-v1"
                     | "filemap-view-v1"
+                    | "filemap-tree-view-v1"
                     | "ci-transition-v1"
                     | "route-views-v1"
                     | "route-inputs-v1"
@@ -238,6 +239,7 @@ fn main() -> std::process::ExitCode {
             let input = std::io::stdin().lock();
             let result = match operation {
                 Some("filemap-view-v1") => chrono_judge_registration::filemap_view(input),
+                Some("filemap-tree-view-v1") => chrono_judge_registration::filemap_tree_view(input),
                 Some("check-documents-v1") => {
                     chrono_judge_registration::check_documents(input).map(serde_json::Value::String)
                 }
