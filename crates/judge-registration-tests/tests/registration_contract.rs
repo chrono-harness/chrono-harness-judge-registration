@@ -2934,3 +2934,94 @@ fn sdk_alias_records_require_a_selected_v3_blob() {
             .contains("SDK alias evidence requires v3")
     );
 }
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let bin = root.join("usr/bin");
+    let lib = root.join("usr/lib");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&lib).unwrap();
+    let directory_link = root.join("bin");
+    let file_link = bin.join("tool");
+    let indirect = lib.join("tool");
+    let terminal = lib.join("tool-1");
+    symlink("usr/bin", &directory_link).unwrap();
+    symlink("../lib/tool", &file_link).unwrap();
+    symlink(&terminal, &indirect).unwrap();
+    let bytes = b"tool bytes";
+    fs::write(&terminal, bytes).unwrap();
+
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let entry = ".chrono-harness/platforms.json";
+    let mut documents = support::values();
+    documents.insert(
+        entry.into(),
+        json!({"schema":"chrono-git-configs/v1","platforms":{platform.as_str():support::CONFIG}}),
+    );
+    let cfg = documents.get_mut(support::CONFIG).unwrap();
+    cfg["schema_version"] = json!(4);
+    cfg["facts_git"] = json!({"tool":"git"});
+    cfg["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    let alias = json!({"platform":"linux-x86_64","resolved":terminal,"links":[
+        {"path":directory_link,"target":"usr/bin"},{"path":file_link,"target":"../lib/tool"},
+        {"path":indirect,"target":terminal}]});
+    cfg["environment"]["inputs"] = json!([{"id":"compiler","presence":"present",
+        "location":directory_link.join("tool"),"sha256":sha256(bytes),"length":bytes.len(),"system_alias":alias}]);
+    let request = json!({"config":entry,"documents":documents,"unit":null});
+    let collect = |q: &Value| {
+        chrono_judge_registration::inputs::capture_plan_at(q.to_string().as_bytes(), &root)
+    };
+    let mut bad_order = request.clone();
+    bad_order["documents"][support::CONFIG]["environment"]["inputs"][0]["system_alias"]["links"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    assert!(
+        collect(&bad_order)
+            .unwrap_err()
+            .contains("declared endpoint")
+    );
+    if platform != "linux-x86_64" {
+        assert!(collect(&request).unwrap_err().contains("platform"));
+        return;
+    }
+    let reply = collect(&request).unwrap();
+    assert_eq!(
+        reply["system_aliases"]["compiler"],
+        json!({"alias":alias,"sha256":sha256(bytes),"length":bytes.len()})
+    );
+    let mut missing = request.clone();
+    missing["documents"][support::CONFIG]["environment"]["inputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("length");
+    assert!(collect(&missing).unwrap_err().contains("byte length"));
+    let mut wrong = request.clone();
+    wrong["documents"][support::CONFIG]["environment"]["inputs"][0]["length"] =
+        json!(bytes.len() + 1);
+    assert!(
+        collect(&wrong)
+            .unwrap_err()
+            .contains("digest or length changed")
+    );
+    fs::write(&terminal, b"fake bytes").unwrap();
+    assert!(
+        collect(&request)
+            .unwrap_err()
+            .contains("digest or length changed")
+    );
+    fs::write(&terminal, bytes).unwrap();
+    fs::remove_file(&file_link).unwrap();
+    symlink(&indirect, &file_link).unwrap();
+    assert!(collect(&request).unwrap_err().contains("target changed"));
+    fs::remove_file(&file_link).unwrap();
+    symlink("../lib/tool", &file_link).unwrap();
+    fs::rename(&lib, root.join("other")).unwrap();
+    symlink(root.join("other"), &lib).unwrap();
+    assert!(collect(&request).unwrap_err().contains("node type"));
+}

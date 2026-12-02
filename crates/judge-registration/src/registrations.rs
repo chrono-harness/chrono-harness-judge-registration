@@ -448,6 +448,10 @@ impl Registrations {
             .as_ref()
             .and_then(|s| s["platform"].as_str());
         for input in config["environment"]["inputs"].as_array().unwrap() {
+            if let Some(alias) = input.get("system_alias") {
+                crate::system_alias::SystemAlias::parse(alias, platform)
+                    .map_err(|e| format!("config: {}: {e}", input["location"]))?;
+            }
             if let Some(alias) = input.get("sdk_alias") {
                 crate::sdk_alias::SdkAlias::parse(alias)?
                     .bind_platform(platform)

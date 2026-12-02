@@ -588,12 +588,28 @@ pub fn config(v: &Value) -> Result {
                         "relative_to_sysroot",
                         "length",
                         "sdk_alias",
+                        "system_alias",
                     ]
                 } else {
                     &[]
                 };
                 object(i, &["id", "location", "presence", "sha256"], optional)?;
                 hash(&i["sha256"])?;
+                if let Some(alias) = i.get("system_alias") {
+                    let location = string(&i["location"])?;
+                    if i.get("relative_to_tool").is_some()
+                        || i.get("relative_to_sysroot").is_some()
+                        || i.get("sdk_alias").is_some()
+                        || i["length"].as_u64().is_none()
+                    {
+                        return Err(format!(
+                            "{location}: Linux system alias requires its own origin and byte length"
+                        ));
+                    }
+                    crate::system_alias::SystemAlias::parse(alias, Some("linux-x86_64"))
+                        .map_err(|e| format!("{location}: {e}"))?
+                        .walk(location, false)?;
+                }
                 if let Some(alias) = i.get("sdk_alias") {
                     let location = string(&i["location"])?;
                     if i.get("relative_to_tool").is_some() || i.get("relative_to_sysroot").is_some()
@@ -631,8 +647,8 @@ pub fn config(v: &Value) -> Result {
                         path(&i["location"])
                     })()
                     .map_err(|error| format!("{location}: {error}"))?;
-                } else if i.get("length").is_some() {
-                    return Err("input length requires relative_to_sysroot".into());
+                } else if i.get("length").is_some() && i.get("system_alias").is_none() {
+                    return Err("input length requires relative_to_sysroot or system_alias".into());
                 }
             }
         } else {

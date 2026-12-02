@@ -23,7 +23,9 @@ pub mod project_views;
 pub(crate) mod registrations;
 pub(crate) mod runner_session;
 mod sdk_alias;
+mod system_alias;
 pub use sdk_alias::sdk_alias_at_component;
+pub use system_alias::system_alias_node;
 pub mod wire;
 #[cfg(not(verus_keep_ghost))]
 pub use registrations::{check_documents, filemap_tree_view, filemap_view, read_filemap};
