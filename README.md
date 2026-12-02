@@ -115,17 +115,6 @@ FILEMAP 的计划和逐操作 `timeout_seconds` 可直接读取正 u64 整数。
 
 ## FILEMAP 分片 / FILEMAP fragments
 
-在项目目录运行 `chrono-judge-registration filemap .chrono-harness/FILEMAP.json` 可输出合并后的 JSON。命令直接读取磁盘，保存文件后再次运行即可看到修改。根表保留现有的全局设置，可将部分或全部 `files` 行移入独立分片。下面是根表中要添加的字段。
+在 `.chrono-harness/` 下放入 `filemap.template.json` 和 `filemap.project.json`，每个文件使用 `{"files": [...]}`。运行 `chrono-judge-registration filemap .chrono-harness/FILEMAP.json` 即可读到合并后的文件行。工具先读根表，再按文件名顺序读取同目录的 `filemap.*.json`。保存后再次运行即可看到修改。
 
-From the project directory, run the same command to read the current files. Keep global settings in the root and list fragments in the order their rows should follow the root’s own rows. Paths are relative to the project directory.
-
-```json
-{
-  "fragments": [
-    ".chrono-harness/filemap/template.json",
-    ".chrono-harness/filemap/project.json"
-  ]
-}
-```
-
-每个分片只包含一个 `files` 数组，行的格式与原根表相同。每条路径只能登记一次。可以使用其他能说明职责的文件名，例如 `docs.json`。Each fragment contains a single `files` array using the existing row format. A duplicate path reports both source filenames and JSON pointers.
+Place files such as `filemap.template.json` and `filemap.project.json` beside the root FILEMAP. Each contains a `files` array. Run the command above from the project directory to read the current files. Root rows come first, followed by matching siblings in filename order. Duplicate registrations identify both source locations.

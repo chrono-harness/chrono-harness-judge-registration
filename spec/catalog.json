@@ -117,11 +117,11 @@
     },
     {
       "id": "judge-registration/filemap-fragments",
-      "title": "读取项目目录中的 FILEMAP 分片",
-      "behavior": "从显式根路径依次合并本地 JSON 文件行；完整登记与 CI 已取得原件时使用同一组合规则。",
+      "title": "按文件名合并 FILEMAP",
+      "behavior": "读取根表，同时按文件名顺序合并同目录 filemap.*.json 的文件行。",
       "acceptance": [
-        "在没有版本库的目录中读取模板与项目的两份 JSON，保存改动后重新读取，得到最新的文件行。",
-        "重复登记标出两个源文件与行指针；缺失分片、嵌套分片及无效内容给出错误，单表格式继续可用。"
+        "在普通目录放入、修改或删除两份 JSON 后，重新读取即可看到最新的行。",
+        "单表仍可使用；重复登记标出两个源文件与行指针。"
       ],
       "requires": [],
       "evidence": [
@@ -162,19 +162,6 @@
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47",
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/47#issuecomment-7163230915"
-      ]
-    },
-    {
-      "id": "judge-registration/linux-arm64-release",
-      "title": "原生 Linux ARM64 发行",
-      "requires": [],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/152"
-      ],
-      "behavior": "每个版本在原生 Linux ARM64 环境编译并运行发行检查，发布 chrono-judge-registration-linux-aarch64 和同版 SHA256SUMS。",
-      "acceptance": [
-        "发行工作流的 Linux ARM64 作业成功运行原生发行检查。",
-        "下载该版 chrono-judge-registration-linux-aarch64，计算的 SHA-256 与同版 SHA256SUMS 中的记录相同。"
       ]
     },
     {
@@ -348,6 +335,19 @@
         "https://github.com/chrono-harness/chrono-harness-inputs/issues/15",
         "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45#issuecomment-7164447367"
+      ]
+    },
+    {
+      "id": "judge-registration/linux-arm64-release",
+      "title": "原生 Linux ARM64 发行",
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/152"
+      ],
+      "behavior": "每个版本在原生 Linux ARM64 环境编译并运行发行检查，发布 chrono-judge-registration-linux-aarch64 和同版 SHA256SUMS。",
+      "acceptance": [
+        "发行工作流的 Linux ARM64 作业成功运行原生发行检查。",
+        "下载该版 chrono-judge-registration-linux-aarch64，计算的 SHA-256 与同版 SHA256SUMS 中的记录相同。"
       ]
     }
   ],

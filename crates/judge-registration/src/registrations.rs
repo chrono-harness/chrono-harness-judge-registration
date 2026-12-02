@@ -49,45 +49,32 @@ struct FilemapView {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn compose_filemap(path: &str, mut read: impl FnMut(&str) -> Result<Value>) -> Result<FilemapView> {
+fn matches_filemap(name: &str) -> bool {
+    name.strip_prefix("filemap.")
+        .is_some_and(|suffix| suffix.ends_with(".json"))
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn compose_filemap(
+    path: &str,
+    siblings: Vec<String>,
+    mut read: impl FnMut(&str) -> Result<Value>,
+) -> Result<FilemapView> {
     schema::relative_path(path)?;
     let mut root = read(path)?;
     let mut origins = BTreeMap::new();
-    if let Some(fragments) = root
-        .as_object_mut()
-        .and_then(|root| root.remove("fragments"))
-    {
-        let fragments = fragments
-            .as_array()
-            .ok_or_else(|| format!("{path}#/fragments must be an array"))?;
+    if !siblings.is_empty() {
         let files = root["files"]
             .as_array_mut()
             .ok_or_else(|| format!("{path}#/files must be an array"))?;
         register_origins(path, files, &mut origins)?;
-        let mut seen = BTreeSet::from([path]);
-        for (index, fragment) in fragments.iter().enumerate() {
-            let source = fragment
-                .as_str()
-                .ok_or_else(|| format!("{path}#/fragments/{index} must be a path"))?;
-            schema::relative_path(source)?;
-            if !source.ends_with(".json")
-                || source.split('/').any(|part| part.is_empty() || part == ".")
-            {
-                return Err(format!(
-                    "invalid FILEMAP fragment path {source:?} at {path}#/fragments/{index}"
-                ));
-            }
-            if !seen.insert(source) {
-                return Err(format!(
-                    "duplicate or self-referencing FILEMAP fragment {source} at {path}#/fragments/{index}"
-                ));
-            }
-            let mut document = read(source)?;
+        for source in siblings {
+            let mut document = read(&source)?;
             schema::object(&document, &["files"], &[]).map_err(|e| format!("{source}: {e}"))?;
             let rows = document["files"]
                 .as_array_mut()
                 .ok_or_else(|| format!("{source}#/files must be an array"))?;
-            register_origins(source, rows, &mut origins)?;
+            register_origins(&source, rows, &mut origins)?;
             files.append(rows);
         }
     }
@@ -127,18 +114,54 @@ fn register_origins(
 
 #[cfg(not(verus_keep_ghost))]
 fn from_documents(path: &str, documents: &BTreeMap<String, Value>) -> Result<FilemapView> {
-    compose_filemap(path, |source| {
+    let (parent, _) = path.rsplit_once('/').unwrap_or(("", path));
+    let siblings = documents
+        .keys()
+        .filter(|source| {
+            let (directory, name) = source.rsplit_once('/').unwrap_or(("", source.as_str()));
+            source.as_str() != path && directory == parent && matches_filemap(name)
+        })
+        .cloned()
+        .collect();
+    compose_filemap(path, siblings, |source| {
         documents
             .get(source)
             .cloned()
-            .ok_or_else(|| format!("missing FILEMAP document {source}"))
+            .ok_or_else(|| format!("missing FILEMAP {source}"))
     })
 }
 
-/// Read the root and its declared JSON files directly from the project directory.
+/// Read matching files beside the root in lexical order.
 #[cfg(not(verus_keep_ghost))]
 pub fn read_filemap(directory: &std::path::Path, path: &str) -> Result<Value> {
-    compose_filemap(path, |source| {
+    use std::path::Path;
+    schema::relative_path(path)?;
+    let parent = Path::new(path).parent().unwrap_or(Path::new(""));
+    let mut siblings = Vec::new();
+    for entry in std::fs::read_dir(directory.join(parent))
+        .map_err(|e| format!("{}: {e}", parent.display()))?
+    {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !matches_filemap(name) {
+            continue;
+        }
+        let source = parent.join(name).to_string_lossy().into_owned();
+        if source == path {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|e| format!("{source}: {e}"))?;
+        if kind.is_dir() {
+            continue;
+        }
+        if !kind.is_file() {
+            return Err(format!("{source}: expected a regular JSON file"));
+        }
+        siblings.push(source);
+    }
+    siblings.sort();
+    compose_filemap(path, siblings, |source| {
         let bytes = std::fs::read(directory.join(source)).map_err(|e| format!("{source}: {e}"))?;
         crate::wire::json(&bytes).map_err(|e| format!("{source}: {e}"))
     })

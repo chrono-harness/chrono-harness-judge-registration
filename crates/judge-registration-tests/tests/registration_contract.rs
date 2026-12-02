@@ -1876,8 +1876,7 @@ fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
         .pop()
         .unwrap();
     let path = row["path"].as_str().unwrap().to_owned();
-    let fragment = ".chrono-harness/filemap/project.json";
-    candidate.get_mut(FM).unwrap()["fragments"] = json!([fragment]);
+    let fragment = ".chrono-harness/filemap.project.json";
     candidate.insert(fragment.into(), json!({"files":[row]}));
     let full = support::load(&candidate);
     let read = |candidate: &support::Values| {
@@ -1895,9 +1894,7 @@ fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
         json!({"path":fragment,"pointer":"/files/0"})
     );
 
-    let other = ".chrono-harness/filemap/template.json";
-    candidate.get_mut(FM).unwrap()["fragments"] = json!([fragment, other]);
-    assert!(read(&candidate).unwrap_err().contains(other));
+    let other = ".chrono-harness/filemap.template.json";
     candidate.insert(other.into(), candidate[fragment].clone());
     let error = read(&candidate).unwrap_err();
     for detail in [&path, fragment, other, "/files/0"] {
@@ -1908,19 +1905,23 @@ fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
 #[test]
 fn filemap_reads_edits_in_an_ordinary_directory() {
     let dir = TempDir::new().unwrap();
-    let root = "filemap.json";
-    let member = "filemap/project.json";
-    fs::create_dir(dir.path().join("filemap")).unwrap();
+    let root = "FILEMAP.json";
+    let member = "filemap.project.json";
+    fs::write(dir.path().join(root), br#"{"files":[]}"#).unwrap();
     fs::write(
-        dir.path().join(root),
-        br#"{"files":[],"fragments":["filemap/template.json","filemap/project.json"]}"#,
-    )
-    .unwrap();
-    fs::write(
-        dir.path().join("filemap/template.json"),
+        dir.path().join("filemap.template.json"),
         br#"{"files":[{"path":"guide.md"}]}"#,
     )
     .unwrap();
+    fs::create_dir(dir.path().join("nested")).unwrap();
+    for ignored in [
+        "notes.json",
+        "Filemap.wrong.json",
+        "filemap.wrong.json.bak",
+        "nested/filemap.hidden.json",
+    ] {
+        fs::write(dir.path().join(ignored), b"ignored").unwrap();
+    }
     let read = || chrono_judge_registration::read_filemap(dir.path(), root).unwrap();
     for name in ["en.html", "zh.html"] {
         fs::write(
@@ -1928,58 +1929,30 @@ fn filemap_reads_edits_in_an_ordinary_directory() {
             json!({"files":[{"path":name}]}).to_string(),
         )
         .unwrap();
-        assert_eq!(read(), json!({"files":[{"path":"guide.md"},{"path":name}]}));
+        assert_eq!(read(), json!({"files":[{"path":name},{"path":"guide.md"}]}));
     }
     fs::remove_file(dir.path().join(member)).unwrap();
-    assert!(
-        chrono_judge_registration::read_filemap(dir.path(), root)
-            .unwrap_err()
-            .contains(member)
-    );
+    assert_eq!(read(), json!({"files":[{"path":"guide.md"}]}));
+    fs::remove_file(dir.path().join("filemap.template.json")).unwrap();
+    assert_eq!(read(), json!({"files":[]}));
 }
 
 #[test]
-fn filemap_fragments_accept_only_explicit_unique_flat_declarations() {
-    let root = ".chrono-harness/FILEMAP.json";
-    let member = ".chrono-harness/filemap/project.json";
-    let read = |members: Value, data: Value| {
-        let request = json!({"path":root,"documents":{
-            (root):{"files":[],"fragments":members},(member):data
-        }});
-        chrono_judge_registration::filemap_view(request.to_string().as_bytes())
-    };
-    for invalid in [
-        json!(null),
-        json!({}),
-        json!([1]),
-        json!([root]),
-        json!([member, member]),
-        json!(["../other.json"]),
-        json!(["/other.json"]),
-        json!([".git/config.json"]),
-        json!(["a/./b.json"]),
-        json!(["a//b.json"]),
-        json!(["a.toml"]),
-    ] {
-        assert!(
-            read(invalid.clone(), json!({"files":[]})).is_err(),
-            "{invalid}"
-        );
-    }
-    for invalid in [
+fn filemap_siblings_require_a_files_array() {
+    for document in [
         json!(null),
         json!({}),
         json!({"files":null}),
         json!({"files":[{}]}),
-        json!({"files":[],"fragments":[]}),
         json!({"files":[],"cost_models":{}}),
     ] {
-        assert!(read(json!([member]), invalid.clone()).is_err(), "{invalid}");
+        let query = json!({"path":"FILEMAP.json","documents":{"FILEMAP.json":{"files":[]},"filemap.site.json":document}});
+        assert!(
+            chrono_judge_registration::filemap_view(query.to_string().as_bytes())
+                .unwrap_err()
+                .contains("filemap.site.json")
+        );
     }
-    assert_eq!(
-        read(json!([]), json!({"unused":true})).unwrap()["filemap"],
-        json!({"files":[]})
-    );
 }
 
 #[test]
