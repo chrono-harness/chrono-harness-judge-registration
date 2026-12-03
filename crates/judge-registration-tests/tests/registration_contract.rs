@@ -2096,6 +2096,43 @@ fn standalone_units_come_from_the_fixed_check_profile() {
 }
 
 #[test]
+fn host_validation_resolves_standalone_units_from_its_own_canonical_profile() {
+    use chrono_judge_registration::Registrations;
+    let mut docs = support::values();
+    let profile = ".chrono-harness/ci/check.json";
+    let fragment = ".chrono-harness/filemap.book.json";
+    let config = docs.get_mut(support::CONFIG).unwrap();
+    config["schema_version"] = json!(4);
+    config["facts_git"] = json!({"tool":"sh"});
+    config["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    config["canonical_check"]["profile"] = json!(profile);
+    config["canonical_check"]["inputs"] = json!({
+        "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
+        "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
+    });
+    // This plan is deliberately absent, so the selected source is observable
+    // before unrelated project scheduling can run.
+    docs.insert(
+        fragment.into(),
+        json!({"files":[], "unit_tests":{"book":["test:rotor"]}}),
+    );
+    let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+    assert!(
+        error.contains(profile) && error.contains(fragment),
+        "{error}"
+    );
+    docs.insert(
+        profile.into(),
+        json!({"schema":"chrono-ci-check/v3","policy":{"units":{"book":{"tests":[]}}}}),
+    );
+    let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+    assert!(
+        error.contains("missing execution plan test:rotor"),
+        "{error}"
+    );
+}
+
+#[test]
 fn filemap_reads_edits_in_an_ordinary_directory() {
     let dir = TempDir::new().unwrap();
     let root = "FILEMAP.json";

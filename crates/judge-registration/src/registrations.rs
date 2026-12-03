@@ -364,6 +364,13 @@ fn assign_unit_tests(
     {
         let location = format!("{source}#/unit_tests/{}", pointer_key(unit));
         let section = unit_section(config);
+        if section == "execution_units" && config.get(section).is_none() {
+            if let Some(profile) = config["canonical_check"]["profile"].as_str() {
+                return Err(format!(
+                    "{location}: missing registered standalone unit profile {profile} (chrono-ci-check/v3)"
+                ));
+            }
+        }
         let dest = config
             .get_mut(section)
             .and_then(|block| block.get_mut("units"))
