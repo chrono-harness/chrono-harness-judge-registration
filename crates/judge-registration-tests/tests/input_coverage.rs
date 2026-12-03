@@ -201,29 +201,3 @@ fn absent_domain_uses_retained_file_absence_and_detects_new_bytes() {
         report["findings"]
     );
 }
-
-#[test]
-fn declared_check_can_bind_and_account_for_its_inputs() {
-    let mut h = BoundHost::new();
-    let consumer = "operation:validate.delta";
-    h.host.edit(CONFIG, |config| {
-        let closure = &mut config["input_closure"];
-        closure["bindings"][0]["consumer"] = consumer.into();
-        closure["coverage"] = coverage();
-        closure["coverage"]["required"][0]["consumer"] = consumer.into();
-        for row in closure["coverage"]["rows"].as_array_mut().unwrap() {
-            row["consumer"] = consumer.into();
-        }
-    });
-    h.host.edit(".chrono-harness/FILEMAP.json", |map| {
-        for edge in map["project_edges"].as_array_mut().unwrap() {
-            edge["to"] = consumer.into();
-        }
-    });
-    let (exit, report) = h.run();
-    assert_eq!(exit, 0, "{}", report["findings"]);
-    assert_eq!(
-        report["outputs"]["input_coverage"]["scope"],
-        "declared-domains"
-    );
-}

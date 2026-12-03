@@ -3025,3 +3025,105 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
     symlink(root.join("other"), &lib).unwrap();
     assert!(collect(&request).unwrap_err().contains("node type"));
 }
+
+#[test]
+fn canonical_operations_are_consumers_only_at_the_endpoint_that_declares_them() {
+    use support::{CONFIG, FM, load, values};
+    let base = values();
+    let mut candidate = base.clone();
+    let cfg = candidate.get_mut(CONFIG).unwrap();
+    cfg["schema_version"] = json!(4);
+    cfg["facts_git"] = json!({"tool":"sh","input":"git"});
+    let check = &mut cfg["canonical_check"];
+    check["profile"] = json!(CONFIG);
+    check["inputs"] = json!({
+        "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
+        "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
+    });
+    cfg["environment"]["inputs"] = json!([{"id":"git","location":"/git","presence":"present","sha256":"a".repeat(64)},
+        {"id":"local-only","location":"/local","presence":"absent"}]);
+    cfg["input_closure"] = json!({"status":"incomplete","unresolved":["fixture limits its declared domains"],
+        "bindings":[{"id":"local","consumer":"operation:prepare.check.local","kind":"runtime-input","inputs":["input:local-only"]}]});
+    candidate.get_mut(FM).unwrap()["project_edges"].as_array_mut().unwrap().push(
+        json!({"from":"input:local-only","kind":"runtime-input","to":"operation:prepare.check.local"})
+    );
+    let old = load(&base);
+    let new = load(&candidate);
+    let old_nodes = old.node_data();
+    let nodes = new.node_data();
+    for (name, pointer) in [
+        ("validate.delta", "/canonical_check"),
+        ("prepare.check.local", "/canonical_check/inputs/local"),
+        ("prepare.check.ci", "/canonical_check/inputs/ci"),
+    ] {
+        let key = format!("operation:{name}");
+        let definition = nodes.get(&key).and_then(|n| n.unique()).expect(&key);
+        assert_eq!(definition.identity, key);
+        assert_eq!(
+            definition.value,
+            candidate[CONFIG].pointer(pointer).unwrap()
+        );
+        assert_eq!(old_nodes.contains_key(&key), name == "validate.delta");
+    }
+    let scoped = |values| {
+        chrono_judge_registration::inputs::required_plan_files(
+            &load(values),
+            Some(&Default::default()),
+        )
+    };
+    assert_eq!(scoped(&candidate).unwrap(), ["git".to_string()].into());
+    for (consumer, inputs, reason) in [
+        (
+            "operation:missing",
+            json!(["input:local-only"]),
+            "unknown input closure consumer",
+        ),
+        (
+            "input:local-only",
+            json!(["input:local-only"]),
+            "not an executable node",
+        ),
+        (
+            "operation:prepare.check.ci",
+            json!(["input:local-only"]),
+            "lacks explicit project edge",
+        ),
+        (
+            "operation:prepare.check.local",
+            json!(["operation:prepare.check.local"]),
+            "not an external input node",
+        ),
+    ] {
+        let mut invalid = candidate.clone();
+        let binding = &mut invalid.get_mut(CONFIG).unwrap()["input_closure"]["bindings"][0];
+        binding["consumer"] = consumer.into();
+        binding["inputs"] = inputs;
+        let message = scoped(&invalid).unwrap_err();
+        assert!(message.contains(reason), "{message}");
+    }
+}
+
+#[test]
+fn declared_check_can_bind_and_account_for_its_inputs() {
+    let mut host = Host::new();
+    let consumer = "operation:validate.delta";
+    host.edit(support::CONFIG, |config| {
+        config["input_closure"] = json!({"status":"declared-complete","unresolved":[],
+            "bindings":[{"id":"check-path","consumer":consumer,"kind":"runtime-input","inputs":["environment:PATH"]}],
+            "coverage":{"schema":"chrono-input-coverage/v1",
+                "required":[{"consumer":consumer,"domains":["environment"]}],
+                "rows":[{"consumer":consumer,"domain":"environment","state":"bound","bindings":["check-path"],"reason":"the check uses PATH"}]}});
+    });
+    host.edit(support::FM, |map| {
+        map["project_edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"from":"environment:PATH","kind":"runtime-input","to":consumer}));
+    });
+    let (exit, report) = host.run();
+    assert_eq!(exit, 0, "{}", report["findings"]);
+    assert_eq!(
+        report["outputs"]["input_coverage"]["scope"],
+        "declared-domains"
+    );
+}
