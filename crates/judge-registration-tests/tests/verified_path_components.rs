@@ -409,14 +409,14 @@ fn routes_bind_the_context_before_choosing_the_input_evidence() {
     assert(unbound matches Err(e) && e@ == "route input registration view binding mismatch"@);
 }
 
-#[cfg(verus_keep_ghost)]
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn native_unit_evidence_needs_the_admitted_source_and_original_view() {
     use registration::project_views::source_unit_matches;
-    assert(source_unit_matches(true, true, true, true));
-    assert(!source_unit_matches(false, true, true, true));
-    assert(!source_unit_matches(true, false, true, true));
-    assert(!source_unit_matches(true, true, false, true));
-    assert(!source_unit_matches(true, true, true, false));
+    expect(source_unit_matches(true, true, true, true));
+    expect(!source_unit_matches(false, true, true, true));
+    expect(!source_unit_matches(true, false, true, true));
+    expect(!source_unit_matches(true, true, false, true));
+    expect(!source_unit_matches(true, true, true, false));
 }
 
 #[cfg(verus_keep_ghost)]
