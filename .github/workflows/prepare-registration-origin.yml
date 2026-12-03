@@ -39,7 +39,21 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/registration-204"
+          set +e
           ./check.sh
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            python3 - <<'PRINT'
+          import json, pathlib
+          for p in pathlib.Path('.chrono-harness/state').glob('run-*.json'):
+              d=json.loads(p.read_bytes())
+              for judge in d.get('judges',[]):
+                  if judge.get('id')=='projects':
+                      print(json.dumps(judge.get('response'), ensure_ascii=False)[-30000:])
+          PRINT
+          fi
+          exit "$code"
       - name: Export the native worktree origin
         if: always()
         shell: bash
