@@ -27,11 +27,11 @@ jobs:
           set -euo pipefail
           export PATH="$PWD/.chrono-harness/bin:$PATH"
           git fetch --no-tags origin refs/heads/integration/204-selected-input-coverage
-          test "$(git rev-parse FETCH_HEAD)" = cb1c54545362dd881201d9bbef5c6cf55bba03da
+          test "$(git rev-parse FETCH_HEAD)" = cae1577aed0d5695a790d67696be726931daba81
           chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 204-selected-input-coverage --path "$RUNNER_TEMP/registration-204"
           cd "$RUNNER_TEMP/registration-204"
           test "$(git rev-parse HEAD)" = 9277839d515c9779b1682139c7f8b7498abf58c3
-          git merge --ff-only cb1c54545362dd881201d9bbef5c6cf55bba03da
+          git merge --ff-only cae1577aed0d5695a790d67696be726931daba81
       - name: Capture and check the canonical local candidate on the registered macOS runner
         shell: bash
         env:
