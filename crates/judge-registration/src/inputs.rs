@@ -760,6 +760,24 @@ pub fn environment(config: &Value, snapshot: &Value) -> Result<BTreeMap<String, 
     }
     Ok(out)
 }
+/// Validate the running entry against its declared inherited values. An original
+/// unit report also binds its entry to its captured candidate environment.
+#[cfg(not(verus_keep_ghost))]
+pub fn validate_candidate_environment(
+    config: &Value,
+    retained: &BTreeMap<String, String>,
+    entry: &Value,
+    collection: bool,
+) -> Result<(), String> {
+    let effective = environment(config, &entry["inherited"])?;
+    if serde_json::to_value(&effective).unwrap() != entry["effective"] {
+        return Err("entry effective environment differs from its inherited observation".into());
+    }
+    if !collection && &effective != retained {
+        return Err("candidate environment differs from entry observation".into());
+    }
+    Ok(())
+}
 /// Required declared files for one unit, including explicit operation owners,
 /// their FILEMAP prerequisites, shared operations and governance consumers.
 /// Collection starts with governance inputs; routes supplies its DELTA obligations
@@ -1225,12 +1243,13 @@ fn validate_endpoints(
         if strict_environment && effective.is_err() {
             return Err(format!("{name}: {}", effective.unwrap_err()));
         }
-        if name == "candidate"
-            && strict_environment
-            && serde_json::to_value(effective.as_ref().unwrap()).unwrap()
-                != req.observations["environment"]["effective"]
-        {
-            return Err("candidate environment differs from entry observation".into());
+        if name == "candidate" && strict_environment {
+            validate_candidate_environment(
+                cfg,
+                effective.as_ref().unwrap(),
+                &req.observations["environment"],
+                matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
+            )?;
         }
         let mut evidence = BTreeMap::new();
         let mut sysroots = Sysroots::default();
