@@ -5,6 +5,13 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// A retained report belongs to a native unit only when its source and original view agree.
+pub fn source_unit_matches(unit: bool, selector_matches: bool, git_matches: bool, view_matches: bool) -> (accepted: bool)
+    ensures accepted == (unit && selector_matches && git_matches && view_matches),
+{
+    unit && selector_matches && git_matches && view_matches
+}
+
 /// Only project and script definitions can own nodes in the project executor's view.
 pub(crate) fn project_owner(identity: &[u8]) -> (selected: bool)
     ensures selected == (super::verified_path_components::byte_prefix(identity@, seq![b'p', b'r', b'o', b'j', b'e', b'c', b't', b':'])
@@ -150,6 +157,7 @@ pub fn evidence(root: &Path, input: impl Read) -> Result<Value, String> {
                 &supplied_view,
                 base,
                 candidate,
+                false,
             );
             let closed = reader.finish();
             super::historical_git::complete_read(result, closed, |_| None::<()>).0?;
@@ -164,4 +172,107 @@ pub fn check_projects(input: impl Read) -> Result<Value, String> {
     let registry: Value = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     crate::validate_projects(&registry)?;
     Ok(Value::Null)
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum NativeProjection {
+    Projects,
+    Impact,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeUnit {
+    projection: NativeProjection,
+    request: Request,
+    supplied_view: Value,
+    effective_inputs: Value,
+    source_selection: Value,
+    source_binding: Value,
+    artifacts: Value,
+    transport: Option<ArtifactTransport>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub fn native_unit(root: &Path, input: impl Read) -> Result<Value, String> {
+    let unit: NativeUnit = serde_json::from_reader(input).map_err(|e| e.to_string())?;
+    let req = &unit.request;
+    req.validate()?;
+    let git = &req.observations["git_facts"];
+    if !source_unit_matches(
+        matches!(req.scope, Some(crate::wire::Scope::Unit { .. })),
+        unit.source_selection.is_object() && git["selection"] == unit.source_selection,
+        unit.source_binding.is_object() && git["binding"] == unit.source_binding,
+        crate::facts::input_view_matches(&unit.supplied_view, req),
+    ) {
+        return Err(
+            "E_COLLECTION_INPUT: native registration source differs from original unit request"
+                .into(),
+        );
+    }
+    let reader = InstalledGit::configured(
+        root,
+        &req.base.commit,
+        &req.candidate.commit,
+        &req.config_path,
+    )?;
+    let snapshots = || {
+        let base = reader.unit_snapshot("base", &unit.source_selection, &unit.source_binding)?;
+        let candidate =
+            reader.unit_snapshot("candidate", &unit.source_selection, &unit.source_binding)?;
+        if !crate::endpoint_bindings_match(
+            &req.observations["registry_bindings"],
+            &base,
+            &candidate,
+        ) {
+            return Err(
+                "E_COLLECTION_INPUT: native registry endpoint selection binding mismatch".into(),
+            );
+        }
+        transition::validate_retained_snapshots(
+            req,
+            &reader,
+            root,
+            &unit.supplied_view,
+            base,
+            candidate,
+            true,
+        )
+    };
+    let checked = snapshots();
+    let (old, current) =
+        super::historical_git::complete_read(checked, reader.finish(), |_| None::<()>).0?;
+    let effective = inputs::validate_retained_at(
+        req,
+        &old,
+        &current,
+        &unit.artifacts,
+        root,
+        unit.transport.as_ref(),
+    )?;
+    if effective != unit.effective_inputs {
+        return Err(
+            "E_COLLECTION_INPUT: retained native unit inputs differ from its original".into(),
+        );
+    }
+    let mut impact = crate::impact_views::with_environments(&old, &current, &effective)?;
+    impact["registration_view"] = unit.supplied_view.clone();
+    impact["request_id"] = json!(req.request_id);
+    impact["commits"] = json!([req.base.commit, req.candidate.commit]);
+    let mut reply = json!({"request_id":req.request_id,"commits":[req.base.commit,req.candidate.commit],"effective_inputs":effective});
+    match unit.projection {
+        NativeProjection::Impact => reply["view"] = impact,
+        NativeProjection::Projects => {
+            let mut projects = project(req, &old, &current, unit.supplied_view, false);
+            projects["effective_inputs"] = json!({"Ok":effective});
+            projects["request_id"] = reply["request_id"].clone();
+            projects["commits"] = reply["commits"].clone();
+            reply["view"] = projects;
+            reply["impact_views"] = impact;
+        }
+    }
+    Ok(reply)
 }

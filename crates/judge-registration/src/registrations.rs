@@ -437,7 +437,15 @@ pub fn check_documents(input: impl std::io::Read) -> Result<String> {
 #[cfg(not(verus_keep_ghost))]
 impl Registrations {
     pub fn load(v: &BTreeMap<String, Value>, config_path: &str) -> Result<Self> {
-        let identity = facts::registry_identity(v, config_path)
+        Self::load_selected(v, config_path, None)
+    }
+
+    pub(crate) fn load_selected(
+        v: &BTreeMap<String, Value>,
+        config_path: &str,
+        selection: Option<&Value>,
+    ) -> Result<Self> {
+        let identity = facts::selected_registry_identity(v, config_path, selection)
             .map_err(|e| format!("configuration selection: {e}"))?;
         let config = v
             .get(&identity.effective_path)
@@ -481,7 +489,7 @@ impl Registrations {
             environment_definitions: Self::environment_definitions(&config["environment"]),
             config,
             historical: BTreeMap::new(),
-            original_schemas: Self::schemas(v, config_path)?,
+            original_schemas: Self::schemas_selected(v, config_path, selection)?,
         };
         for (name, v, check) in [
             (
@@ -548,11 +556,13 @@ impl Registrations {
     pub fn selection(&self) -> Option<&Value> {
         self.selection.as_ref()
     }
-    pub(crate) fn schemas(
+    pub(crate) fn schemas_selected(
         v: &BTreeMap<String, Value>,
         config_path: &str,
+        selection: Option<&Value>,
     ) -> Result<BTreeMap<String, (String, u64)>> {
-        let effective = facts::registry_identity(v, config_path)?.effective_path;
+        let effective =
+            facts::selected_registry_identity(v, config_path, selection)?.effective_path;
         let config = v.get(&effective).ok_or("missing effective config")?;
         let mut out = BTreeMap::new();
         for key in ["config", "projects", "filemap", "judges", "workflow"] {

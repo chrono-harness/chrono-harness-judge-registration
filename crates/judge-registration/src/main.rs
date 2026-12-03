@@ -219,6 +219,7 @@ fn main() -> std::process::ExitCode {
                     | "collection-inputs-v1"
                     | "project-views-v1"
                     | "project-evidence-v1"
+                    | "native-unit-view-v1"
                     | "check-project-registry-v1"
                     | "check-documents-v1"
                     | "filemap-view-v1"
@@ -247,6 +248,11 @@ fn main() -> std::process::ExitCode {
                 Some("check-project-registry-v1") => {
                     chrono_judge_registration::project_views::check_projects(input)
                 }
+                Some("native-unit-view-v1") => std::env::current_dir()
+                    .map_err(|e| e.to_string())
+                    .and_then(|root| {
+                        chrono_judge_registration::project_views::native_unit(&root, input)
+                    }),
                 Some("project-evidence-v1") => std::env::current_dir()
                     .map_err(|e| e.to_string())
                     .and_then(|root| {

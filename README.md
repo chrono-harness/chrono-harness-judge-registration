@@ -87,6 +87,8 @@ projects 使用 `project-views-v1` 解释固定端点。标准输入提供封存
 
 `project-evidence-v1` 接收原 `request`、已解释的 `view` 和 `evidence`。`live` 模式在执行后复核现场输入，`retained` 从调用方提供的产物映射和可选运输位置读取原件，`unit` 核对原登记视图后将有效输入投影到单元。成功返回请求 ID 和有效输入，失败写入标准错误并退出 2。`check-project-registry-v1` 接收独立的项目登记文档，调用相同的结构校验，成功返回 JSON null。
 
+跨平台汇总使用 `native-unit-view-v1`。在汇总检出内传入原生单元的 `request`、Registration 原件 `supplied_view`、报告中的 `effective_inputs`、CI 已核实的 `source_selection` 与 `source_binding`，以及原件清单 `artifacts` 和可空的 `transport`。Runner 从固定的 base 与 candidate 提交重读该单元的登记。Registration 核对原视图、历史转换及输入文件，返回原请求 ID、提交对和已验证的有效输入。Filemap 请求 `projection: "impact"`，获取两端节点、归属与有效环境。Projects 请求 `projection: "projects"`，同时取得执行器登记投影和同一原件对应的 `impact_views`。
+
 CI 向 `check-documents-v1` 的 stdin 提交 JSON，`entry` 为登记入口，`documents` 按路径提供该 Git 端点的文档。程序核验所有登记后向 stdout 写入选中的有效配置路径（JSON 字符串），退出 0。输入或登记有误时向 stderr 写入原因并退出 2。
 
 scoped CI 使用 `ci-transition-v1` 处理两个固定提交之间的登记变更。stdin 的 `config` 是登记入口，`base` 与 `candidate` 为完整提交 ID，`documents` 按基线、候选顺序提供以路径为键的登记文档，`retired` 仅列出本次选中的已移除测试。声明调度传入 `"mode":"schedule"`，现场执行传入 `"mode":{"execute":{"environment":{...}}}`。绑定 Git 的调用方先校验固定候选配置，再用 `git.config` 和不含进程列表的 `git.git_facts` 声明读取条件。历史文件按需读取，调度遇到必须执行的历史转换时拒绝。

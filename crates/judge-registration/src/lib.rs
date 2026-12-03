@@ -366,6 +366,29 @@ pub fn judge(req: &Request) -> Response {
     r
 }
 #[cfg(not(verus_keep_ghost))]
+pub(crate) fn endpoint_bindings_match(
+    binding: &Value,
+    base_snapshot: &facts::RegistrySnapshot,
+    candidate_snapshot: &facts::RegistrySnapshot,
+) -> bool {
+    let selector_required =
+        base_snapshot.selection.is_some() || candidate_snapshot.selection.is_some();
+    registry_selection_matches(
+        selector_required,
+        binding["base"]["entry_path"] == base_snapshot.entry_path,
+        binding["base"]["effective_path"] == base_snapshot.effective_path,
+        &binding["base"]["selection"] == base_snapshot.selection.as_ref().unwrap_or(&Value::Null),
+        binding["candidate"]["entry_path"] == candidate_snapshot.entry_path,
+        binding["candidate"]["effective_path"] == candidate_snapshot.effective_path,
+        &binding["candidate"]["selection"]
+            == candidate_snapshot
+                .selection
+                .as_ref()
+                .unwrap_or(&Value::Null),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn evaluate(
     req: &Request,
     r: &mut Response,
@@ -416,21 +439,10 @@ fn evaluate(
     let candidate_snapshot = reader.snapshot("candidate")?;
     let cv = &candidate_snapshot.values;
     let candidate_identity = facts::registry_identity(cv, &req.config_path)?;
-    let selector_required =
-        base_snapshot.selection.is_some() || candidate_snapshot.selection.is_some();
-    let binding = &req.observations["registry_bindings"];
-    if !registry_selection_matches(
-        selector_required,
-        binding["base"]["entry_path"] == base_snapshot.entry_path,
-        binding["base"]["effective_path"] == base_snapshot.effective_path,
-        &binding["base"]["selection"] == base_snapshot.selection.as_ref().unwrap_or(&Value::Null),
-        binding["candidate"]["entry_path"] == candidate_snapshot.entry_path,
-        binding["candidate"]["effective_path"] == candidate_snapshot.effective_path,
-        &binding["candidate"]["selection"]
-            == candidate_snapshot
-                .selection
-                .as_ref()
-                .unwrap_or(&Value::Null),
+    if !endpoint_bindings_match(
+        &req.observations["registry_bindings"],
+        &base_snapshot,
+        &candidate_snapshot,
     ) {
         issue(
             r,
