@@ -3049,6 +3049,12 @@ fn canonical_operations_are_consumers_only_at_the_endpoint_that_declares_them() 
     candidate.get_mut(FM).unwrap()["project_edges"].as_array_mut().unwrap().push(
         json!({"from":"input:local-only","kind":"runtime-input","to":"operation:prepare.check.local"})
     );
+    for consumer in ["operation:validate.delta", "operation:prepare.check.ci"] {
+        candidate.get_mut(FM).unwrap()["project_edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"from":"tool:sh","kind":"runtime-input","to":consumer}));
+    }
     let old = load(&base);
     let new = load(&candidate);
     let old_nodes = old.node_data();
@@ -3065,7 +3071,7 @@ fn canonical_operations_are_consumers_only_at_the_endpoint_that_declares_them() 
             definition.value,
             candidate[CONFIG].pointer(pointer).unwrap()
         );
-        assert_eq!(old_nodes.contains_key(&key), name == "validate.delta");
+        assert!(!old_nodes.contains_key(&key));
     }
     let scoped = |values: &support::Values| {
         chrono_judge_registration::inputs::required_plan_files(
