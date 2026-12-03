@@ -688,6 +688,24 @@ impl Registrations {
                 }
             }
         }
+        // These operations are declared by the effective endpoint configuration,
+        // independently of the project's execution plans.
+        let check = &self.config["canonical_check"];
+        for declaration in [check, &check["inputs"]["local"], &check["inputs"]["ci"]] {
+            if let Some(operation) = declaration["operation"].as_str() {
+                let identity = format!("operation:{operation}");
+                nodes.insert(
+                    identity.clone(),
+                    NodeView {
+                        kind: NodeKind::Operation,
+                        definitions: vec![NodeDefinition {
+                            identity,
+                            value: declaration,
+                        }],
+                    },
+                );
+            }
+        }
         for key in self.config["environment"]["inherit"]
             .as_array()
             .unwrap()
