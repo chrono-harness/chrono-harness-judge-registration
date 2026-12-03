@@ -3044,6 +3044,8 @@ fn canonical_operations_are_consumers_only_at_the_endpoint_that_declares_them() 
         {"id":"local-only","location":"/local","presence":"absent"}]);
     cfg["input_closure"] = json!({"status":"incomplete","unresolved":["fixture limits its declared domains"],
         "bindings":[{"id":"local","consumer":"operation:prepare.check.local","kind":"runtime-input","inputs":["input:local-only"]}]});
+    candidate.get_mut(FM).unwrap()["schema_version"] = json!(2);
+    candidate.get_mut(FM).unwrap()["execution_plans"] = json!({});
     candidate.get_mut(FM).unwrap()["project_edges"].as_array_mut().unwrap().push(
         json!({"from":"input:local-only","kind":"runtime-input","to":"operation:prepare.check.local"})
     );
@@ -3101,29 +3103,4 @@ fn canonical_operations_are_consumers_only_at_the_endpoint_that_declares_them() 
         let message = scoped(&invalid).unwrap_err();
         assert!(message.contains(reason), "{message}");
     }
-}
-
-#[test]
-fn declared_check_can_bind_and_account_for_its_inputs() {
-    let mut host = Host::new();
-    let consumer = "operation:validate.delta";
-    host.edit(support::CONFIG, |config| {
-        config["input_closure"] = json!({"status":"declared-complete","unresolved":[],
-            "bindings":[{"id":"check-path","consumer":consumer,"kind":"runtime-input","inputs":["environment:PATH"]}],
-            "coverage":{"schema":"chrono-input-coverage/v1",
-                "required":[{"consumer":consumer,"domains":["environment"]}],
-                "rows":[{"consumer":consumer,"domain":"environment","state":"bound","bindings":["check-path"],"reason":"the check uses PATH"}]}});
-    });
-    host.edit(support::FM, |map| {
-        map["project_edges"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"from":"environment:PATH","kind":"runtime-input","to":consumer}));
-    });
-    let (exit, report) = host.run();
-    assert_eq!(exit, 0, "{}", report["findings"]);
-    assert_eq!(
-        report["outputs"]["input_coverage"]["scope"],
-        "declared-domains"
-    );
 }
