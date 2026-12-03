@@ -469,6 +469,27 @@ fn operation_bounds_are_explicit_complete_and_local_to_listed_operations() {
 }
 
 #[test]
+fn collection_entry_uses_its_own_observations_and_preserves_unit_environment() {
+    use chrono_judge_registration::inputs::{environment, validate_candidate_environment};
+
+    let config = json!({"environment":{"inherit":["JOB","PATH"],"values":{"FIXED":"yes"}}});
+    let inherited = json!({"JOB":"unit","PATH":"/unit"});
+    let retained = environment(&config, &inherited).unwrap();
+    let unit = json!({"inherited":inherited,"effective":retained});
+    let mut entry = json!({"inherited":{"JOB":"collect","PATH":"/collect"},
+                           "effective":{"JOB":"collect","PATH":"/collect","FIXED":"yes"}});
+    assert!(validate_candidate_environment(&config, &retained, &entry, true).is_ok());
+    assert!(validate_candidate_environment(&config, &retained, &unit, false).is_ok());
+    assert!(validate_candidate_environment(&config, &retained, &entry, false).is_err());
+
+    entry["effective"]["PATH"] = json!("/changed");
+    assert!(validate_candidate_environment(&config, &retained, &entry, true).is_err());
+    entry["inherited"].as_object_mut().unwrap().remove("JOB");
+    let error = validate_candidate_environment(&config, &retained, &entry, true).unwrap_err();
+    assert!(error.contains("JOB"), "{error}");
+}
+
+#[test]
 fn retained_input_duplicates_check_each_descriptor_and_refresh_on_each_validation() {
     use chrono_judge_registration::{Registrations, inputs};
     let h = Host::new();
