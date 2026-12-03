@@ -18,7 +18,7 @@ pub(crate) fn admit_row<F>(required: bool, insert: F) -> (admitted: bool)
 #[cfg(not(verus_keep_ghost))]
 use crate::wire::Response;
 #[cfg(not(verus_keep_ghost))]
-use crate::{NodeKind, Registrations, issue, schema};
+use crate::{Registrations, issue, schema};
 #[cfg(not(verus_keep_ghost))]
 use serde_json::Value;
 #[cfg(not(verus_keep_ghost))]
@@ -121,12 +121,10 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
     let nodes = registrations.node_data();
     for (index, scope) in coverage["required"].as_array().unwrap().iter().enumerate() {
         let consumer = scope["consumer"].as_str().unwrap();
-        if !nodes.get(consumer).is_some_and(|node| {
-            matches!(
-                node.kind,
-                NodeKind::Project | NodeKind::Script | NodeKind::Test | NodeKind::Judge
-            )
-        }) {
+        if !nodes
+            .get(consumer)
+            .is_some_and(|node| node.kind.input_consumer())
+        {
             issue(
                 response,
                 "E_REFERENCE",

@@ -688,6 +688,52 @@ impl Registrations {
                 }
             }
         }
+        // Only hosts that address a check operation need its new graph role.
+        // A reference selects a declaration; it cannot define the operation.
+        let closure = &self.config["input_closure"];
+        let project_edges = self.filemap["project_edges"].as_array().unwrap();
+        let referenced: BTreeSet<_> =
+            [closure.get("bindings"), closure["coverage"].get("required")]
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(|row| row["consumer"].as_str())
+                .chain(
+                    project_edges
+                        .iter()
+                        .flat_map(|edge| [edge["from"].as_str(), edge["to"].as_str()])
+                        .flatten(),
+                )
+                .chain(
+                    self.filemap["files"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|file| file["edges"].as_array().unwrap())
+                        .filter_map(|edge| edge["to"].as_str()),
+                )
+                .filter_map(|node| node.strip_prefix("operation:"))
+                .collect();
+        let check = &self.config["canonical_check"];
+        for declaration in [check, &check["inputs"]["local"], &check["inputs"]["ci"]] {
+            if let Some(operation) = declaration["operation"]
+                .as_str()
+                .filter(|op| referenced.contains(op))
+            {
+                let identity = format!("operation:{operation}");
+                nodes.insert(
+                    identity.clone(),
+                    NodeView {
+                        kind: NodeKind::Operation,
+                        definitions: vec![NodeDefinition {
+                            identity,
+                            value: declaration,
+                        }],
+                    },
+                );
+            }
+        }
         for key in self.config["environment"]["inherit"]
             .as_array()
             .unwrap()

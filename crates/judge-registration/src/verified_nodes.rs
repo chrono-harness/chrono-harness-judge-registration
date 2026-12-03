@@ -18,13 +18,14 @@ pub enum NodeKind {
     Judge,
     Tool,
     Environment,
+    Operation,
 }
 
 impl NodeKind {
     pub fn input_consumer(&self) -> (allowed: bool)
-        ensures allowed == matches!(self, Self::Project | Self::Script | Self::Test | Self::Judge),
+        ensures allowed == matches!(self, Self::Project | Self::Script | Self::Test | Self::Judge | Self::Operation),
     {
-        matches!(self, Self::Project | Self::Script | Self::Test | Self::Judge)
+        matches!(self, Self::Project | Self::Script | Self::Test | Self::Judge | Self::Operation)
     }
 
     pub fn external_input(&self) -> (allowed: bool)
@@ -59,6 +60,7 @@ impl PartialEq for NodeKind {
             Self::Judge => matches!(other, Self::Judge),
             Self::Tool => matches!(other, Self::Tool),
             Self::Environment => matches!(other, Self::Environment),
+            Self::Operation => matches!(other, Self::Operation),
         }
     }
 }
