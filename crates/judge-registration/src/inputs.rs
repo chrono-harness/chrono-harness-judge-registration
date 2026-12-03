@@ -247,7 +247,11 @@ fn verus_sysroot(
     let toolchain_line = format!("  Toolchain: {toolchain}");
     if declaration["version_argv"] != json!(["--version"])
         || !expected_version.lines().any(|line| line == platform_line)
-        || !expected_version.lines().any(|line| line == toolchain_line)
+        || !expected_version.lines().any(|line| {
+            line.strip_suffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
+                .unwrap_or(line)
+                == toolchain_line
+        })
     {
         return Err(format!(
             "registered Verus platform or toolchain differs: {platform}, {toolchain}"
