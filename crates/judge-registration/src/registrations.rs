@@ -115,10 +115,7 @@ use crate::{NodeKind, Result, schema};
 #[cfg(not(verus_keep_ghost))]
 use serde_json::Value;
 #[cfg(not(verus_keep_ghost))]
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(verus_keep_ghost))]
 #[derive(serde::Serialize)]
 pub(crate) struct FileOrigin {
@@ -414,6 +411,7 @@ pub struct Registrations {
     selection: Option<serde_json::Value>,
     entry: Value,
     pub(crate) config: Value,
+    environment_definitions: BTreeMap<String, Value>,
     pub(crate) judges: Value,
     pub(crate) projects: Value,
     pub(crate) filemap: Value,
@@ -480,6 +478,7 @@ impl Registrations {
             filemap: view.filemap,
             file_origins: view.file_origins,
             workflow: get("workflow")?,
+            environment_definitions: Self::environment_definitions(&config["environment"]),
             config,
             historical: BTreeMap::new(),
             original_schemas: Self::schemas(v, config_path)?,
@@ -499,6 +498,36 @@ impl Registrations {
         s.filemap = crate::select_filemap(&s.filemap, Some(&s.effective_path))?;
         crate::execution::scheduling(s.filemap(), s.projects(), &s.config()["artifacts"])?;
         Ok(s)
+    }
+    fn environment_definitions(environment: &Value) -> BTreeMap<String, Value> {
+        let inherited: BTreeSet<_> = environment["inherit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let fixed = environment["values"].as_object().unwrap();
+        let credentials: BTreeSet<_> = environment["credential_environment"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        inherited
+            .iter()
+            .copied()
+            .chain(fixed.keys().map(String::as_str))
+            .map(|key| {
+                (
+                    format!("environment:{key}"),
+                    serde_json::json!({
+                        "inherit": inherited.contains(key),
+                        "value": fixed.get(key),
+                        "credential": credentials.contains(key),
+                    }),
+                )
+            })
+            .collect()
     }
     /// Structurally validated values; semantic admissibility is still registration policy.
     pub fn config(&self) -> &Value {
@@ -667,7 +696,7 @@ impl Registrations {
                 let identity = format!("{prefix}:{}", row[id].as_str().unwrap());
                 let definition = NodeDefinition {
                     identity: identity.clone(),
-                    value: Cow::Borrowed(row),
+                    value: row,
                 };
                 nodes.insert(
                     identity.clone(),
@@ -731,43 +760,23 @@ impl Registrations {
                         kind: NodeKind::Operation,
                         definitions: vec![NodeDefinition {
                             identity,
-                            value: Cow::Borrowed(declaration),
+                            value: declaration,
                         }],
                     },
                 );
             }
         }
-        let environment = &self.config["environment"];
-        let inherited: BTreeSet<_> = environment["inherit"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        let fixed = environment["values"].as_object().unwrap();
-        let credentials: BTreeSet<_> = environment["credential_environment"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        for key in inherited
-            .iter()
-            .copied()
-            .chain(fixed.keys().map(String::as_str))
-        {
-            let identity = format!("environment:{key}");
-            nodes.entry(identity.clone()).or_insert_with(|| NodeView {
-                kind: NodeKind::Environment,
-                definitions: vec![NodeDefinition {
-                    identity,
-                    value: Cow::Owned(serde_json::json!({
-                        "inherit": inherited.contains(key),
-                        "value": fixed.get(key),
-                        "credential": credentials.contains(key),
-                    })),
-                }],
-            });
+        for (identity, definition) in &self.environment_definitions {
+            nodes.insert(
+                identity.clone(),
+                NodeView {
+                    kind: NodeKind::Environment,
+                    definitions: vec![NodeDefinition {
+                        identity: identity.clone(),
+                        value: definition,
+                    }],
+                },
+            );
         }
         for (identity, definitions) in &self.historical {
             let kind = if identity.starts_with("test:") {
@@ -782,7 +791,7 @@ impl Registrations {
             for (source, value) in definitions {
                 view.definitions.push(NodeDefinition {
                     identity: source.clone(),
-                    value: Cow::Borrowed(value),
+                    value,
                 });
             }
         }
@@ -794,7 +803,7 @@ impl Registrations {
 pub struct NodeDefinition<'a> {
     /// Identity of the defining record, e.g. project:t or script:t for the alias test:t.
     pub identity: String,
-    pub value: Cow<'a, Value>,
+    pub value: &'a Value,
 }
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, serde::Serialize)]

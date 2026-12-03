@@ -110,7 +110,7 @@ fn tested_changes(old: &Registrations, current: &Registrations) -> Value {
             before
                 .iter()
                 .filter(|(id, _)| id.starts_with(&format!("{kind}:")))
-                .flat_map(|(_, node)| node.definitions.iter().map(|d| d.value.as_ref()))
+                .flat_map(|(_, node)| node.definitions.iter().map(|d| d.value))
                 .collect()
         };
         let rows = if kind == "judge" {

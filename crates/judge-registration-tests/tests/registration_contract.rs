@@ -3110,3 +3110,67 @@ fn canonical_operations_are_consumers_only_at_the_endpoint_that_declares_them() 
         assert!(message.contains(reason), "{message}");
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn environment_nodes_describe_each_variables_own_declaration() {
+    use support::{CONFIG, values};
+    let mut base = values();
+    let config = base.get_mut(CONFIG).unwrap();
+    config["schema_version"] = json!(4);
+    config["facts_git"] = json!({"tool":"git"});
+    config["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    config["environment"] = json!({"inherit":["PATH","MODE","TOKEN"],
+        "values":{"MODE":"", "FIXED":"old"}, "credential_environment":["TOKEN"], "inputs":[]});
+    let mut candidate = base.clone();
+    let env = &mut candidate.get_mut(CONFIG).unwrap()["environment"];
+    env["values"]["FIXED"] = json!("new");
+    for n in 0..200 {
+        env["values"][format!("OTHER_{n}")] = json!("unrelated");
+        env["inputs"].as_array_mut().unwrap().push(json!({
+            "id":format!("file-{n}"),"location":format!("/example/{n}"),"presence":"absent"
+        }));
+    }
+    let originals = |values: &support::Values| {
+        values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let query = json!({"operation":{"mode":"endpoints","base":"1".repeat(40),
+        "candidate":"2".repeat(40),"config":CONFIG}, "originals":[originals(&base), originals(&candidate)]});
+    let view = chrono_judge_registration::impact_views::query(
+        Path::new("."),
+        query.to_string().as_bytes(),
+    )
+    .unwrap();
+    for side in ["base", "candidate"] {
+        for (key, inherit, value, credential) in [
+            ("PATH", true, None, false),
+            ("MODE", true, Some(""), false),
+            ("TOKEN", true, None, true),
+            (
+                "FIXED",
+                false,
+                Some(if side == "base" { "old" } else { "new" }),
+                false,
+            ),
+        ] {
+            let id = format!("environment:{key}");
+            assert_eq!(
+                view[side]["nodes"][&id],
+                json!({"kind":"environment","definitions":[
+                    {"identity":id,"value":{"inherit":inherit,"value":value,"credential":credential}}
+                ]})
+            );
+        }
+    }
+    assert_eq!(
+        view["candidate"]["nodes"]["input:file-199"]["definitions"][0]["value"],
+        candidate[CONFIG]["environment"]["inputs"][199]
+    );
+    assert_eq!(
+        view["candidate"]["config"]["environment"],
+        candidate[CONFIG]["environment"]
+    );
+}
