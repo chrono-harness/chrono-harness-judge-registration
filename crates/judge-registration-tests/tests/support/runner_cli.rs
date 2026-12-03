@@ -250,6 +250,17 @@ fn compiler_fixture() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("unexpected source declaration fixture".into());
             }
         }
+        Some("source-declarations")
+            if query
+                == json!({
+                    "operation":"source-declarations","reference_paths":[],
+                    "operations":["verify.chair44","test.chair44","publisher.test"],
+                    "files":[{"path":"books/quantum-geometry/replay/chair44-hull-equality-replay.py",
+                        "verification":{"role":"program","roots":[{"operation":"verify.chair44","path":"books/quantum-geometry/replay/chair44.rs"}]}}]
+                }) =>
+        {
+            json!([])
+        }
         Some("validate-contract")
             if query
                 == json!({"operation":"validate-contract","contract":{"version":"fixture","commit":"valid"}}) =>

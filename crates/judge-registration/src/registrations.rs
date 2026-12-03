@@ -25,6 +25,13 @@ pub(crate) fn registered_document<'a, T, F>(path: Option<&str>, lookup: F)
     match value { Some(original) => Ok(original), None => Err("missing registry bytes") }
 }
 
+/// Root ambiguity is preserved for its domain judge; a fragment cannot claim a taken identity.
+pub(crate) fn fragment_conflict(original: bool, defined: bool) -> (reject: bool)
+    ensures reject == (!original && defined),
+{
+    !original && defined
+}
+
 pub(crate) enum ReservationSelector<'a> {
     Path(&'a str),
     Directory { directory: &'a str, suffix: &'a str },
@@ -128,6 +135,10 @@ pub(crate) struct FileOrigin {
 struct FilemapView {
     filemap: Value,
     file_origins: BTreeMap<String, FileOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projects: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config: Option<Value>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -229,33 +240,290 @@ fn matches_filemap(name: &str) -> bool {
 }
 
 #[cfg(not(verus_keep_ghost))]
+type Origins = BTreeMap<(String, String), String>;
+
+#[cfg(not(verus_keep_ghost))]
+fn pointer_key(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+// Preserve root-only ambiguities for the existing domain judge. A sibling may
+// add a definition, but may never replace an existing declaration.
+#[cfg(not(verus_keep_ghost))]
+fn record(
+    origins: &mut Origins,
+    kind: &str,
+    name: &str,
+    location: String,
+    root: bool,
+) -> Result<()> {
+    let key = (kind.to_owned(), name.to_owned());
+    use std::collections::btree_map::Entry;
+    match origins.entry(key) {
+        Entry::Occupied(first) if fragment_conflict(root, true) => {
+            return Err(format!(
+                "duplicate {kind} {name}: {} and {location}",
+                first.get()
+            ));
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(location);
+        }
+        Entry::Occupied(_) => {}
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn record_rows(
+    origins: &mut Origins,
+    key: &str,
+    rows: &[Value],
+    source: &str,
+    root: bool,
+) -> Result<()> {
+    for (index, row) in rows.iter().enumerate() {
+        let location = format!("{source}#/{key}/{index}");
+        let name = match key {
+            "owners" => row,
+            "test_costs" => &row["test"],
+            _ => &row["id"],
+        }
+        .as_str()
+        .ok_or_else(|| format!("{location}: missing {key} identity"))?;
+        record(origins, key, name, location.clone(), root)?;
+        if key == "scripts" || key == "projects" {
+            let actions = row["actions"]
+                .as_object()
+                .ok_or_else(|| format!("{location}/actions must be an object"))?;
+            for (action, method) in actions {
+                let path = format!("{location}/actions/{}", pointer_key(action));
+                let operation = method["operation"]
+                    .as_str()
+                    .ok_or_else(|| format!("{path}/operation must be a string"))?;
+                record(origins, "operation", operation, path, root)?;
+            }
+            let mut entry = serde_json::json!({"projects":[],"scripts":[]});
+            entry[key] = serde_json::json!([row]);
+            for test in crate::execution::test_bindings(&entry)
+                .map_err(|e| format!("{location}: {e}"))?
+                .into_keys()
+            {
+                record(origins, "test binding", &test, location.clone(), root)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn extend_rows(
+    root: &mut Value,
+    key: &str,
+    root_path: &str,
+    fragment: &Value,
+    source: &str,
+    origins: &mut Origins,
+) -> Result<()> {
+    let Some(declaration) = fragment.get(key) else {
+        return Ok(());
+    };
+    let rows = declaration
+        .as_array()
+        .ok_or_else(|| format!("{source}#/{key} must be an array"))?;
+    let original = root[key]
+        .as_array_mut()
+        .ok_or_else(|| format!("{root_path}#/{key} must be an array"))?;
+    record_rows(origins, key, rows, source, false)?;
+    original.extend(rows.iter().cloned());
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn assign_unit_tests(
+    config: &mut Value,
+    source: &str,
+    fragment: &Value,
+    origins: &mut Origins,
+) -> Result<()> {
+    let Some(assignments) = fragment.get("unit_tests") else {
+        return Ok(());
+    };
+    for (unit, tests) in assignments
+        .as_object()
+        .ok_or_else(|| format!("{source}#/unit_tests must be an object"))?
+    {
+        let location = format!("{source}#/unit_tests/{}", pointer_key(unit));
+        let dest = config
+            .get_mut("execution_units")
+            .and_then(|block| block.get_mut("units"))
+            .and_then(|units| units.get_mut(unit))
+            .and_then(|row| row["tests"].as_array_mut())
+            .ok_or_else(|| format!("{location}: unknown execution unit {unit}"))?;
+        for (index, test) in tests
+            .as_array()
+            .ok_or_else(|| format!("{location} must be an array"))?
+            .iter()
+            .enumerate()
+        {
+            let name = test
+                .as_str()
+                .ok_or_else(|| format!("{location}/{index}: test must be a string"))?;
+            if fragment["execution_plans"].get(name).is_none() {
+                return Err(format!(
+                    "{location}/{index}: missing execution plan {name} in the same fragment"
+                ));
+            }
+            record(
+                origins,
+                "unit test",
+                name,
+                format!("{location}/{index}"),
+                false,
+            )?;
+            dest.push(test.clone());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn compose_filemap(
     path: &str,
     siblings: Vec<String>,
     mut read: impl FnMut(&str) -> Result<Value>,
     tree: Option<&BTreeMap<String, TreeMode>>,
+    projects_path: Option<&str>,
+    config_path: Option<&str>,
 ) -> Result<FilemapView> {
     schema::relative_path(path)?;
+    for projected in [projects_path, config_path].into_iter().flatten() {
+        schema::relative_path(projected)?;
+    }
     let mut root = read(path)?;
+    let mut projects = projects_path.map(&mut read).transpose()?;
+    let mut config = config_path.map(&mut read).transpose()?;
     let mut origins = BTreeMap::new();
+    let mut definitions = Origins::new();
     if !siblings.is_empty() || (tree.is_some() && root.get("reserved_files").is_some()) {
         let files = root["files"]
-            .as_array_mut()
+            .as_array()
             .ok_or_else(|| format!("{path}#/files must be an array"))?;
         register_origins(path, files, &mut origins)?;
+        if let Some(plans) = root["execution_plans"].as_object() {
+            for test in plans.keys() {
+                record(
+                    &mut definitions,
+                    "execution plan",
+                    test,
+                    format!("{path}#/execution_plans/{}", pointer_key(test)),
+                    true,
+                )?;
+            }
+        }
+        if let Some(costs) = root["test_costs"].as_array() {
+            record_rows(&mut definitions, "test_costs", costs, path, true)?;
+        }
+        if let (Some(registry), Some(source)) = (&projects, projects_path) {
+            for key in ["owners", "projects", "scripts"] {
+                if let Some(rows) = registry[key].as_array() {
+                    record_rows(&mut definitions, key, rows, source, true)?;
+                }
+            }
+        }
+        if let (Some(doc), Some(source)) = (&config, config_path) {
+            if let Some(units) = doc["execution_units"]["units"].as_object() {
+                for (unit, row) in units {
+                    if let Some(tests) = row["tests"].as_array() {
+                        for (index, name) in tests.iter().enumerate() {
+                            if let Some(name) = name.as_str() {
+                                record(
+                                    &mut definitions,
+                                    "unit test",
+                                    name,
+                                    format!(
+                                        "{source}#/execution_units/units/{}/tests/{index}",
+                                        pointer_key(unit)
+                                    ),
+                                    true,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for source in siblings {
-            let mut document = read(&source)?;
-            schema::object(&document, &["files"], &[]).map_err(|e| format!("{source}: {e}"))?;
+            let document = read(&source)?;
+            schema::object(
+                &document,
+                &["files"],
+                &[
+                    "execution_plans",
+                    "test_costs",
+                    "owners",
+                    "projects",
+                    "scripts",
+                    "unit_tests",
+                ],
+            )
+            .map_err(|e| format!("{source}: {e}"))?;
             let rows = document["files"]
-                .as_array_mut()
+                .as_array()
                 .ok_or_else(|| format!("{source}#/files must be an array"))?;
             register_origins(&source, rows, &mut origins)?;
-            files.append(rows);
+            root["files"]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.iter().cloned());
+            if let Some(plans) = document.get("execution_plans") {
+                let plans = plans
+                    .as_object()
+                    .ok_or_else(|| format!("{source}#/execution_plans must be an object"))?;
+                let original = root["execution_plans"]
+                    .as_object_mut()
+                    .ok_or_else(|| format!("{path}#/execution_plans must be an object"))?;
+                for (test, plan) in plans {
+                    record(
+                        &mut definitions,
+                        "execution plan",
+                        test,
+                        format!("{source}#/execution_plans/{}", pointer_key(test)),
+                        false,
+                    )?;
+                    original.insert(test.clone(), plan.clone());
+                }
+            }
+            extend_rows(
+                &mut root,
+                "test_costs",
+                path,
+                &document,
+                &source,
+                &mut definitions,
+            )?;
+            if let (Some(registry), Some(root_path)) = (&mut projects, projects_path) {
+                for key in ["owners", "projects", "scripts"] {
+                    extend_rows(
+                        registry,
+                        key,
+                        root_path,
+                        &document,
+                        &source,
+                        &mut definitions,
+                    )?;
+                }
+            }
+            if let Some(config) = &mut config {
+                assign_unit_tests(config, &source, &document, &mut definitions)?;
+            }
         }
     }
     let mut view = FilemapView {
         filemap: root,
         file_origins: origins,
+        projects,
+        config,
     };
     if let Some(tree) = tree {
         view.expand_reservations(path, tree)?;
@@ -298,6 +566,8 @@ fn from_documents(
     path: &str,
     documents: &BTreeMap<String, Value>,
     tree: Option<&BTreeMap<String, TreeMode>>,
+    projects_path: Option<&str>,
+    config_path: Option<&str>,
 ) -> Result<FilemapView> {
     let (parent, _) = path.rsplit_once('/').unwrap_or(("", path));
     let siblings = documents
@@ -318,6 +588,8 @@ fn from_documents(
                 .ok_or_else(|| format!("missing FILEMAP {source}"))
         },
         tree,
+        projects_path,
+        config_path,
     )
 }
 
@@ -360,6 +632,8 @@ pub fn read_filemap(directory: &std::path::Path, path: &str) -> Result<Value> {
             crate::wire::json(&bytes).map_err(|e| format!("{source}: {e}"))
         },
         None,
+        None,
+        None,
     )
     .map(|view| view.filemap)
 }
@@ -371,12 +645,20 @@ pub fn filemap_view(input: impl std::io::Read) -> Result<Value> {
     #[serde(deny_unknown_fields)]
     struct Query {
         path: String,
+        projects_path: Option<String>,
+        config_path: Option<String>,
         #[serde(deserialize_with = "crate::wire::strict_value")]
         documents: BTreeMap<String, Value>,
     }
     let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
-    serde_json::to_value(from_documents(&query.path, &query.documents, None)?)
-        .map_err(|e| e.to_string())
+    serde_json::to_value(from_documents(
+        &query.path,
+        &query.documents,
+        None,
+        query.projects_path.as_deref(),
+        query.config_path.as_deref(),
+    )?)
+    .map_err(|e| e.to_string())
 }
 
 /// Resolve reservations against the caller's fixed Git tree inventory.
@@ -386,6 +668,8 @@ pub fn filemap_tree_view(input: impl std::io::Read) -> Result<Value> {
     #[serde(deny_unknown_fields)]
     struct Query {
         path: String,
+        projects_path: Option<String>,
+        config_path: Option<String>,
         #[serde(deserialize_with = "crate::wire::strict_value")]
         documents: BTreeMap<String, Value>,
         #[serde(deserialize_with = "crate::wire::strict_value")]
@@ -400,6 +684,8 @@ pub fn filemap_tree_view(input: impl std::io::Read) -> Result<Value> {
         &query.path,
         &query.documents,
         Some(&query.tree),
+        query.projects_path.as_deref(),
+        query.config_path.as_deref(),
     )?)
     .map_err(|e| e.to_string())
 }
@@ -475,19 +761,29 @@ impl Registrations {
         let map_path = config["registries"]["filemap"]
             .as_str()
             .ok_or("missing registry path")?;
-        let view = from_documents(map_path, v, None)?;
+        let projects_path = config["registries"]["projects"]
+            .as_str()
+            .ok_or("missing projects registry path")?;
+        let view = from_documents(
+            map_path,
+            v,
+            None,
+            Some(projects_path),
+            Some(&identity.effective_path),
+        )?;
+        let merged_config = view.config.ok_or("missing effective config")?;
         let mut s = Self {
             entry: v[config_path].clone(),
             entry_path: identity.entry_path,
             effective_path: identity.effective_path,
             selection: identity.selection,
             judges: get("judges")?,
-            projects: get("projects")?,
+            projects: view.projects.ok_or("missing projects registry")?,
             filemap: view.filemap,
             file_origins: view.file_origins,
             workflow: get("workflow")?,
             environment_definitions: Self::environment_definitions(&config["environment"]),
-            config,
+            config: merged_config,
             historical: BTreeMap::new(),
             original_schemas: Self::schemas_selected(v, config_path, selection)?,
         };

@@ -1924,6 +1924,143 @@ fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
 }
 
 #[test]
+fn downstream_verification_uses_the_fixed_filemap_and_project_roots() {
+    use chrono_registration_fixture::{FM, PROJECTS, values};
+    let mut docs = values();
+    let fragment = ".chrono-harness/filemap.project.json";
+    let program = "books/quantum-geometry/replay/chair44-hull-equality-replay.py";
+    let proof = "books/quantum-geometry/replay/chair44.rs";
+    let plan = json!({"operations":["verify.chair44","test.chair44"],"timeout_seconds":300,"output_limit_bytes":4096});
+    let action = json!({"operation":"verify.chair44","tool":"verus","argv":[proof]});
+    let scripts = json!([
+        {"id":"chair44","language":"python","path":program,"test_script":"chair44-tests","actions":{"verify":action}},
+        {"id":"chair44-tests","language":"python","path":"tests/chair44.py","tests_for":"chair44","actions":{"execute":{"operation":"test.chair44","tool":"python","argv":["tests/chair44.py"]}}}
+    ]);
+    // The fixed Books endpoint supplies v2 projects and FILEMAP, like this fixture.
+    docs.get_mut(PROJECTS).unwrap()["schema_version"] = json!(2);
+    for key in ["projects", "scripts"] {
+        for row in docs.get_mut(PROJECTS).unwrap()[key].as_array_mut().unwrap() {
+            row["language"] = json!("rust");
+        }
+    }
+    docs.get_mut(FM).unwrap()["schema_version"] = json!(2);
+    docs.get_mut(FM).unwrap()["execution_plans"] = json!({"test:t":{"operations":["publisher.test"],"timeout_seconds":60,"output_limit_bytes":1024}});
+    let base = docs.clone();
+    let mut row = docs[FM]["files"][0].clone();
+    row["path"] = json!(program);
+    row["verification"] =
+        json!({"role":"program","roots":[{"operation":"verify.chair44","path":proof}]});
+    docs.insert(fragment.into(),json!({"files":[row],"execution_plans":{"test:chair44-tests":plan},"test_costs":[{"test":"chair44-tests","cost":"unknown"}],"owners":["chair44","chair44-tests"],"scripts":scripts}));
+    let read = |docs: &support::Values| {
+        chrono_judge_registration::filemap_view(
+            json!({"path":FM,"projects_path":PROJECTS,"documents":docs})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    let old = read(&base).unwrap();
+    let current = read(&docs).unwrap();
+    assert_eq!(old["projects"], base[PROJECTS]);
+    assert_eq!(old["filemap"], base[FM]);
+    assert_eq!(
+        current["filemap"]["execution_plans"]["test:t"],
+        old["filemap"]["execution_plans"]["test:t"]
+    );
+    assert_eq!(
+        current["filemap"]["execution_plans"]["test:chair44-tests"],
+        plan
+    );
+    assert_eq!(
+        current["filemap"]["files"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["verification"]["roots"][0]["path"],
+        proof
+    );
+    let full = support::load(&docs);
+    assert_eq!(full.projects(), &current["projects"]);
+    assert_eq!(full.filemap(), &current["filemap"]);
+    let methods = chrono_judge_registration::execution::methods(full.projects()).unwrap();
+    assert_eq!(methods["verify.chair44"][0].argv, [proof]);
+    assert_eq!(
+        full.test_bindings()["test:chair44-tests"][0].operation,
+        "test.chair44"
+    );
+    for (key, value, conflict) in [
+        ("execution_plans", json!({"test:t":plan}), FM),
+        ("test_costs", json!([base[FM]["test_costs"][0]]), FM),
+        ("owners", json!([base[PROJECTS]["owners"][0]]), PROJECTS),
+        ("projects", json!([base[PROJECTS]["projects"][0]]), PROJECTS),
+    ] {
+        let mut bad = docs.clone();
+        bad.get_mut(fragment).unwrap()[key] = value;
+        let error = read(&bad).unwrap_err();
+        assert!(
+            error.contains(conflict) && error.contains(fragment) && error.contains(key),
+            "{error}"
+        );
+    }
+    let mut bad = docs.clone();
+    bad.get_mut(fragment).unwrap()["scripts"][1]["actions"]["execute"]["operation"] =
+        json!("verify.chair44");
+    let error = read(&bad).unwrap_err();
+    assert!(
+        error.contains("/scripts/0/actions/verify") && error.contains("/scripts/1/actions/execute"),
+        "{error}"
+    );
+}
+
+#[test]
+fn downstream_test_assignment_uses_only_its_own_plan_and_existing_profile_units() {
+    let fragment = ".chrono-harness/filemap.project.json";
+    let profile = ".chrono-harness/profile.json";
+    let plan =
+        json!({"operations":["verify.chair44"],"timeout_seconds":300,"output_limit_bytes":4096});
+    let mut query = json!({"path":support::FM, "config_path":profile,"documents":{
+        (support::FM):{"files":[],"execution_plans":{}},
+        (profile):{"execution_units":{"units":{"book":{"tests":["test:tbook"]},"publication":{"tests":[]}}}},
+        (fragment):{"files":[],"execution_plans":{"test:chair44":plan},"unit_tests":{"book":["test:chair44"]}}
+    }});
+    let read = |q: &Value| chrono_judge_registration::filemap_view(q.to_string().as_bytes());
+    assert_eq!(
+        read(&query).unwrap()["config"]["execution_units"]["units"]["book"]["tests"],
+        json!(["test:tbook", "test:chair44"])
+    );
+    for (units, expected) in [
+        (
+            json!({"unknown":["test:chair44"]}),
+            vec!["unknown execution unit", "unknown"],
+        ),
+        (
+            json!({"book":["test:tbook"]}),
+            vec!["missing execution plan", "test:tbook"],
+        ),
+        (
+            json!({"book":["test:chair44"],"publication":["test:chair44"]}),
+            vec!["/unit_tests/publication/0", "/unit_tests/book/0"],
+        ),
+    ] {
+        let mut bad = query.clone();
+        bad["documents"][fragment]["unit_tests"] = units;
+        let err = read(&bad).unwrap_err();
+        assert!(
+            expected.iter().all(|token| err.contains(token)) && err.contains(fragment),
+            "{err}"
+        );
+    }
+    query["documents"][profile]["execution_units"]["units"]["publication"]["tests"] =
+        json!(["test:chair44"]);
+    let err = read(&query).unwrap_err();
+    assert!(
+        err.contains(profile)
+            && err.contains("/execution_units/units/publication/tests/0")
+            && err.contains(fragment),
+        "{err}"
+    );
+}
+
+#[test]
 fn filemap_reads_edits_in_an_ordinary_directory() {
     let dir = TempDir::new().unwrap();
     let root = "FILEMAP.json";
