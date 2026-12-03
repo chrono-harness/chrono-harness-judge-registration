@@ -132,13 +132,22 @@ pub(crate) fn snapshot(
     config: &str,
     documents: Documents,
 ) -> Result<facts::RegistrySnapshot, String> {
+    selected_snapshot(config, documents, None)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn selected_snapshot(
+    config: &str,
+    documents: Documents,
+    selection: Option<&Value>,
+) -> Result<facts::RegistrySnapshot, String> {
     let values: BTreeMap<_, _> = documents
         .iter()
         .map(|(path, original)| {
             Ok::<_, String>((path.clone(), crate::wire::json(original.as_bytes())?))
         })
         .collect::<Result<_, _>>()?;
-    let identity = facts::registry_identity(&values, config)
+    let identity = facts::selected_registry_identity(&values, config, selection)
         .map_err(|error| format!("configuration selection: {error}"))?;
     Ok(facts::RegistrySnapshot {
         bytes: documents
@@ -210,6 +219,20 @@ fn pair(old: &Registrations, current: &Registrations) -> Result<Value, String> {
         })
         .collect();
     Ok(json!({"base":endpoint(old)?, "candidate":endpoint(current)?, "repaired":repaired}))
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn with_environments(
+    old: &Registrations,
+    current: &Registrations,
+    inputs: &Value,
+) -> Result<Value, String> {
+    let mut out = pair(old, current)?;
+    match crate::inputs::effective_environments(inputs, old, current) {
+        Ok(env) => out["environments"] = json!(env),
+        Err(error) => out["environment_error"] = json!(error),
+    }
+    Ok(out)
 }
 
 /// Use the original collection evidence only for the exact requested units.
@@ -382,11 +405,7 @@ fn project(root: &Path, query: Query) -> Result<Value, String> {
             });
         }
         let inputs = crate::inputs::validate(&request, &old, &current)?;
-        let mut out = pair(&old, &current)?;
-        match crate::inputs::effective_environments(&inputs, &old, &current) {
-            Ok(env) => out["environments"] = json!(env),
-            Err(error) => out["environment_error"] = json!(error),
-        }
+        let mut out = with_environments(&old, &current, &inputs)?;
         if !collection {
             out["registration_view"] = view;
         }

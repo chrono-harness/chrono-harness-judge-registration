@@ -80,6 +80,15 @@ pub fn registry_identity(
     documents: &BTreeMap<String, Value>,
     entry: &str,
 ) -> Result<ConfigIdentity, String> {
+    selected_registry_identity(documents, entry, None)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn selected_registry_identity(
+    documents: &BTreeMap<String, Value>,
+    entry: &str,
+    source_selection: Option<&Value>,
+) -> Result<ConfigIdentity, String> {
     let config = documents.get(entry).ok_or("missing configuration entry")?;
     if config.get("schema").is_none() {
         return Ok(ConfigIdentity {
@@ -88,7 +97,11 @@ pub fn registry_identity(
             selection: None,
         });
     }
-    wire::evidence(json!({"operation":"registry-identity","entry":entry,"documents":documents}))
+    let mut query = json!({"operation":"registry-identity","entry":entry,"documents":documents});
+    if let Some(selection) = source_selection {
+        query["source_selection"] = selection.clone();
+    }
+    wire::evidence(query)
 }
 
 #[cfg(not(verus_keep_ghost))]

@@ -97,17 +97,42 @@ enum Conversion<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 fn config_binding(base: &Values, candidate: &Values, entry: &str) -> Result<Value, String> {
-    Ok(value!({"base":facts::registry_identity(base, entry)?,
-        "candidate":facts::registry_identity(candidate, entry)?}))
+    config_binding_selected(base, candidate, entry, EndpointSelections::default())
+}
+#[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Copy, Default)]
+struct EndpointSelections<'a> {
+    base: Option<&'a Value>,
+    candidate: Option<&'a Value>,
+}
+#[cfg(not(verus_keep_ghost))]
+fn config_binding_selected(
+    base: &Values,
+    candidate: &Values,
+    entry: &str,
+    selections: EndpointSelections<'_>,
+) -> Result<Value, String> {
+    Ok(
+        value!({"base":facts::selected_registry_identity(base, entry,selections.base)?,
+        "candidate":facts::selected_registry_identity(candidate, entry,selections.candidate)?}),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn load_view(
     view: &Value,
     config: &str,
 ) -> Result<(Registrations, Registrations), String> {
+    load_selected_view(view, config, EndpointSelections::default())
+}
+#[cfg(not(verus_keep_ghost))]
+fn load_selected_view(
+    view: &Value,
+    config: &str,
+    selections: EndpointSelections<'_>,
+) -> Result<(Registrations, Registrations), String> {
     let a: Values = serde_json::from_value(view["base"].clone()).map_err(|e| e.to_string())?;
     let b: Values = serde_json::from_value(view["candidate"].clone()).map_err(|e| e.to_string())?;
-    let identities = config_binding(&a, &b, config)?;
+    let identities = config_binding_selected(&a, &b, config, selections)?;
     if identities["base"]["selection"].is_object()
         || identities["candidate"]["selection"].is_object()
     {
@@ -125,16 +150,16 @@ pub(crate) fn load_view(
             }
         }
     }
-    let mut old = Registrations::load(&a, config)?;
+    let mut old = Registrations::load_selected(&a, config, selections.base)?;
     old.historical =
         serde_json::from_value(view["historical"].clone()).map_err(|e| e.to_string())?;
     if let Some(raw) = view["conversion"]["input"].get("original") {
         let raw: Values = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
-        old.original_schemas = Registrations::schemas(&raw, config)?;
+        old.original_schemas = Registrations::schemas_selected(&raw, config, selections.base)?;
         // Supported config versions already have readers. Historical snapshots
         // bind their original config, never a decoder's replacement semantics.
-        let original = facts::registry_identity(&raw, config)?;
-        if facts::registry_identity(&a, config)? != original
+        let original = facts::selected_registry_identity(&raw, config, selections.base)?;
+        if facts::selected_registry_identity(&a, config, selections.base)? != original
             || a.get(config) != raw.get(config)
             || a.get(&original.effective_path) != raw.get(&original.effective_path)
         {
@@ -143,7 +168,10 @@ pub(crate) fn load_view(
             );
         }
     }
-    Ok((old, Registrations::load(&b, config)?))
+    Ok((
+        old,
+        Registrations::load_selected(&b, config, selections.candidate)?,
+    ))
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn views(req: &Request) -> Result<(Registrations, Registrations, Value), String> {
@@ -173,7 +201,8 @@ pub(crate) fn validate_retained_snapshots(
     supplied: &Value,
     base: facts::RegistrySnapshot,
     candidate: facts::RegistrySnapshot,
-) -> Result<(), String> {
+    native_selection: bool,
+) -> Result<(Registrations, Registrations), String> {
     if facts::registry_digest(&base.values, &candidate.values)? != req.registries.digest {
         return Err("E_COLLECTION_INPUT: original registration endpoint digest".into());
     }
@@ -184,7 +213,15 @@ pub(crate) fn validate_retained_snapshots(
     }
     let env = serde_json::from_value(req.observations["environment"]["effective"].clone())
         .map_err(|e| e.to_string())?;
-    let (_, _, mut expected) = interpret_mode(
+    let selections = if native_selection {
+        EndpointSelections {
+            base: base.selection.as_ref(),
+            candidate: candidate.selection.as_ref(),
+        }
+    } else {
+        EndpointSelections::default()
+    };
+    let (old, current, mut expected) = interpret_mode(
         || Ok(reader),
         declaration_root,
         &req.base.commit,
@@ -196,12 +233,13 @@ pub(crate) fn validate_retained_snapshots(
         Some("registration"),
         Some(Conversion::Original(conversion)),
         true,
+        selections,
     )?;
     expected["binding"] = binding;
     if *supplied != expected {
         return Err("E_COLLECTION_INPUT: original registration view differs".into());
     }
-    Ok(())
+    Ok((old, current))
 }
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn installed_views(
@@ -342,6 +380,7 @@ pub(crate) fn views_from_snapshots<'a>(
         Some(&req.judge_id),
         Some(Conversion::Acquire(&acquire)),
         true,
+        EndpointSelections::default(),
     )?;
     view["binding"] = binding;
     Ok((a, b, view))
@@ -531,6 +570,7 @@ pub(crate) fn interpret_ci_documents<'a>(
         None,
         None,
         environment.is_some(),
+        EndpointSelections::default(),
     )
 }
 
@@ -547,31 +587,34 @@ fn interpret_mode<'a>(
     consumer: Option<&str>,
     retained: Option<Conversion<'_>>,
     allow_conversion: bool,
+    selections: EndpointSelections<'_>,
 ) -> Result<(Registrations, Registrations, Value), String> {
-    let new = Registrations::load(&candidate, config).map_err(|e| format!("candidate: {e}"))?;
+    let new = Registrations::load_selected(&candidate, config, selections.candidate)
+        .map_err(|e| format!("candidate: {e}"))?;
     let deferred = consumer.is_some_and(|id| downstream_validator(&new, id));
-    let raw_config = facts::registry_identity(&raw, config)?.effective_path;
+    let raw_config =
+        facts::selected_registry_identity(&raw, config, selections.base)?.effective_path;
     let filemap = raw[&raw_config]["registries"]["filemap"]
         .as_str()
         .ok_or("historical filemap path")?;
     let mut view = value!({"base":raw,"candidate":candidate,"historical":{},"conversion":null});
-    let bindings = config_binding(&raw, &candidate, config)?;
+    let bindings = config_binding_selected(&raw, &candidate, config, selections)?;
     let selected =
         bindings["base"]["selection"].is_object() || bindings["candidate"]["selection"].is_object();
     if selected {
         view["schema"] = value!("chrono-registration-view/v2");
         view["config_bindings"] = bindings.clone();
     }
-    let versions = |values: &Values| -> Result<Value, String> {
+    let versions = |values: &Values, selection: Option<&Value>| -> Result<Value, String> {
         Ok(value!(
-            Registrations::schemas(values, config)?
+            Registrations::schemas_selected(values, config, selection)?
                 .into_iter()
                 .map(|(key, (_, version))| (key, version))
                 .collect::<BTreeMap<_, _>>()
         ))
     };
-    let from = versions(&raw)?;
-    let to = versions(&candidate)?;
+    let from = versions(&raw, selections.base)?;
+    let to = versions(&candidate, selections.candidate)?;
     let mut matching = vec![];
     let mut legacy_required = false;
     for profile in new.workflow()["historical_profiles"]
@@ -601,7 +644,8 @@ fn interpret_mode<'a>(
         }
     }
     if matching.is_empty() && !legacy_required {
-        let old = Registrations::load(&raw, config).map_err(|e| format!("base: {e}"))?;
+        let old = Registrations::load_selected(&raw, config, selections.base)
+            .map_err(|e| format!("base: {e}"))?;
         return Ok((old, new, view));
     }
     if matching.len() != 1 {
@@ -786,10 +830,11 @@ fn interpret_mode<'a>(
     } else {
         value!({"input":input,"input_digest":receipt.stdin_sha256,"output":output,"output_digest":receipt.stdout_sha256,"profile_path":path,"script":script_path,"script_sha256":sha256(&script_bytes),"tool_id":method.tool,"tool":tool,"process":receipt,"certification":"unresolved: workflow producer required"})
     };
-    let (old, _) = load_view(&view, config)?;
+    let (old, _) = load_selected_view(&view, config, selections)?;
     // Every explicitly removed malformed definition must survive as its original bytes/value.
     for record in profile["legacy_records"].as_array().unwrap() {
-        let raw_config = facts::registry_identity(&raw, config)?.effective_path;
+        let raw_config =
+            facts::selected_registry_identity(&raw, config, selections.base)?.effective_path;
         let original = raw[raw[&raw_config]["registries"]["projects"].as_str().unwrap()]
             [record["collection"].as_str().unwrap()]
         .as_array()

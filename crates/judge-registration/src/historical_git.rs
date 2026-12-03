@@ -185,6 +185,21 @@ impl<'a> InstalledGit<'a> {
         self.query(json!({"op":"candidate-inventory"}))
     }
     pub(crate) fn snapshot(&self, endpoint: &str) -> Result<crate::facts::RegistrySnapshot> {
+        self.snapshot_reply(json!({"op":"registry-snapshot","endpoint":endpoint}), false)
+    }
+    pub(crate) fn unit_snapshot(
+        &self,
+        endpoint: &str,
+        selection: &Value,
+        binding: &Value,
+    ) -> Result<crate::facts::RegistrySnapshot> {
+        self.snapshot_reply(json!({"op":"unit-registry-snapshot","endpoint":endpoint,"source_selection":selection,"source_binding":binding}), true)
+    }
+    fn snapshot_reply(
+        &self,
+        operation: Value,
+        native: bool,
+    ) -> Result<crate::facts::RegistrySnapshot> {
         #[derive(serde::Deserialize)]
         struct Snapshot {
             values: BTreeMap<String, Value>,
@@ -192,8 +207,10 @@ impl<'a> InstalledGit<'a> {
             effective_path: String,
             selection: Option<Value>,
         }
-        let row: Snapshot = self.query(json!({"op":"registry-snapshot","endpoint":endpoint}))?;
-        let snapshot = crate::impact_views::snapshot(self.config, row.originals)?;
+        let row: Snapshot = self.query(operation)?;
+        let selection = if native { row.selection.as_ref() } else { None };
+        let snapshot =
+            crate::impact_views::selected_snapshot(self.config, row.originals, selection)?;
         if snapshot.values != row.values
             || snapshot.effective_path != row.effective_path
             || snapshot.selection != row.selection

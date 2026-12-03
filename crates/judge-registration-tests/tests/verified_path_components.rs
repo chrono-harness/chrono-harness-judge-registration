@@ -410,6 +410,16 @@ fn routes_bind_the_context_before_choosing_the_input_evidence() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn native_unit_evidence_needs_the_admitted_source_and_original_view() {
+    use registration::project_views::source_unit_matches;
+    assert(source_unit_matches(true, true, true, true));
+    assert(!source_unit_matches(false, true, true, true));
+    assert(!source_unit_matches(true, false, true, true));
+    assert(!source_unit_matches(true, true, false, true));
+    assert(!source_unit_matches(true, true, true, false));
+}
+
+#[cfg(verus_keep_ghost)]
 fn executor_sees_projects_and_scripts_but_excludes_lookalikes() {
     use registration::project_views::project_owner;
     broadcast use vstd::array::group_array_axioms;
