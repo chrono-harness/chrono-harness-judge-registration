@@ -2077,6 +2077,68 @@ fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
 }
 
 #[test]
+fn downstream_project_edges_preserve_the_publisher_and_reject_conflicting_origins() {
+    use chrono_registration_fixture::{FM, values};
+    let fragment = ".chrono-harness/filemap.rotor.json";
+    let edge = json!({"from":"script:arc-rotor-card","kind":"test-execution","to":"test:arc-rotor-readout"});
+    let other =
+        json!({"from":"script:other-card","kind":"test-execution","to":"test:arc-rotor-readout"});
+    let mut docs = values();
+    let original = docs[FM]["project_edges"].as_array().unwrap().clone();
+    let read = |docs: &support::Values| {
+        chrono_judge_registration::filemap_view(
+            json!({"path": FM, "documents": docs})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    assert_eq!(
+        read(&docs).unwrap()["filemap"]["project_edges"],
+        json!(original)
+    );
+    docs.insert(
+        fragment.into(),
+        json!({"files":[],"project_edges":[edge,other]}),
+    );
+    let mut expected = original.clone();
+    expected.extend([edge.clone(), other]);
+    assert_eq!(
+        read(&docs).unwrap()["filemap"]["project_edges"],
+        json!(expected)
+    );
+
+    let mut repeated = docs.clone();
+    repeated.get_mut(FM).unwrap()["project_edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(edge.clone());
+    let error = read(&repeated).unwrap_err();
+    for origin in [
+        format!("{FM}#/project_edges/{}", original.len()),
+        format!("{fragment}#/project_edges/0"),
+    ] {
+        assert!(error.contains(&origin), "{error}");
+    }
+    let another = ".chrono-harness/filemap.second.json";
+    docs.insert(another.into(), json!({"files":[],"project_edges":[edge]}));
+    let error = read(&docs).unwrap_err();
+    for source in [fragment, another] {
+        assert!(
+            error.contains(&format!("{source}#/project_edges/0")),
+            "{error}"
+        );
+    }
+
+    docs.remove(another);
+    docs.get_mut(fragment).unwrap()["project_edges"][0]["kind"] = json!("unregistered-kind");
+    let error = read(&docs).unwrap_err();
+    assert!(
+        error.contains(fragment) && error.contains("kind"),
+        "{error}"
+    );
+}
+
+#[test]
 fn downstream_verification_uses_the_fixed_filemap_and_project_roots() {
     use chrono_registration_fixture::{FM, PROJECTS, values};
     let mut docs = values();

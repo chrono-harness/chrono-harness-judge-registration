@@ -404,7 +404,7 @@ fn actions(v: &Value) -> Result {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
-fn edge(v: &Value, from: bool) -> Result {
+pub(crate) fn edge(v: &Value, from: bool) -> Result {
     object(
         v,
         if from {

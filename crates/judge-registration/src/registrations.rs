@@ -284,6 +284,12 @@ fn record_rows(
 ) -> Result<()> {
     for (index, row) in rows.iter().enumerate() {
         let location = format!("{source}#/{key}/{index}");
+        if key == "project_edges" {
+            schema::edge(row, true).map_err(|error| format!("{location}: {error}"))?;
+            let identity = serde_json::json!([row["from"], row["kind"], row["to"]]);
+            record(origins, key, &identity.to_string(), location, root)?;
+            continue;
+        }
         let name = match key {
             "owners" => row,
             "test_costs" => &row["test"],
@@ -438,8 +444,10 @@ fn compose_filemap(
                 )?;
             }
         }
-        if let Some(costs) = root["test_costs"].as_array() {
-            record_rows(&mut definitions, "test_costs", costs, path, true)?;
+        for key in ["test_costs", "project_edges"] {
+            if let Some(rows) = root[key].as_array() {
+                record_rows(&mut definitions, key, rows, path, true)?;
+            }
         }
         if let (Some(registry), Some(source)) = (&projects, projects_path) {
             for key in ["owners", "projects", "scripts"] {
@@ -478,6 +486,7 @@ fn compose_filemap(
                 &["files"],
                 &[
                     "execution_plans",
+                    "project_edges",
                     "test_costs",
                     "owners",
                     "projects",
@@ -512,14 +521,9 @@ fn compose_filemap(
                     original.insert(test.clone(), plan.clone());
                 }
             }
-            extend_rows(
-                &mut root,
-                "test_costs",
-                path,
-                &document,
-                &source,
-                &mut definitions,
-            )?;
+            for key in ["test_costs", "project_edges"] {
+                extend_rows(&mut root, key, path, &document, &source, &mut definitions)?;
+            }
             if let (Some(registry), Some(root_path)) = (&mut projects, projects_path) {
                 for key in ["owners", "projects", "scripts"] {
                     extend_rows(

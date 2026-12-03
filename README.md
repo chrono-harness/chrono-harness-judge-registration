@@ -127,7 +127,7 @@ FILEMAP 的计划和逐操作 `timeout_seconds` 可直接读取正 u64 整数。
 
 Place files such as `filemap.template.json` and `filemap.project.json` beside the root FILEMAP. Each contains a `files` array. Run the command above from the project directory to read the current files. Root rows come first, followed by matching siblings in filename order. Duplicate registrations identify both source locations.
 
-派生仓库可在同一分片维护自己的验证。除必填的 `files` 外，`execution_plans` 和 `test_costs` 使用根 FILEMAP 的格式。`owners`、`projects` 和 `scripts` 使用项目登记的数组格式；每个项目或脚本连同其 actions 一起登记。验证根在文件行的 `verification.roots` 中指定操作和路径，验证操作的 `argv` 和 `output_contract` 由相应 action 提供。由 runner 执行操作并核验编译器实际读取的输入。
+派生仓库可在同一分片维护自己的验证。除必填的 `files` 外，`execution_plans`、`project_edges` 和 `test_costs` 使用根 FILEMAP 的格式。分片可用 `project_edges` 将自己声明的脚本连到专属测试。起点、种类和终点均相同的边重复登记时，错误列出两处来源。`owners`、`projects` 和 `scripts` 使用项目登记的数组格式；每个项目或脚本连同其 actions 一起登记。验证根在文件行的 `verification.roots` 中指定操作和路径，验证操作的 `argv` 和 `output_contract` 由相应 action 提供。由 runner 执行操作并核验编译器实际读取的输入。
 
 宿主启用执行单元时，分片可用 `"unit_tests":{"book":["test:chair44-tests"]}` 将本分片的计划追加到现有的 `book` 单元。完整宿主在所选平台配置的 `execution_units.units` 登记单元。独立宿主在 `canonical_check.profile` 指定的 `chrono-ci-check/v3` 配方的 `policy.units` 登记单元。调用方提供同一固定端点的配方原件。每个测试只分配一次。根表和分片的计划、测试成本、所有者、项目、脚本、操作、测试绑定或单元归属冲突时，错误包含两处文件路径和 JSON 指针。
 
