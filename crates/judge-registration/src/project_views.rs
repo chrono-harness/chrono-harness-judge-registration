@@ -102,6 +102,8 @@ enum Evidence {
     Unit {
         supplied_view: Value,
         effective_inputs: Value,
+        #[serde(default)]
+        include_impact: bool,
     },
 }
 #[cfg(not(verus_keep_ghost))]
@@ -141,6 +143,7 @@ pub fn evidence(root: &Path, input: impl Read) -> Result<Value, String> {
         Evidence::Unit {
             supplied_view,
             effective_inputs,
+            include_impact,
         } => {
             let reader = InstalledGit::configured(
                 root,
@@ -160,11 +163,69 @@ pub fn evidence(root: &Path, input: impl Read) -> Result<Value, String> {
                 false,
             );
             let closed = reader.finish();
-            super::historical_git::complete_read(result, closed, |_| None::<()>).0?;
-            inputs::project_effective(&effective_inputs, &old, &current, request.scope.as_ref())?
+            let (unit_old, unit_current) =
+                super::historical_git::complete_read(result, closed, |_| None::<()>).0?;
+            let projected = inputs::project_effective(
+                &effective_inputs,
+                &old,
+                &current,
+                request.scope.as_ref(),
+            )?;
+            if include_impact {
+                return unit_impact_reply(
+                    &request,
+                    &unit_old,
+                    &unit_current,
+                    supplied_view,
+                    projected,
+                );
+            }
+            projected
         }
     };
     Ok(json!({"request_id":request.request_id,"effective_inputs":effective}))
+}
+
+/// Bind the same-platform unit's reconstructed Filemap declarations to its original request.
+#[cfg(not(verus_keep_ghost))]
+pub fn unit_impact_reply(
+    req: &Request,
+    old: &Registrations,
+    current: &Registrations,
+    view: Value,
+    effective: Value,
+) -> Result<Value, String> {
+    if !matches!(req.scope, Some(crate::wire::Scope::Unit { .. })) {
+        return Err("E_COLLECTION_INPUT: same-platform impact requires a unit scope".into());
+    }
+    for (side, commit) in [
+        ("base", &req.base.commit),
+        ("candidate", &req.candidate.commit),
+    ] {
+        if effective["endpoints"][side]["commit"].as_str() != Some(commit.as_str()) {
+            return Err(format!(
+                "E_COLLECTION_INPUT: {side} unit inputs belong to a different commit"
+            ));
+        }
+    }
+    let mut impact = crate::impact_views::with_environments(old, current, &effective)?;
+    if let Some(error) = impact["environment_error"].as_str() {
+        return Err(error.to_owned());
+    }
+    if !impact["environments"].is_array()
+        || impact["environments"][1] != req.observations["environment"]["effective"]
+    {
+        return Err(
+            "E_COLLECTION_INPUT: unit inputs differ from original entry environment".into(),
+        );
+    }
+    let commits = json!([req.base.commit, req.candidate.commit]);
+    impact["registration_view"] = view;
+    impact["request_id"] = json!(req.request_id);
+    impact["commits"] = commits.clone();
+    Ok(
+        json!({"request_id":req.request_id,"commits":commits,"effective_inputs":effective,"impact_views":impact}),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
