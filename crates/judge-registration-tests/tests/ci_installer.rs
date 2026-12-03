@@ -8,9 +8,9 @@ fn deployed_installer() -> &'static str {
 }
 
 fn accepts_installer(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "6101f9390622d8bcb801dad120498b91f584fb5d999105aec47bdb072a2aea79"@),
+    ensures accepted == (digest@ == "dde83b4b520668ab4dc0ef53862f56a91410f66ab60457ef9a76aaf42c466a7d"@),
 {
-    *digest == "6101f9390622d8bcb801dad120498b91f584fb5d999105aec47bdb072a2aea79".to_string()
+    *digest == "dde83b4b520668ab4dc0ef53862f56a91410f66ab60457ef9a76aaf42c466a7d".to_string()
 }
 fn deployed_setup() -> (&'static str, &'static str) {
     (
@@ -20,11 +20,11 @@ fn deployed_setup() -> (&'static str, &'static str) {
 }
 
 fn accepts_setup(installer: &String, manifest: &String) -> (accepted: bool)
-    ensures accepted == (installer@ == "6b3c858f5a1df49a1a0cd9adf7366cc9c99118344887595591ac7059a6724156"@
-        && manifest@ == "5142d25297bb114300c3175b43b4fcdad3f634b236911a5255130517fc9033a8"@),
+    ensures accepted == (installer@ == "6b23ad733be061151538a798edde81bcfff0ab9e180fe53b3d3cd981906734ae"@
+        && manifest@ == "6b50e47cf01b5e76cf17b2f0dbc900c9be745a7a104e262a7f681a5696d7a209"@),
 {
-    *installer == "6b3c858f5a1df49a1a0cd9adf7366cc9c99118344887595591ac7059a6724156".to_string()
-        && *manifest == "5142d25297bb114300c3175b43b4fcdad3f634b236911a5255130517fc9033a8".to_string()
+    *installer == "6b23ad733be061151538a798edde81bcfff0ab9e180fe53b3d3cd981906734ae".to_string()
+        && *manifest == "6b50e47cf01b5e76cf17b2f0dbc900c9be745a7a104e262a7f681a5696d7a209".to_string()
 }
 }
 
