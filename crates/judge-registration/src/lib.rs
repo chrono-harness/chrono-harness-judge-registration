@@ -223,6 +223,51 @@ pub fn admitted_registration<T>(passed: bool, completed: bool, output: T)
 }
 }
 
+/// Validate the published origin's wire shape. Workflow binds the evidence to the native run.
+#[cfg(not(verus_keep_ghost))]
+fn validate_github_branch_publication(context: &Value, publication: &Value) -> Result<()> {
+    schema::object(
+        publication,
+        &[
+            "repository",
+            "target_repository",
+            "source_ref",
+            "target_ref",
+            "publication_activity",
+            "first_remote_commit",
+            "published_at",
+            "target_activity",
+            "target_commit",
+        ],
+        &[],
+    )?;
+    for field in [
+        "repository",
+        "target_repository",
+        "source_ref",
+        "target_ref",
+        "published_at",
+    ] {
+        schema::string(&publication[field])?;
+    }
+    for field in ["first_remote_commit", "target_commit"] {
+        facts::full_oid(schema::string(&publication[field])?)?;
+    }
+    for field in ["publication_activity", "target_activity"] {
+        if publication[field].as_u64().is_none_or(|id| id == 0) {
+            return Err(format!("publication {field} requires a positive integer"));
+        }
+    }
+    // branch_started_at is independently checked as UTC RFC3339.
+    if context["run_kind"] != "integration"
+        || publication["source_ref"] != context["branch_ref"]
+        || publication["published_at"] != context["branch_started_at"]
+    {
+        return Err("GitHub publication disagrees with enclosing context".into());
+    }
+    Ok(())
+}
+
 /// Validate the explicit projects document without requiring a full-governance host.
 #[cfg(not(verus_keep_ghost))]
 pub fn validate_projects(projects: &Value) -> std::result::Result<(), String> {
@@ -526,7 +571,7 @@ fn evaluate(
             "integration_evidence",
         ],
         if context_v2 {
-            &["retained_inputs", "run_kind"]
+            &["retained_inputs", "run_kind", "github_branch_publication"]
         } else {
             &["retained_inputs"]
         },
@@ -551,6 +596,9 @@ fn evaluate(
     }
     if !context_mode_matches(context_v2, context["run_kind"].as_str()) {
         return Err("context v2 requires integration/delivery run_kind".into());
+    }
+    if let Some(publication) = context.get("github_branch_publication") {
+        validate_github_branch_publication(&context, publication)?;
     }
     schema::string(&context["branch_ref"])?;
     reader.query::<String>(
