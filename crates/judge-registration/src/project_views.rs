@@ -223,6 +223,15 @@ pub fn native_unit(root: &Path, input: impl Read) -> Result<Value, String> {
         let base = reader.unit_snapshot("base", &unit.source_selection, &unit.source_binding)?;
         let candidate =
             reader.unit_snapshot("candidate", &unit.source_selection, &unit.source_binding)?;
+        if !crate::endpoint_bindings_match(
+            &req.observations["registry_bindings"],
+            &base,
+            &candidate,
+        ) {
+            return Err(
+                "E_COLLECTION_INPUT: native registry endpoint selection binding mismatch".into(),
+            );
+        }
         transition::validate_retained_snapshots(
             req,
             &reader,
