@@ -490,6 +490,78 @@ fn collection_entry_uses_its_own_observations_and_preserves_unit_environment() {
 }
 
 #[test]
+fn retained_snapshot_binds_the_config_before_unit_test_projection() {
+    use chrono_judge_registration::{Registrations, inputs};
+    let host = Host::new();
+    let mut docs = support::values();
+    let config = docs.get_mut(support::CONFIG).unwrap();
+    config["schema_version"] = json!(4);
+    config["facts_git"] = json!({"tool":"sh"});
+    config["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    config["canonical_check"]["profile"] = json!(".chrono-harness/check.json");
+    config["canonical_check"]["inputs"] = json!({
+        "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
+        "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
+    });
+    config["environment"]["inherit"] = json!([]);
+    config["execution_units"] = json!({
+        "units":{"one":{"tests":[],"report_path":".chrono-harness/state/one.json"},"two":{"tests":[],"report_path":".chrono-harness/state/two.json"}},
+        "shared_operations":{},"collection_limits":{"manifest_bytes":1024,"report_bytes":1024},
+        "report_path":".chrono-harness/state/collection.json"
+    });
+    let source = wire::digest(config).unwrap();
+    let base = Registrations::load(&docs, support::CONFIG).unwrap();
+    docs.get_mut(support::FM).unwrap()["schema_version"] = json!(2);
+    docs.get_mut(support::FM).unwrap()["execution_plans"] = json!({});
+    docs.insert(".chrono-harness/filemap.book.json".into(), json!({
+        "files":[], "execution_plans":{"test:t":{"operations":["test.t"],"timeout_seconds":1,"output_limit_bytes":1024}},
+        "unit_tests":{"one":["test:t"]}
+    }));
+    let candidate = Registrations::load(&docs, support::CONFIG).unwrap();
+    assert_eq!(
+        candidate.config()["execution_units"]["units"]["one"]["tests"],
+        json!(["test:t"])
+    );
+    let projected = wire::digest(candidate.config()).unwrap();
+    assert_ne!(source, projected);
+    let mut request: wire::Request =
+        serde_json::from_value(request_fixture::sealed(&host, host.context(), false)).unwrap();
+    request.observations["environment"] = json!({"inherited":{},"effective":{}});
+    for (name, endpoint) in [("base", &request.base), ("candidate", &request.candidate)] {
+        request.observations["retained"][name] = json!({
+            "schema":inputs::snapshot_schema_for(&candidate),"commit":endpoint.commit,
+            "config_path":support::CONFIG,"config_digest":source,"files":{},"environment":{}
+        });
+    }
+    let originals = json!({});
+    for expected in [true, false] {
+        if !expected {
+            request.observations["retained"]["candidate"]["config_digest"] = json!(projected);
+        }
+        for result in [
+            inputs::validate(&request, &base, &candidate),
+            inputs::validate_retained_at(
+                &request,
+                &base,
+                &candidate,
+                &originals,
+                &request.candidate.root,
+                None,
+            ),
+        ] {
+            if expected {
+                result.unwrap();
+            } else {
+                assert_eq!(
+                    result.unwrap_err(),
+                    "candidate: snapshot configuration binding mismatch"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn retained_input_duplicates_check_each_descriptor_and_refresh_on_each_validation() {
     use chrono_judge_registration::{Registrations, inputs};
     let h = Host::new();

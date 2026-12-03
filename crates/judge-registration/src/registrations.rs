@@ -715,6 +715,7 @@ pub struct Registrations {
     selection: Option<serde_json::Value>,
     entry: Value,
     pub(crate) config: Value,
+    pub(crate) source_config_digest: String,
     environment_definitions: BTreeMap<String, Value>,
     pub(crate) judges: Value,
     pub(crate) projects: Value,
@@ -815,6 +816,7 @@ impl Registrations {
             workflow: get("workflow")?,
             environment_definitions: Self::environment_definitions(&config["environment"]),
             config: merged_config,
+            source_config_digest: crate::wire::digest(&config)?,
             historical: BTreeMap::new(),
             original_schemas: Self::schemas_selected(v, config_path, selection)?,
         };

@@ -1230,7 +1230,7 @@ fn validate_endpoints(
             snapshot_shape(retained)?;
             if retained["schema"] != snapshot_schema_for(r)
                 || retained["config_path"] != req.config_path
-                || retained["config_digest"] != wire::digest(cfg)?
+                || retained["config_digest"] != r.source_config_digest
             {
                 return Err(format!("{name}: snapshot configuration binding mismatch"));
             }
