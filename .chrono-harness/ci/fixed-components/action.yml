@@ -9,8 +9,6 @@ runs:
       uses: chrono-harness/chrono-harness-worktree@0253f6cdc6a260112b7eb9bff2ca21bbcbf7f784
     - id: diagnostics
       uses: chrono-harness/chrono-harness-diagnostics@d4e99ea00dc68209104bf9bebbcd4d59a396554a
-    - id: ci
-      uses: chrono-harness/chrono-harness-ci@f338c2f62392f7578e1ff5a28407eb24ed570274
     - id: judge-ci
       uses: chrono-harness/chrono-harness-judge-ci@0e601dc5d8ed1ff31f28996eaf3fcfea2c1c46d7
     - id: judge-routes
@@ -30,7 +28,6 @@ runs:
         CHRONO_CI_HARNESS_EXECUTABLE: ${{ steps.runner.outputs.executable }}
         CHRONO_CI_WORKTREE_EXECUTABLE: ${{ steps.worktree.outputs.executable }}
         CHRONO_CI_DIAGNOSTICS_EXECUTABLE: ${{ steps.diagnostics.outputs.executable }}
-        CHRONO_CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}
         CHRONO_CI_JUDGE_CI_EXECUTABLE: ${{ steps.judge-ci.outputs.executable }}
         CHRONO_CI_JUDGE_ROUTES_EXECUTABLE: ${{ steps.judge-routes.outputs.executable }}
         CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE: ${{ steps.judge-registration.outputs.executable }}
@@ -42,7 +39,6 @@ runs:
         printf 'CHRONO_CI_HARNESS_EXECUTABLE=%s\n' "$CHRONO_CI_HARNESS_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_WORKTREE_EXECUTABLE=%s\n' "$CHRONO_CI_WORKTREE_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_DIAGNOSTICS_EXECUTABLE=%s\n' "$CHRONO_CI_DIAGNOSTICS_EXECUTABLE" >> "$GITHUB_ENV"
-        printf 'CHRONO_CI_EXECUTABLE=%s\n' "$CHRONO_CI_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_CI_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_CI_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_ROUTES_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_ROUTES_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE" >> "$GITHUB_ENV"
