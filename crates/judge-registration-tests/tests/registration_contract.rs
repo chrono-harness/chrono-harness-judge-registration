@@ -3065,7 +3065,7 @@ fn canonical_operations_are_consumers_only_at_the_endpoint_that_declares_them() 
         );
         assert_eq!(old_nodes.contains_key(&key), name == "validate.delta");
     }
-    let scoped = |values| {
+    let scoped = |values: &support::Values| {
         chrono_judge_registration::inputs::required_plan_files(
             &load(values),
             Some(&Default::default()),
