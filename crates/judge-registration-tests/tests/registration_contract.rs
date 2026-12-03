@@ -2061,6 +2061,78 @@ fn downstream_test_assignment_uses_only_its_own_plan_and_existing_profile_units(
 }
 
 #[test]
+fn standalone_units_come_from_the_fixed_check_profile() {
+    let fragment = ".chrono-harness/filemap.book.json";
+    let profile = ".chrono-harness/ci/check.json";
+    let mut query = json!({"path":support::FM, "config_path":profile, "documents":{
+        (support::FM):{"files":[],"execution_plans":{}},
+        (profile):{"schema":"chrono-ci-check/v3","policy":{"units":{"book":{"tests":["test:tbook"]}}}},
+        (fragment):{"files":[],"execution_plans":{"test:rotor":{"operations":["verify.rotor"]}},
+                    "unit_tests":{"book":["test:rotor"]}}
+    }});
+    let read = |q: &Value| chrono_judge_registration::filemap_view(q.to_string().as_bytes());
+    let effective = read(&query).unwrap();
+    assert_eq!(
+        effective["config"]["policy"]["units"]["book"]["tests"],
+        json!(["test:tbook", "test:rotor"])
+    );
+    assert!(effective["config"].get("execution_units").is_none());
+    query["documents"][profile]["policy"]["units"]["book"]["tests"] = json!(["test:rotor"]);
+    let error = read(&query).unwrap_err();
+    assert!(
+        error.contains(&format!("{profile}#/policy/units/book/tests/0")),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("{fragment}#/unit_tests/book/0")),
+        "{error}"
+    );
+    query["documents"][profile]["schema"] = json!("unknown");
+    assert!(
+        read(&query)
+            .unwrap_err()
+            .contains("unknown execution unit book")
+    );
+}
+
+#[test]
+fn host_validation_resolves_standalone_units_from_its_own_canonical_profile() {
+    use chrono_judge_registration::Registrations;
+    let mut docs = support::values();
+    let profile = ".chrono-harness/ci/check.json";
+    let fragment = ".chrono-harness/filemap.book.json";
+    let config = docs.get_mut(support::CONFIG).unwrap();
+    config["schema_version"] = json!(4);
+    config["facts_git"] = json!({"tool":"sh"});
+    config["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    config["canonical_check"]["profile"] = json!(profile);
+    config["canonical_check"]["inputs"] = json!({
+        "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
+        "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
+    });
+    // This plan is deliberately absent, so the selected source is observable
+    // before unrelated project scheduling can run.
+    docs.insert(
+        fragment.into(),
+        json!({"files":[], "unit_tests":{"book":["test:rotor"]}}),
+    );
+    let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+    assert!(
+        error.contains(profile) && error.contains(fragment),
+        "{error}"
+    );
+    docs.insert(
+        profile.into(),
+        json!({"schema":"chrono-ci-check/v3","policy":{"units":{"book":{"tests":[]}}}}),
+    );
+    let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+    assert!(
+        error.contains("missing execution plan test:rotor"),
+        "{error}"
+    );
+}
+
+#[test]
 fn filemap_reads_edits_in_an_ordinary_directory() {
     let dir = TempDir::new().unwrap();
     let root = "FILEMAP.json";
