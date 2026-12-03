@@ -118,14 +118,16 @@
     {
       "id": "judge-registration/filemap-fragments",
       "title": "按文件名合并 FILEMAP",
-      "behavior": "读取根表，同时按文件名顺序合并同目录 filemap.*.json 的文件行。",
+      "behavior": "在每个固定端点读取根表，按文件名顺序合并同目录 filemap.*.json 的文件行、执行计划、测试成本、项目登记和现有单元中的测试归属。",
       "acceptance": [
         "在普通目录放入、修改或删除两份 JSON 后，重新读取即可看到最新的行。",
-        "单表仍可使用；重复登记标出两个源文件与行指针。"
+        "单表仍可使用；重复登记标出两个源文件与 JSON 指针。",
+        "派生书库在独立分片中登记验证操作、证明根、执行计划和单元，合并结果保留出版方计划。单元只可追加本片拥有的计划。"
       ],
       "requires": [],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/169"
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/169",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/196"
       ]
     },
     {

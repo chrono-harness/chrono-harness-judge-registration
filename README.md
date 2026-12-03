@@ -127,6 +127,12 @@ FILEMAP 的计划和逐操作 `timeout_seconds` 可直接读取正 u64 整数。
 
 Place files such as `filemap.template.json` and `filemap.project.json` beside the root FILEMAP. Each contains a `files` array. Run the command above from the project directory to read the current files. Root rows come first, followed by matching siblings in filename order. Duplicate registrations identify both source locations.
 
+派生仓库可在同一分片维护自己的验证。除必填的 `files` 外，`execution_plans` 和 `test_costs` 使用根 FILEMAP 的格式。`owners`、`projects` 和 `scripts` 使用项目登记的数组格式；每个项目或脚本连同其 actions 一起登记。验证根在文件行的 `verification.roots` 中指定操作和路径，验证操作的 `argv` 和 `output_contract` 由相应 action 提供。由 runner 执行操作并核验编译器实际读取的输入。
+
+宿主启用执行单元时，分片可用 `"unit_tests":{"book":["test:chair44-tests"]}` 将本分片的计划追加到该平台现有的 `book` 单元。每个测试只分配一次。根表和分片的计划、测试成本、所有者、项目、脚本、操作、测试绑定或单元归属冲突时，错误包含两处文件路径和 JSON 指针。
+
+`filemap-view-v1` 和 `filemap-tree-view-v1` 均可额外接收 `projects_path`、`config_path`。调用方把同一 Git 端点的项目根、选定的平台配置、根 FILEMAP 和该目录的分片都放入 `documents`。返回值按所请求的路径包含合并后的 `projects`、`config`，以及现有的 `filemap` 和 `file_origins`。完整的登记入口使用本端配置指定的路径。基线和候选各自投影，再比较两端。
+
 ## 固定 Git 树的 FILEMAP 保留登记
 
 宿主可在 FILEMAP v1 或 v2 根文档中添加 `reserved_files` 数组。每行填写 `selector`、`owner`、`surface`、`cost` 和 `edges`，也可填写普通文件行的 `verification`。选择器使用 `{"path":"dir/Solution.lean"}` 或 `{"directory":"dir/Modules","suffix":".lean"}`。路径是规范的仓库相对字面路径。目录选择器递归匹配该目录内具有指定字面后缀的文件。
