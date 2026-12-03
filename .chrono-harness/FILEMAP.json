@@ -102,27 +102,6 @@
       }
     },
     {
-      "path": "crates/judge-registration-tests/tests/ci_installer.rs",
-      "owner": "judge-registration-tests",
-      "surface": "test",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:judge-registration-tests"
-        }
-      ],
-      "verification": {
-        "role": "program",
-        "roots": [
-          {
-            "path": "crates/judge-registration-tests/tests/ci_installer.rs",
-            "operation": "verify.registration-ci-installer"
-          }
-        ]
-      }
-    },
-    {
       "path": ".chrono-harness/ci/units.json",
       "owner": "host",
       "surface": "product",
