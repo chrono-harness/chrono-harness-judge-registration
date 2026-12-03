@@ -490,6 +490,74 @@ fn collection_entry_uses_its_own_observations_and_preserves_unit_environment() {
 }
 
 #[test]
+fn same_platform_impact_uses_the_original_unit_environment_and_fixed_range() {
+    use chrono_judge_registration::{inputs, project_views, wire};
+
+    let host = Host::new();
+    let mut request = request_fixture::sealed(&host, json!({}), false);
+    request["scope"] = json!({"kind":"unit", "unit":"book"});
+    let mut req: wire::Request = serde_json::from_value(request).unwrap();
+    let mut docs = support::values();
+    docs.get_mut(support::CONFIG).unwrap()["environment"] =
+        json!({"inherit":["GITHUB_JOB"],"values":{},"inputs":[]});
+    let registry = support::load(&docs);
+    let view = json!({"binding":{"base":req.base.commit,"candidate":req.candidate.commit}});
+    let evidence = |base: &str, candidate: &str, job: &str| {
+        let endpoint = |id| {
+            json!({
+                "commit":id, "environment":{"GITHUB_JOB":job},
+                "inherited":{"GITHUB_JOB":job}, "files":{}
+            })
+        };
+        inputs::effective_evidence(
+            "chrono-effective-inputs/v1",
+            json!({"base":endpoint(base),"candidate":endpoint(candidate)}),
+        )
+        .unwrap()
+    };
+    let run = |request: &wire::Request, effective| {
+        project_views::unit_impact_reply(request, &registry, &registry, view.clone(), effective)
+    };
+    for job in ["unit_book", "unit_setup"] {
+        req.observations["environment"]["effective"] = json!({"GITHUB_JOB":job});
+        let effective = evidence(&req.base.commit, &req.candidate.commit, job);
+        let result = run(&req, effective.clone()).unwrap();
+        assert_eq!(result["effective_inputs"], effective);
+        assert_eq!(
+            result["commits"],
+            json!([req.base.commit, req.candidate.commit])
+        );
+        assert_eq!(result["request_id"], req.request_id);
+        let impact = &result["impact_views"];
+        assert_eq!(impact["registration_view"], view);
+        assert_eq!(impact["base"]["config"], *registry.config());
+        assert_eq!(impact["candidate"]["config"], *registry.config());
+        for endpoint in impact["environments"].as_array().unwrap() {
+            assert_eq!(endpoint["GITHUB_JOB"], job);
+        }
+        assert!(
+            run(
+                &req,
+                evidence(&req.base.commit, &req.candidate.commit, "aggregate")
+            )
+            .is_err()
+        );
+        assert!(run(&req, evidence(&req.candidate.commit, &req.base.commit, job)).is_err());
+        let mut invalid = effective.clone();
+        invalid["identity"] = json!("incorrect");
+        assert!(run(&req, invalid).is_err());
+    }
+    req.scope = None;
+    assert!(
+        run(
+            &req,
+            evidence(&req.base.commit, &req.candidate.commit, "unit_setup")
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn retained_snapshot_binds_the_config_before_unit_test_projection() {
     use chrono_judge_registration::{Registrations, inputs};
     let host = Host::new();
