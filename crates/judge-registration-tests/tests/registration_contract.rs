@@ -1353,6 +1353,62 @@ fn context_and_config_identity_mismatch() {
 }
 
 #[test]
+fn registration_accepts_v2_publication_and_local_origins() {
+    let h = Host::new();
+    let mut local = h.context();
+    local["schema_version"] = json!(2);
+    local["run_kind"] = json!("integration");
+    let (exit, report) = h.run_context(local.clone());
+    assert_eq!(exit, 0, "{report:#}");
+    let mut published = local.clone();
+    published["github_branch_publication"] = json!({
+        "repository": "contributor/books",
+        "target_repository": "publisher/books",
+        "source_ref": local["branch_ref"],
+        "target_ref": "main",
+        "publication_activity": 12,
+        "first_remote_commit": h.candidate,
+        "published_at": local["branch_started_at"],
+        "target_activity": 11,
+        "target_commit": h.base,
+    });
+    let (exit, report) = h.run_context(published.clone());
+    assert_eq!(exit, 0, "{report:#}");
+    for (field, invalid) in [
+        ("extra", json!(true)),
+        ("target_activity", json!("11")),
+        ("publication_activity", json!(0)),
+        ("target_commit", json!("abc")),
+        ("first_remote_commit", json!("0".repeat(40))),
+        ("published_at", json!("2026-01-01T00:05:00Z")),
+        ("source_ref", json!("other")),
+        ("repository", json!("")),
+    ] {
+        let mut bad = published.clone();
+        bad["github_branch_publication"][field] = invalid;
+        let (exit, report) = h.run_context(bad);
+        assert_eq!(exit, 2, "{field}: {report:#}");
+        assert!(finding(&report, "E_INPUT"), "{field}: {report:#}");
+    }
+    let mut missing = published.clone();
+    missing["github_branch_publication"]
+        .as_object_mut()
+        .unwrap()
+        .remove("target_ref");
+    let mut null = published.clone();
+    null["github_branch_publication"] = Value::Null;
+    let mut delivery = published.clone();
+    delivery["run_kind"] = json!("delivery");
+    let mut legacy = h.context();
+    legacy["github_branch_publication"] = published["github_branch_publication"].clone();
+    for bad in [missing, null, delivery, legacy] {
+        let (exit, report) = h.run_context(bad);
+        assert_eq!(exit, 2, "{report:#}");
+        assert!(finding(&report, "E_INPUT"), "{report:#}");
+    }
+}
+
+#[test]
 fn strict_five_schemas_duplicate_keys_ids_and_unknown_fields() {
     for name in ["config", "judges", "projects", "FILEMAP", "workflow"] {
         let mut h = Host::new();
