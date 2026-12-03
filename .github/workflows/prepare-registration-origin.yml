@@ -1,7 +1,7 @@
-name: Prepare registration 196 worktree evidence
+name: Prepare registration 204 worktree evidence
 on:
   push:
-    branches: [ci/196-prepare-worktree]
+    branches: [ci/204-prepare-worktree]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: a594c749e63b81f29d30f14cf186608bab25c36c
+          ref: 9277839d515c9779b1682139c7f8b7498abf58c3
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.chrono-harness/ci/fixed-components
@@ -26,31 +26,31 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/.chrono-harness/bin:$PATH"
-          git fetch --no-tags origin refs/heads/integration/196-downstream-verification
-          test "$(git rev-parse FETCH_HEAD)" = 3f8fff7610857fba62bcdeec396ac6d5369bdaf2
-          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 196-downstream-verification --path "$RUNNER_TEMP/registration-196"
-          cd "$RUNNER_TEMP/registration-196"
-          test "$(git rev-parse HEAD)" = a594c749e63b81f29d30f14cf186608bab25c36c
-          git merge --ff-only 3f8fff7610857fba62bcdeec396ac6d5369bdaf2
+          git fetch --no-tags origin refs/heads/integration/204-selected-input-coverage
+          test "$(git rev-parse FETCH_HEAD)" = cb1c54545362dd881201d9bbef5c6cf55bba03da
+          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 204-selected-input-coverage --path "$RUNNER_TEMP/registration-204"
+          cd "$RUNNER_TEMP/registration-204"
+          test "$(git rev-parse HEAD)" = 9277839d515c9779b1682139c7f8b7498abf58c3
+          git merge --ff-only cb1c54545362dd881201d9bbef5c6cf55bba03da
       - name: Capture and check the canonical local candidate on the registered macOS runner
         shell: bash
         env:
           CHRONO_CHECK_SOURCE: local
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/registration-196"
+          cd "$RUNNER_TEMP/registration-204"
           ./check.sh
       - name: Export the native worktree origin
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/registration-196"
-          .chrono-harness/bin/chrono-ci worktree-origin --context .chrono-harness/state/local/context.json | tee "$RUNNER_TEMP/registration-196-origin.txt"
+          cd "$RUNNER_TEMP/registration-204"
+          .chrono-harness/bin/chrono-ci worktree-origin --context .chrono-harness/state/local/context.json | tee "$RUNNER_TEMP/registration-204-origin.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: registration-196-origin
-          path: ${{ runner.temp }}/registration-196-origin.txt
+          name: registration-204-origin
+          path: ${{ runner.temp }}/registration-204-origin.txt
           if-no-files-found: error
           retention-days: 1
