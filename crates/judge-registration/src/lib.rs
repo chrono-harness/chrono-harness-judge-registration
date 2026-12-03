@@ -646,7 +646,7 @@ fn evaluate(
             true,
         );
     }
-    readiness(req, &old, &new, r)?;
+    readiness(req, &old, &new, &view, r)?;
     references(
         reader,
         root,
@@ -672,7 +672,7 @@ fn evaluate(
             admitted.insert("execution_units".into(), units.clone());
         }
         admitted.insert("registration_view".into(), view);
-        admitted.insert("registration".into(),value!({"scope":"registration-only","base":req.base.commit,"candidate":req.candidate.commit,"registry_digest":req.registries.digest,"input_closure":"declared-complete","completeness_proven":false,"previous_enforcement":if old.config["status"]=="proposed"{"none"}else{"enabled"}}));
+        admitted.insert("registration".into(),value!({"scope":"registration-only","base":req.base.commit,"candidate":req.candidate.commit,"registry_digest":req.registries.digest,"input_closure":new.config["input_closure"]["status"],"completeness_proven":false,"previous_enforcement":if old.config["status"]=="proposed"{"none"}else{"enabled"}}));
     }
     Ok(())
 }
@@ -681,6 +681,7 @@ fn readiness(
     req: &Request,
     old: &Registrations,
     n: &Registrations,
+    view: &Value,
     r: &mut Response,
 ) -> Result<()> {
     if n.config().get("execution_units").is_some() {
@@ -713,11 +714,14 @@ fn readiness(
             );
         }
     }
-    if !verified_readiness::input_ready(
-        n.config["enforcement"].as_str(),
-        n.config["input_closure"]["status"].as_str(),
-        n.config["input_closure"]["unresolved"].as_array(),
-    ) {
+    let scoped = n.config["input_closure"]["scope"] == "selected-tests";
+    if !scoped
+        && !verified_readiness::input_ready(
+            n.config["enforcement"].as_str(),
+            n.config["input_closure"]["status"].as_str(),
+            n.config["input_closure"]["unresolved"].as_array(),
+        )
+    {
         issue(
             r,
             "E_EVIDENCE_UNRESOLVED",
@@ -786,6 +790,17 @@ fn readiness(
         r.add_finding(Status::Fail, finding);
     }
     input_coverage::validate(n, r);
+    if scoped && r.status == Status::Pass {
+        match input_coverage::selection(req, n, view).and_then(|(selected, retired)| {
+            input_coverage::require_selected(n, &selected).map_err(|e| format!("candidate: {e}"))?;
+            let base = selected.union(&retired).cloned().collect();
+            input_coverage::require_selected(old, &base).map_err(|e| format!("base: {e}"))?;
+            Ok(value!({"base":req.base.commit,"candidate":req.candidate.commit,"selected_tests":selected,"retired_tests":retired}))
+        }) {
+            Ok(selection) => { r.outputs.insert("input_selection".into(), selection); }
+            Err(e) => issue(r, "E_EVIDENCE_UNRESOLVED", e, "/config/input_closure/coverage", true),
+        }
+    }
     Ok(())
 }
 
@@ -880,7 +895,8 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
         }
     }
     if matches!(n.config["schema_version"].as_u64(), Some(3 | 4))
-        && n.config["input_closure"]["status"] == "declared-complete"
+        && (n.config["input_closure"]["status"] == "declared-complete"
+            || n.config["input_closure"]["scope"] == "selected-tests")
     {
         for (identity, view) in &nodes {
             if !view.kind.external_input() {
@@ -940,6 +956,22 @@ fn references(
             );
         }
     }
+    let owners = strings(&new.projects["owners"]);
+    for (path, former) in &a {
+        if !b.contains_key(path)
+            && !changed_paths.contains(path)
+            && ct.contains_key(path)
+            && owners.contains(former["owner"].as_str().unwrap())
+        {
+            issue(
+                r,
+                "E_UNREGISTERED",
+                format!("registration removed for a file still present in the candidate: {path}"),
+                "/filemap/files",
+                false,
+            );
+        }
+    }
     if initial {
         for path in ct.keys() {
             if !b.contains_key(path.as_str()) {
@@ -953,7 +985,6 @@ fn references(
             }
         }
     }
-    let owners = strings(&new.projects["owners"]);
     let edge_check = |edge: &Value, reference: &str, r: &mut Response| {
         for k in ["from", "to"] {
             if let Some(id) = edge[k].as_str() {

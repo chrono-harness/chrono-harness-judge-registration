@@ -102,10 +102,13 @@ pub(crate) fn shape(coverage: &Value, closure: &Value) -> Result<(), String> {
             required.difference(&seen).collect::<Vec<_>>()
         ));
     }
-    if closure["status"] == "declared-complete" {
+    if closure["status"] == "declared-complete" || closure.get("scope").is_some() {
         for id in bindings.keys() {
             if !covered.contains(id) {
-                return Err(format!("declared-complete coverage omits binding {id}"));
+                return Err(format!(
+                    "{} coverage omits binding {id}",
+                    closure["scope"].as_str().unwrap_or("declared-complete")
+                ));
             }
         }
     }
@@ -171,4 +174,131 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
             }
         }
     }
+}
+
+/// Source the obligations from both installed, identity-checked selectors. Unknown
+/// nested operations stay an obligation of their enclosing registered test.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn selection(
+    req: &crate::wire::Request,
+    candidate: &Registrations,
+    view: &Value,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    #[derive(serde::Deserialize)]
+    struct Impact {
+        tests: Vec<String>,
+        retired_tests: BTreeSet<String>,
+        findings: Vec<Value>,
+    }
+    let root = &req.candidate.root;
+    let program = |id: &str| -> Result<String, String> {
+        let binding = candidate.judges()["judges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|binding| binding["id"] == id)
+            .ok_or_else(|| format!("selected-tests requires a bound {id} judge"))?;
+        let path = crate::wire::bound_judge_path(root, binding)?;
+        path.into_os_string()
+            .into_string()
+            .map_err(|_| format!("non-UTF-8 {id} executable"))
+    };
+    let impact: Impact = crate::runner_session::query(
+        &program("filemap")?,
+        "endpoint-tests",
+        Some(root),
+        &serde_json::json!({"config":req.config_path,"base":req.base.commit,"candidate":req.candidate.commit}),
+    )?;
+    if let Some(finding) = impact
+        .findings
+        .iter()
+        .find(|finding| finding["level"] == "error")
+    {
+        return Err(format!("fixed endpoint selection: {finding}"));
+    }
+    let selected: BTreeSet<String> = crate::runner_session::query(
+        &program("routes")?,
+        "global-selection",
+        Some(root),
+        &serde_json::json!({"config":req.config_path,"base":view["base"],"candidate":view["candidate"],
+            "tests":impact.tests,"retired_tests":impact.retired_tests}),
+    )?;
+    Ok((selected, impact.retired_tests))
+}
+
+/// Verify that every unresolved statement belongs to an explicitly named test
+/// outside this endpoint's obligations. Non-test consumers always participate.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn require_selected(
+    registrations: &Registrations,
+    selected: &BTreeSet<String>,
+) -> Result<(), String> {
+    let config = registrations.config();
+    let closure = &config["input_closure"];
+    if crate::verified_readiness::input_ready(
+        config["enforcement"].as_str(),
+        closure["status"].as_str(),
+        closure["unresolved"].as_array(),
+    ) {
+        return Ok(());
+    }
+    if config["enforcement"] != "enabled" || closure["scope"] != "selected-tests" {
+        return Err(
+            "endpoint requires enabled selected-tests coverage or a complete closure".into(),
+        );
+    }
+    let plans = crate::execution::plans(registrations.filemap())?;
+    let rows = closure["coverage"]["rows"]
+        .as_array()
+        .ok_or("missing selected-tests coverage rows")?;
+    let mut consumers = BTreeSet::new();
+    let mut unresolved = BTreeSet::new();
+    for row in rows {
+        let consumer = schema::string(&row["consumer"])?;
+        consumers.insert(consumer.to_owned());
+        if row["state"] == "unresolved" {
+            let domain = schema::string(&row["domain"])?;
+            let reason = schema::string(&row["reason"])?;
+            unresolved.insert(reason);
+            if crate::verified_input_coverage::scope_blocks_domain(
+                true,
+                plans.contains_key(consumer),
+                selected.contains(consumer),
+            ) {
+                return Err(format!(
+                    "unresolved selected input {consumer}/{domain}: {reason}"
+                ));
+            }
+        }
+    }
+    let statements: BTreeSet<_> = closure["unresolved"]
+        .as_array()
+        .ok_or("missing unresolved declarations")?
+        .iter()
+        .map(schema::string)
+        .collect::<Result<_, _>>()?;
+    if unresolved != statements {
+        return Err(
+            "unresolved declarations must match the reasons of unresolved coverage rows".into(),
+        );
+    }
+    let mut required: BTreeSet<String> = plans.into_keys().collect();
+    for judge in registrations.judges()["judges"].as_array().unwrap() {
+        required.insert(format!("judge:{}", schema::string(&judge["id"])?));
+    }
+    let entry = &config["canonical_check"];
+    required.insert(format!(
+        "operation:{}",
+        schema::string(&entry["operation"])?
+    ));
+    for source in ["local", "ci"] {
+        required.insert(format!(
+            "operation:{}",
+            schema::string(&entry["inputs"][source]["operation"])?
+        ));
+    }
+    if let Some(missing) = required.difference(&consumers).next() {
+        return Err(format!("missing selected-tests coverage for {missing}"));
+    }
+    Ok(())
 }

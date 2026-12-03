@@ -1199,6 +1199,31 @@ fn external_registration_passes_bounded_host_without_judging_historical_omission
     assert_eq!(r["outputs"]["registration"]["scope"], "registration-only");
 }
 #[test]
+fn removing_a_row_for_an_unchanged_tracked_file_reports_that_file() {
+    let mut h = Host::new();
+    h.base = h.candidate.clone();
+    h.edit(".chrono-harness/FILEMAP.json", |registry| {
+        registry["files"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["path"] != "document.txt");
+    });
+    let (exit, report) = h.run();
+    assert_eq!(exit, 1, "{report:#}");
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["code"] == "E_UNREGISTERED"
+                && finding["delta_refs"] == json!(["/filemap/files"])
+                && finding["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("document.txt"))
+    );
+}
+#[test]
 fn changed_unregistered_fails_and_explicit_registration_repairs() {
     let mut h = Host::new();
     fs::write(h.root().join("new.txt"), "changed").unwrap();

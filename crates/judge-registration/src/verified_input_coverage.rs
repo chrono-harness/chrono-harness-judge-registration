@@ -38,6 +38,14 @@ pub fn row_state_valid(
     }
 }
 
+/// Only an unselected registered test can defer one of its unresolved domains.
+/// Judge and acquisition inputs participate even in an empty test selection.
+pub fn scope_blocks_domain(unresolved: bool, owns_plan: bool, selected: bool) -> (blocks: bool)
+    ensures blocks == (unresolved && (!owns_plan || selected)),
+{
+    unresolved && (!owns_plan || selected)
+}
+
 #[verifier::inline]
 pub open spec fn absent_state(state: Seq<char>) -> bool {
     state == "absent"@

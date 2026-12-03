@@ -663,7 +663,7 @@ pub fn config(v: &Value) -> Result {
         }
     }
     let closure_optional = if matches!(v["schema_version"].as_u64(), Some(3 | 4)) {
-        vec!["bindings", "coverage"]
+        vec!["bindings", "coverage", "scope"]
     } else {
         vec![]
     };
@@ -691,6 +691,16 @@ pub fn config(v: &Value) -> Result {
             string(&binding["consumer"])?;
             string(&binding["kind"])?;
             nonempty_strings(&binding["inputs"])?;
+        }
+    }
+    if let Some(scope) = v["input_closure"].get("scope") {
+        if scope != "selected-tests"
+            || v["schema_version"] != 4
+            || v["input_closure"]["status"] != "incomplete"
+            || !v["input_closure"]["bindings"].is_array()
+            || !v["input_closure"]["coverage"].is_object()
+        {
+            return Err("selected-tests requires a v4 incomplete closure with bindings and explicit coverage".into());
         }
     }
     if let Some(coverage) = v["input_closure"].get("coverage") {
