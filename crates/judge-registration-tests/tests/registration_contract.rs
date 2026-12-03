@@ -2467,6 +2467,87 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         roots.push((root, member, pair));
     }
 
+    // The same host also builds with a native compiler from a different Rustup toolchain.
+    let native_version = "rustc 1.99.1 (fixture)";
+    let native_toolchain = format!("1.99.1-{target}");
+    let rustup_home = install.join("rust-b");
+    let native_root = rustup_home.join("toolchains").join(&native_toolchain);
+    let native_compiler = native_root.join("bin/rustc");
+    let native_member = native_root.join(&location);
+    fs::create_dir_all(native_compiler.parent().unwrap()).unwrap();
+    fs::create_dir_all(native_member.parent().unwrap()).unwrap();
+    fs::write(&native_compiler, b"rustc").unwrap();
+    fs::write(&native_member, b"native archive").unwrap();
+    symlink(&native_compiler, bin.join("rustc")).unwrap();
+    let mut native_request = request.clone();
+    let native_cfg = &mut native_request["documents"][support::CONFIG];
+    native_cfg["tools"].as_array_mut().unwrap().push(json!({
+        "id":"rustc","program":".chrono-harness/bin/rustc","resolution":"PATH-once",
+        "version_argv":["--version"],"expected_version":native_version
+    }));
+    native_cfg["environment"]["inputs"] = json!([
+        {"id":"compiler","relative_to_tool":"rustc","location":"rustc","presence":"present","sha256":sha256(b"rustc")},
+        {"id":"std","relative_to_sysroot":{"tool":"rustc","toolchain":native_toolchain,"target":target},
+         "location":location,"presence":"present","sha256":sha256(b"native archive"),"length":14}
+    ]);
+    let native_pair = format!(
+        "{}\n{}\n",
+        native_root.display(),
+        native_member.parent().unwrap().display()
+    );
+    let native_receipt = |kind: &str, output: &str| {
+        receipt(kind, output, 0, Value::Null, "");
+        let path = state.join(format!("{kind}-receipt.json"));
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["executable"] = json!(native_compiler);
+        record["sha256"] = json!(sha256(b"rustc"));
+        fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+    };
+    native_receipt("version", native_version);
+    native_receipt("sysroot", &native_pair);
+    assert_eq!(
+        collect(&native_request).unwrap()["installed_paths"]["std"],
+        json!(native_member)
+    );
+    let observed: Value =
+        serde_json::from_slice(&fs::read(state.join("sysroot-observed.json")).unwrap()).unwrap();
+    assert_eq!(observed["program"], json!(native_compiler));
+    assert_eq!(observed["expected_sha256"], sha256(b"rustc"));
+    native_receipt("sysroot", &roots[1].2);
+    assert!(
+        collect(&native_request)
+            .unwrap_err()
+            .contains("different sysroot")
+    );
+    native_receipt("sysroot", &native_pair);
+    native_receipt("version", "rustc 1.95.0 (fixture)");
+    assert!(
+        collect(&native_request)
+            .unwrap_err()
+            .contains("rustc version differs")
+    );
+    native_receipt("version", native_version);
+    for (key, value, expected) in [
+        ("target", other_target, "native platform"),
+        (
+            "toolchain",
+            toolchain.as_str(),
+            "registered rustc version differs",
+        ),
+    ] {
+        let mut other = native_request.clone();
+        other["documents"][support::CONFIG]["environment"]["inputs"][1]["relative_to_sysroot"]
+            [key] = json!(value);
+        assert!(collect(&other).unwrap_err().contains(expected));
+    }
+    fs::write(&native_member, b"different bytes").unwrap();
+    assert!(
+        collect(&native_request)
+            .unwrap_err()
+            .contains("digest or length differs")
+    );
+    receipt("version", &version, 0, Value::Null, "");
+    receipt("sysroot", &roots[1].2, 0, Value::Null, "");
     let (_, member, pair) = &roots[1];
     let rejects = |query: &Value, cause: &str| {
         let error = collect(query).unwrap_err();

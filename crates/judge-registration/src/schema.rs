@@ -631,9 +631,9 @@ pub fn config(v: &Value) -> Result {
                             return Err("sysroot input requires its own origin and a length".into());
                         }
                         let tool = string(&sysroot["tool"])?;
-                        if installed_member_program(v, tool)? != ".chrono-harness/bin/verus" {
+                        if !matches!(installed_member_program(v, tool)?, ".chrono-harness/bin/verus" | ".chrono-harness/bin/rustc") {
                             return Err(
-                                "sysroot input requires the registered Verus launcher".into()
+                                "sysroot input requires the registered Verus launcher or native Rust compiler".into()
                             );
                         }
                         for field in ["toolchain", "target"] {

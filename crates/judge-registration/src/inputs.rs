@@ -179,13 +179,12 @@ impl<'a> Sysroots<'a> {
         let toolchain = schema::string(&selector["toolchain"])?;
         let target = schema::string(&selector["target"])?;
         let result = (|| {
-            let sysroot =
-                match self.0.entry((tool, toolchain, target)) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                        verus_sysroot(root, registry, tool, toolchain, target, environment)?,
-                    ),
-                };
+            let sysroot = match self.0.entry((tool, toolchain, target)) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                    compiler_sysroot(root, registry, tool, toolchain, target, environment)?,
+                ),
+            };
             let member = checked_path(sysroot, location)?;
             let identity = observe_file(&member)?
                 .ok_or_else(|| format!("missing sysroot member: {}", member.display()))?;
@@ -204,7 +203,7 @@ impl<'a> Sysroots<'a> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn verus_sysroot(
+fn compiler_sysroot(
     root: &Path,
     registry: &Registrations,
     tool: &str,
@@ -215,7 +214,7 @@ fn verus_sysroot(
     let (platform, native_target) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => ("macos-aarch64", "aarch64-apple-darwin"),
         ("linux", "x86_64") => ("linux-x86_64", "x86_64-unknown-linux-gnu"),
-        _ => return Err("unsupported native Verus platform".into()),
+        _ => return Err("unsupported native Rust platform".into()),
     };
     if target != native_target
         || registry
@@ -241,21 +240,34 @@ fn verus_sysroot(
         .unwrap()
         .iter()
         .find(|row| row["id"] == tool)
-        .ok_or("missing registered Verus launcher")?;
+        .ok_or("missing registered compiler")?;
     let expected_version = schema::string(&declaration["expected_version"])?;
-    let platform_line = format!("  Platform: {}", platform.replace('-', "_"));
-    let toolchain_line = format!("  Toolchain: {toolchain}");
-    if declaration["version_argv"] != json!(["--version"])
-        || !expected_version.lines().any(|line| line == platform_line)
-        || !expected_version.lines().any(|line| {
-            line.strip_suffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
-                .unwrap_or(line)
-                == toolchain_line
-        })
-    {
-        return Err(format!(
-            "registered Verus platform or toolchain differs: {platform}, {toolchain}"
-        ));
+    let program = schema::installed_member_program(cfg, tool)?;
+    let native = program == ".chrono-harness/bin/rustc";
+    let compiler = if native { "rustc" } else { "Verus" };
+    if declaration["version_argv"] != json!(["--version"]) {
+        return Err(format!("{compiler} requires a registered --version probe"));
+    }
+    if native {
+        let release = toolchain.strip_suffix(&format!("-{target}")).unwrap_or("");
+        let mut fields = expected_version.split_ascii_whitespace();
+        if fields.next() != Some("rustc") || fields.next() != Some(release) {
+            return Err(format!("registered rustc version differs from {toolchain}"));
+        }
+    } else {
+        let platform_line = format!("  Platform: {}", platform.replace('-', "_"));
+        let toolchain_line = format!("  Toolchain: {toolchain}");
+        if !expected_version.lines().any(|line| line == platform_line)
+            || !expected_version.lines().any(|line| {
+                line.strip_suffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
+                    .unwrap_or(line)
+                    == toolchain_line
+            })
+        {
+            return Err(format!(
+                "registered Verus platform or toolchain differs: {platform}, {toolchain}"
+            ));
+        }
     }
     let pinned = |name: &str| {
         cfg["environment"]["inputs"]
@@ -263,16 +275,17 @@ fn verus_sysroot(
             .unwrap()
             .iter()
             .find(|row| row["relative_to_tool"] == tool && row["location"] == name)
-            .ok_or_else(|| format!("missing pinned Verus tool member: {name}"))
+            .ok_or_else(|| format!("missing pinned {compiler} tool member: {name}"))
     };
-    let (launcher, (digest, _)) =
-        installed_input(root, cfg, pinned("verus")?)?.ok_or("missing installed Verus launcher")?;
-    let backend = launcher
-        .parent()
-        .ok_or("missing Verus installation")?
-        .join("rust_verify");
-    let backend_digest = schema::string(&pinned("rust_verify")?["sha256"])?;
-    let check_backend = || {
+    let executable = if native { "rustc" } else { "verus" };
+    let (launcher, (digest, _)) = installed_input(root, cfg, pinned(executable)?)?
+        .ok_or_else(|| format!("missing installed {compiler} launcher"))?;
+    let check_backend = || -> Result<(), String> {
+        if native {
+            return Ok(());
+        }
+        let backend = launcher.with_file_name("rust_verify");
+        let backend_digest = schema::string(&pinned("rust_verify")?["sha256"])?;
         let (actual, _) = observe_file(&backend)?
             .ok_or_else(|| format!("missing Verus backend: {}", backend.display()))?;
         admit_installed_input_digest(backend_digest, &actual)
@@ -287,9 +300,9 @@ fn verus_sysroot(
                 .get("HOME")
                 .map(|home| Path::new(home).join(".rustup"))
         })
-        .ok_or("Verus sysroot requires the declared RUSTUP_HOME or HOME")?;
+        .ok_or("Rust sysroot requires the declared RUSTUP_HOME or HOME")?;
     if !rustup_home.is_absolute() || !environment.contains_key("PATH") {
-        return Err("Verus sysroot requires an absolute Rustup home and declared PATH".into());
+        return Err("Rust sysroot requires an absolute Rustup home and declared PATH".into());
     }
     let home_relative = rustup_home
         .to_str()
@@ -299,6 +312,11 @@ fn verus_sysroot(
         Path::new("/"),
         &format!("{home_relative}/toolchains/{toolchain}"),
     )?;
+    if native && launcher != checked_path(&sysroot, "bin/rustc")? {
+        return Err(format!(
+            "rustc launcher differs from the selected toolchain {toolchain}"
+        ));
+    }
     let target_libdir = checked_path(&sysroot, &format!("lib/rustlib/{target}/lib"))?;
     let (timeout, limit) = schema::protocol_limits(&cfg["protocol"])?;
     let probe = |args: &[&str]| -> Result<String, String> {
@@ -308,9 +326,7 @@ fn verus_sysroot(
             .collect::<Vec<String>>();
         let record: crate::transition::Process = crate::runner_session::record(
             root,
-            launcher
-                .to_str()
-                .ok_or("Verus launcher path is not UTF-8")?,
+            launcher.to_str().ok_or("compiler path is not UTF-8")?,
             &args,
             environment,
             timeout.min(30),
@@ -320,7 +336,7 @@ fn verus_sysroot(
         )?;
         if record.exit_code != 0 || record.failure.is_some() {
             return Err(format!(
-                "Verus {args:?} exited {} ({:?}): {}",
+                "{compiler} {args:?} exited {} ({:?}): {}",
                 record.exit_code, record.failure, record.stderr
             ));
         }
@@ -328,7 +344,10 @@ fn verus_sysroot(
     };
     let version = probe(&["--version"])?;
     if version.trim_end() != expected_version {
-        return Err(format!("Verus version differs: {}", version.trim_end()));
+        return Err(format!(
+            "{compiler} version differs: {}",
+            version.trim_end()
+        ));
     }
     let observation = probe(&["--print", "sysroot", "--print", "target-libdir"])?;
     let lines: Vec<_> = observation.lines().collect();
@@ -339,11 +358,13 @@ fn verus_sysroot(
     // The published Verus driver prints this pair once per compiler phase.
     if !match lines.as_slice() {
         [sys, lib] => matches(sys, lib),
-        [sys, lib, sys_again, lib_again] => matches(sys, lib) && matches(sys_again, lib_again),
+        [sys, lib, sys_again, lib_again] if !native => {
+            matches(sys, lib) && matches(sys_again, lib_again)
+        }
         _ => false,
     } {
         return Err(format!(
-            "Verus reported a different sysroot or target-libdir: {observation:?}"
+            "{compiler} reported a different sysroot or target-libdir: {observation:?}"
         ));
     }
     check_backend()?;
