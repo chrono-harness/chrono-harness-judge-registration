@@ -2481,6 +2481,24 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
             [key] = val;
         changed
     };
+    let override_note = " (overridden by environment variable RUSTUP_TOOLCHAIN)";
+    let mut annotated = request.clone();
+    let annotated_version = format!("{version}{override_note}");
+    annotated["documents"][support::CONFIG]["tools"][0]["expected_version"] =
+        json!(annotated_version);
+    receipt("version", &annotated_version, 0, Value::Null, "");
+    collect(&annotated).unwrap();
+    let mut different_toolchain = annotated.clone();
+    different_toolchain["documents"][support::CONFIG]["environment"]["inputs"][2]["relative_to_sysroot"]
+        ["toolchain"] = json!(format!("1.96.0-{target}"));
+    rejects(
+        &different_toolchain,
+        "registered Verus platform or toolchain differs",
+    );
+    annotated["documents"][support::CONFIG]["tools"][0]["expected_version"] =
+        json!(format!("{version} (unexpected override)"));
+    rejects(&annotated, "registered Verus platform or toolchain differs");
+    receipt("version", &version, 0, Value::Null, "");
     rejects(&with("target", json!(other_target)), "native platform");
     rejects(
         &with("toolchain", json!(format!("1.96.0-{target}"))),
