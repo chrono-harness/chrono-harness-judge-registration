@@ -15,6 +15,16 @@ verus! {
 fn expect(ok: bool) requires ok { if !ok { panic!(); } }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn only_unselected_test_domains_may_be_deferred() {
+    expect(policy::scope_blocks_domain(true, true, true));
+    expect(!policy::scope_blocks_domain(true, true, false));
+    expect(policy::scope_blocks_domain(true, false, false));
+    expect(policy::scope_blocks_domain(true, false, true));
+    expect(!policy::scope_blocks_domain(false, true, true));
+    expect(!policy::scope_blocks_domain(false, false, false));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn reverse_input_edges_compute_the_least_closed_set_with_cycles_and_multiple_seeds() {
     use vstd::hash_set::StringHashSet;
     let test = "test".to_owned(); let owner = "owner".to_owned();
