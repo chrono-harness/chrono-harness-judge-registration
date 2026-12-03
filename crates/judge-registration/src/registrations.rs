@@ -340,6 +340,15 @@ fn extend_rows(
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn unit_section(config: &Value) -> &'static str {
+    if config["schema"] == "chrono-ci-check/v3" {
+        "policy"
+    } else {
+        "execution_units"
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn assign_unit_tests(
     config: &mut Value,
     source: &str,
@@ -354,8 +363,9 @@ fn assign_unit_tests(
         .ok_or_else(|| format!("{source}#/unit_tests must be an object"))?
     {
         let location = format!("{source}#/unit_tests/{}", pointer_key(unit));
+        let section = unit_section(config);
         let dest = config
-            .get_mut("execution_units")
+            .get_mut(section)
             .and_then(|block| block.get_mut("units"))
             .and_then(|units| units.get_mut(unit))
             .and_then(|row| row["tests"].as_array_mut())
@@ -432,7 +442,8 @@ fn compose_filemap(
             }
         }
         if let (Some(doc), Some(source)) = (&config, config_path) {
-            if let Some(units) = doc["execution_units"]["units"].as_object() {
+            let section = unit_section(doc);
+            if let Some(units) = doc[section]["units"].as_object() {
                 for (unit, row) in units {
                     if let Some(tests) = row["tests"].as_array() {
                         for (index, name) in tests.iter().enumerate() {
@@ -442,7 +453,7 @@ fn compose_filemap(
                                     "unit test",
                                     name,
                                     format!(
-                                        "{source}#/execution_units/units/{}/tests/{index}",
+                                        "{source}#/{section}/units/{}/tests/{index}",
                                         pointer_key(unit)
                                     ),
                                     true,
@@ -764,14 +775,27 @@ impl Registrations {
         let projects_path = config["registries"]["projects"]
             .as_str()
             .ok_or("missing projects registry path")?;
+        // A standalone host names the unit policy in canonical_check.profile.
+        // The host configuration and the check policy retain their separate schemas.
+        let standalone_path = config["canonical_check"]["profile"]
+            .as_str()
+            .filter(|path| {
+                config.get("execution_units").is_none()
+                    && v.get(*path)
+                        .is_some_and(|doc| doc["schema"] == "chrono-ci-check/v3")
+            });
         let view = from_documents(
             map_path,
             v,
             None,
             Some(projects_path),
-            Some(&identity.effective_path),
+            Some(standalone_path.unwrap_or(&identity.effective_path)),
         )?;
-        let merged_config = view.config.ok_or("missing effective config")?;
+        let merged_config = if standalone_path.is_some() {
+            config.clone()
+        } else {
+            view.config.ok_or("missing effective config")?
+        };
         let mut s = Self {
             entry: v[config_path].clone(),
             entry_path: identity.entry_path,

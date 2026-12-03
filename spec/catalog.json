@@ -122,12 +122,13 @@
       "acceptance": [
         "在普通目录放入、修改或删除两份 JSON 后，重新读取即可看到最新的行。",
         "单表仍可使用；重复登记标出两个源文件与 JSON 指针。",
-        "派生书库在独立分片中登记验证操作、证明根、执行计划和单元，合并结果保留出版方计划。单元只可追加本片拥有的计划。"
+        "派生书库在独立分片中登记验证操作、证明根、执行计划和单元，合并结果保留出版方计划。单元只可追加本片拥有的计划。 完整宿主用平台配置中的执行单元，独立宿主使用所选检查配方的 policy.units。"
       ],
       "requires": [],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/169",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/196"
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/196",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/202"
       ]
     },
     {
