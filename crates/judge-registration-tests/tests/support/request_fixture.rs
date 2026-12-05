@@ -1,12 +1,30 @@
 //! Supply fixed request and Git facts to the registration executable.
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+/// A selection on either endpoint binds the configurations at both endpoints.
+fn bind_selected_pair(base_selected: bool, candidate_selected: bool) -> (bind: bool)
+    ensures bind == (base_selected || candidate_selected),
+{
+    base_selected || candidate_selected
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use super::*;
+#[cfg(not(verus_keep_ghost))]
 use chrono_judge_registration::wire::{self, digest};
+#[cfg(not(verus_keep_ghost))]
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
     process::Stdio,
 };
 
+#[cfg(not(verus_keep_ghost))]
 fn raw(root: &Path, arguments: &[&str]) -> Vec<u8> {
     let result = Command::new(fixture_git())
         .arg("--no-replace-objects")
@@ -22,9 +40,11 @@ fn raw(root: &Path, arguments: &[&str]) -> Vec<u8> {
     );
     result.stdout
 }
+#[cfg(not(verus_keep_ghost))]
 pub(super) fn blob(root: &Path, commit: &str, path: &str) -> Vec<u8> {
     raw(root, &["show", &format!("{commit}:{path}")])
 }
+#[cfg(not(verus_keep_ghost))]
 fn entries(root: &Path, commit: &str) -> BTreeMap<String, Value> {
     let bytes = raw(root, &["ls-tree", "-rz", "--full-tree", commit]);
     std::str::from_utf8(&bytes).unwrap().split_terminator('\0').map(|record|{
@@ -33,6 +53,7 @@ fn entries(root: &Path, commit: &str) -> BTreeMap<String, Value> {
         (path.to_owned(),json!({"mode":fields.next().unwrap(),"kind":fields.next().unwrap(),"blob":fields.next().unwrap()}))
     }).collect()
 }
+#[cfg(not(verus_keep_ghost))]
 fn changes(base: &BTreeMap<String, Value>, candidate: &BTreeMap<String, Value>) -> Vec<Value> {
     let paths: BTreeSet<_> = base.keys().chain(candidate.keys()).collect();
     paths.into_iter().filter_map(|path|{
@@ -43,6 +64,7 @@ fn changes(base: &BTreeMap<String, Value>, candidate: &BTreeMap<String, Value>) 
     }).collect()
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn snapshot(root: &Path, commit: &str, entry: &str) -> Value {
     let mut originals = BTreeMap::new();
     let mut values = BTreeMap::new();
@@ -71,6 +93,7 @@ fn snapshot(root: &Path, commit: &str, entry: &str) -> Value {
     json!({"effective_path":effective,"selection":selection,"values":values,"originals":originals})
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub(super) fn recorded_delta(host: &Host) -> Value {
     let facts: Value = serde_json::from_slice(
         &fs::read(host.root().join(".chrono-harness/state/fixture-facts.json")).unwrap(),
@@ -79,6 +102,7 @@ pub(super) fn recorded_delta(host: &Host) -> Value {
     facts["delta"].clone()
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub(super) fn checkout_case(host: &Host, case: &str) {
     let mut checkout = json!({"head":host.candidate,"tracked":[],"untracked":[],"index_flags":[]});
     match case {
@@ -99,6 +123,7 @@ pub(super) fn checkout_case(host: &Host, case: &str) {
     );
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub(super) fn sealed(host: &Host, context: Value, initial: bool) -> Value {
     let root = fs::canonicalize(host.root()).unwrap();
     let state = root.join(".chrono-harness/state");
@@ -141,7 +166,10 @@ pub(super) fn sealed(host: &Host, context: Value, initial: bool) -> Value {
           "registry_digest":digest(&after["values"]).unwrap(),"checkout":checkout,"runner":runner,"observations":obs,"prior_results":[]})
     } else {
         let before = snapshot(&root, &host.base, &config);
-        if !before["selection"].is_null() || !after["selection"].is_null() {
+        if bind_selected_pair(
+            !before["selection"].is_null(),
+            !after["selection"].is_null(),
+        ) {
             let binding = |snapshot: &Value| json!({"entry_path":config,"effective_path":snapshot["effective_path"],"selection":snapshot["selection"]});
             obs["registry_bindings"] = json!({"base":binding(&before),"candidate":binding(&after)});
         }
@@ -167,6 +195,7 @@ pub(super) fn sealed(host: &Host, context: Value, initial: bool) -> Value {
     request
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub(super) fn invoke(host: &Host, context: Value, initial: bool) -> (i32, Value) {
     let root = host.root();
     let request = sealed(host, context, initial);

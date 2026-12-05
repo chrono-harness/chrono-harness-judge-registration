@@ -1,6 +1,9 @@
 //! Independent expectations for bytes of a component from std::path.
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
+#[path = "support/request_fixture.rs"]
+mod request_fixture;
+#[cfg(verus_keep_ghost)]
 #[path = "support/runner_cli.rs"]
 mod runner_cli;
 
