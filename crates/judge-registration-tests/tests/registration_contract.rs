@@ -1387,6 +1387,102 @@ fn ignored_untracked_staged_and_wrong_checkout_fail() {
     }
 }
 #[test]
+fn selected_view_shares_equal_documents_and_rechecks_each_fixed_endpoint() {
+    let mut host = Host::new();
+    let entry = ".chrono-harness/config.json";
+    let target = ".chrono-harness/host.json";
+    let next_target = ".chrono-harness/next-host.json";
+    let workflow = ".chrono-harness/workflow.json";
+    let projects = ".chrono-harness/projects.json";
+    let filemap = ".chrono-harness/FILEMAP.json";
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    fs::rename(host.root().join(entry), host.root().join(target)).unwrap();
+    write(
+        host.root(),
+        entry,
+        &json!({"schema":"chrono-git-configs/v1","platforms":{platform.as_str():target}}),
+    );
+    host.edit(filemap, |map| {
+        map["files"].as_array_mut().unwrap().push(file(target))
+    });
+    host.base = host.candidate.clone();
+    fs::copy(host.root().join(target), host.root().join(next_target)).unwrap();
+    write(
+        host.root(),
+        entry,
+        &json!({"schema":"chrono-git-configs/v1","platforms":{platform:next_target}}),
+    );
+    host.edit(filemap, |map| {
+        map["files"].as_array_mut().unwrap().push(file(next_target))
+    });
+    host.edit(projects, |docs| {
+        docs["owners"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("new-owner"))
+    });
+    let (exit, response) = host.run();
+    assert_eq!(exit, 0, "{response:#}");
+    let emitted = &response["outputs"]["registration_view"];
+    let references = emitted["base_from_candidate"].as_array().unwrap();
+    assert!(references.contains(&json!(workflow)));
+    assert!(!references.contains(&json!(projects)));
+    assert!(emitted["base"].get(workflow).is_none());
+    assert!(emitted["base"].get(target).is_some());
+    assert!(emitted["candidate"].get(target).is_none());
+    assert!(emitted["base"].get(next_target).is_none());
+    assert!(emitted["candidate"].get(next_target).is_some());
+    assert_ne!(emitted["base"][projects], emitted["candidate"][projects]);
+
+    let root = host.root();
+    let mut request = request_fixture::sealed(&host, host.context(), false);
+    request["judge_id"] = json!("workflow");
+    let facts: Value = serde_json::from_slice(
+        &fs::read(root.join(".chrono-harness/state/fixture-facts.json")).unwrap(),
+    )
+    .unwrap();
+    let replay = |view: &Value| {
+        let mut prior = response.clone();
+        prior["outputs"]["registration_view"] = view.clone();
+        let mut req = request.clone();
+        req["prior_results"] = json!([prior]);
+        req.as_object_mut().unwrap().remove("request_id");
+        req["request_id"] = json!(chrono_judge_registration::wire::digest(&req).unwrap());
+        let body = json!({"request":req,"replay":true,"originals":[facts["before"]["originals"],facts["after"]["originals"]]});
+        chrono_judge_registration::workflow_views::query(root, body.to_string().as_bytes())
+    };
+    assert_eq!(replay(emitted).unwrap()["replayed"], true);
+    let mut full = emitted.clone();
+    full.as_object_mut().unwrap().remove("base_from_candidate");
+    full["base"] = facts["before"]["values"].clone();
+    assert_eq!(replay(&full).unwrap()["replayed"], true);
+    let mut corrupted = emitted.clone();
+    corrupted["base"].as_object_mut().unwrap().remove(projects);
+    corrupted["base_from_candidate"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(projects));
+    assert_eq!(
+        replay(&corrupted).unwrap()["error"],
+        "registration view original endpoint mismatch"
+    );
+    for (path, error) in [
+        (workflow, "conflicting shared registration document"),
+        (
+            ".chrono-harness/missing.json",
+            "missing shared registration document",
+        ),
+    ] {
+        let mut bad = emitted.clone();
+        bad["base_from_candidate"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(path));
+        assert_eq!(replay(&bad).unwrap()["error"], error);
+    }
+}
+
+#[test]
 fn inventory_rejects_decoded_values_that_do_not_match_the_original_bytes() {
     let h = Host::new();
     let state = h.root().join(".chrono-harness/state");

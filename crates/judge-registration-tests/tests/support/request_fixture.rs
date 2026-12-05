@@ -141,6 +141,10 @@ pub(super) fn sealed(host: &Host, context: Value, initial: bool) -> Value {
           "registry_digest":digest(&after["values"]).unwrap(),"checkout":checkout,"runner":runner,"observations":obs,"prior_results":[]})
     } else {
         let before = snapshot(&root, &host.base, &config);
+        if !before["selection"].is_null() || !after["selection"].is_null() {
+            let binding = |snapshot: &Value| json!({"entry_path":config,"effective_path":snapshot["effective_path"],"selection":snapshot["selection"]});
+            obs["registry_bindings"] = json!({"base":binding(&before),"candidate":binding(&after)});
+        }
         let base_root = state.join("base");
         for (path, text) in before["originals"].as_object().unwrap() {
             let p = base_root.join(path);

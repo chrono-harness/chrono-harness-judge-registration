@@ -356,7 +356,10 @@ fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
             "full-execution-units" if query["profile"]["execution_units"].is_object() => {
                 Ok(query["profile"]["execution_units"].clone())
             }
-            "registry-identity" if query["entry"] == ".chrono-harness/platforms.json" => {
+            "registry-identity"
+                if query["documents"][field(&query, "entry")?]["schema"]
+                    == "chrono-git-configs/v1" =>
+            {
                 let entry = &query["entry"];
                 let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
                 let target = &query["documents"][entry.as_str().unwrap()]["platforms"][&platform];
