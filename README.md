@@ -141,6 +141,8 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 
 为自己的测试登记外部输入时，在定义该 `execution_plans` 的同一分片加入 `test_input_closure`。对象中的 `bindings` 和 `coverage` 使用平台配置的格式。每个 `coverage.required` 列明该测试使用的域，每个域对应一行 `coverage.rows`。已绑定的输入须指向宿主登记的 `tool:`、`input:` 或 `environment:` 节点，并在 `project_edges` 明确连接到该测试。书稿、脚本和数据文件沿用 FILEMAP 文件边。工具的版本声明只能支持该工具的身份，运行时库与下载内容分别按实际证据登记。未知输入填写 `state: "unresolved"`、空绑定及具体原因。判官将该原因计入本端未解决项，选中该测试时报告失败。
 
+分片的生产者和配对测试一起移出宿主时，在原 `filemap.*.json` 中添加 `retirements` 数组。每行沿用 workflow 的 `kind`、`id`、`replacement`、`reason`。生产者填 `script` 或 `project`，测试填 `test`，两行 `replacement` 都为 `null`。判官按固定基线核对原分片的定义、配对和候选的剩余引用。汇总在 `input_selection.joint_retirements` 留下旧测试的未决域，现役或替代测试仍核对双端运行环境。
+
 平台配置须使用 v4 的 `selected-tests`。基线和候选分别读取自身 Git 原件。已有计划缺覆盖时，先在旧入口支持的基线配置补上实际声明，验收并合入默认分支。安装支持分片的版本时，再把同一组声明移入项目分片。宿主定义的 plan、绑定 ID 及覆盖消费者必须有唯一来源。
 
 `filemap-view-v1` 和 `filemap-tree-view-v1` 均可额外接收 `projects_path`、`config_path`。调用方把同一 Git 端点的项目根、选定的平台配置或独立检查配方、根 FILEMAP 和该目录的分片都放入 `documents`。返回值按所请求的路径包含合并后的 `projects`、`config`，以及现有的 `filemap` 和 `file_origins`。完整的登记入口使用本端配置指定的路径。基线和候选各自投影，再比较两端。

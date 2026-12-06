@@ -1285,13 +1285,7 @@ pub fn workflow(v: &Value) -> Result {
     strings(&v["integration"]["bind"])?;
     path(&v["integration"]["evidence"])?;
     for r in array(&v["retirements"])? {
-        object(r, &["kind", "id", "replacement", "reason"], &[])?;
-        choice(&r["kind"], &["project", "test", "script", "judge"])?;
-        string(&r["id"])?;
-        string(&r["reason"])?;
-        if !r["replacement"].is_null() {
-            string(&r["replacement"])?;
-        }
+        retirement(r)?;
     }
     for m in array(&v["migrations"])? {
         object(
@@ -1324,6 +1318,18 @@ pub fn workflow(v: &Value) -> Result {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn retirement(r: &Value) -> Result<()> {
+    object(r, &["kind", "id", "replacement", "reason"], &[])?;
+    choice(&r["kind"], &["project", "test", "script", "judge"])?;
+    string(&r["id"])?;
+    string(&r["reason"])?;
+    if !r["replacement"].is_null() {
+        string(&r["replacement"])?;
     }
     Ok(())
 }

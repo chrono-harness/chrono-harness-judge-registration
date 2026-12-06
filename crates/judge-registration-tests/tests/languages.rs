@@ -318,3 +318,115 @@ fn assertion_responsibility_belongs_to_the_owning_v2_test() {
     legacy["projects"][1]["assertion_helpers"] = json!({"test:t":["probe"]});
     assert!(validate(&legacy).is_err());
 }
+
+#[test]
+fn joint_retirements_belong_to_the_fragment_that_owned_the_fixed_pair() {
+    let source = ".chrono-harness/filemap.host.json";
+    let foreign = ".chrono-harness/filemap.foreign.json";
+    let mut base = support::values();
+    let pair = base.get_mut(support::PROJECTS).unwrap()["projects"].take();
+    base.get_mut(support::PROJECTS).unwrap()["projects"] = json!([]);
+    base.insert(source.to_owned(), json!({"files":[],"projects":pair}));
+    let old = support::load(&base);
+    let rows = json!([
+        {"kind":"test","id":"t","replacement":null,"reason":"verified externally"},
+        {"kind":"project","id":"p","replacement":null,"reason":"project transferred"}
+    ]);
+    let mut current = base.clone();
+    current.insert(source.to_owned(), json!({"files":[],"retirements":rows}));
+    let retired = chrono_judge_registration::validate_test_retirement;
+    assert_eq!(retired(&old, &support::load(&current), "test:t"), Ok(None));
+    let mut wrong = current.clone();
+    let moved = wrong.remove(source).unwrap();
+    wrong.insert(foreign.to_owned(), moved);
+    assert!(
+        retired(&old, &support::load(&wrong), "test:t")
+            .unwrap_err()
+            .contains("did not own")
+    );
+    let mut still = current.clone();
+    still.get_mut(source).unwrap()["projects"] = json!([pair[0]]);
+    assert!(
+        retired(&old, &support::load(&still), "test:t")
+            .unwrap_err()
+            .contains("survives")
+    );
+    let mut duplicate = current.clone();
+    duplicate.get_mut(support::WORKFLOW).unwrap()["retirements"] = rows;
+    assert!(
+        Registrations::load(&duplicate, support::CONFIG)
+            .err()
+            .unwrap()
+            .contains("duplicate")
+    );
+    let mut replacement = current;
+    replacement.get_mut(source).unwrap()["retirements"][0]["replacement"] = json!("other");
+    assert!(Registrations::load(&replacement, support::CONFIG).is_err());
+}
+
+#[test]
+fn retired_domains_remain_unknown_and_other_selected_domains_still_block() {
+    use std::collections::BTreeSet;
+    let mut base = support::values();
+    let cfg = base.get_mut(support::CONFIG).unwrap();
+    cfg["schema_version"] = json!(4);
+    cfg["facts_git"] = json!({"tool":"sh"});
+    cfg["canonical_check"]["profile"] = json!(support::CONFIG);
+    cfg["canonical_check"]["inputs"] = json!({
+        "local":{"operation":"prepare.local","tool":"sh","argv":["local"]},
+        "ci":{"operation":"prepare.ci","tool":"sh","argv":["ci"]}
+    });
+    let consumers = [
+        "test:t",
+        "judge:registration",
+        "judge:filemap",
+        "operation:validate.delta",
+        "operation:prepare.local",
+        "operation:prepare.ci",
+    ];
+    let required: Vec<_> = consumers
+        .iter()
+        .map(|id| json!({"consumer":id,"domains":["runtime"]}))
+        .collect();
+    let mut rows:Vec<_>=consumers.iter().map(|id|json!({"consumer":id,"domain":"runtime","state":"not-applicable","bindings":[],"reason":"fixture domain"})).collect();
+    rows[0]["state"] = json!("unresolved");
+    rows[0]["reason"] = json!("original interpreter unknown");
+    cfg["input_closure"] = json!({"scope":"selected-tests","status":"incomplete","unresolved":["original interpreter unknown"],"bindings":[],"coverage":{"schema":"chrono-input-coverage/v1","required":required,"rows":rows}});
+    base.get_mut(support::FM).unwrap()["schema_version"] = json!(2);
+    base.get_mut(support::FM).unwrap()["execution_plans"] =
+        json!({"test:t":{"operations":["test.t"],"timeout_seconds":30,"output_limit_bytes":100}});
+    let mut candidate = base.clone();
+    candidate.get_mut(support::PROJECTS).unwrap()["projects"] = json!([]);
+    candidate.get_mut(support::WORKFLOW).unwrap()["retirements"] = json!([
+        {"kind":"test","id":"t","replacement":null,"reason":"joint retirement"},
+        {"kind":"project","id":"p","replacement":null,"reason":"joint retirement"}
+    ]);
+    let old = support::load(&base);
+    let new = support::load(&candidate);
+    let retired = BTreeSet::from(["test:t".to_owned()]);
+    let selected = BTreeSet::new();
+    let result =
+        chrono_judge_registration::historical_obligations(&old, &new, &selected, &retired).unwrap();
+    assert_eq!(result["test:t"], vec![rows[0].clone()]);
+    assert!(
+        chrono_judge_registration::historical_obligations(&old, &old, &retired, &selected)
+            .unwrap_err()
+            .contains("unresolved selected input test:t/runtime")
+    );
+    let closure = &mut base.get_mut(support::CONFIG).unwrap()["input_closure"];
+    closure["coverage"]["rows"][1]["state"] = json!("unresolved");
+    closure["unresolved"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("fixture domain"));
+    assert!(
+        chrono_judge_registration::historical_obligations(
+            &support::load(&base),
+            &new,
+            &selected,
+            &retired
+        )
+        .unwrap_err()
+        .contains("judge:registration/runtime")
+    );
+}
