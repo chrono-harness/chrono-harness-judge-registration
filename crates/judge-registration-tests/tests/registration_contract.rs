@@ -3611,6 +3611,78 @@ fn input_queries_reject_duplicate_registration_members_before_planning() {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn collection_query_projects_requested_units_through_both_fixed_endpoints() {
+    let mut original = support::values();
+    support::script_pair(&mut original, "st");
+    let config = original.get_mut(support::CONFIG).unwrap();
+    config["schema_version"] = json!(3);
+    config["facts_git"] = json!({"tool":"sh"});
+    config["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    config["execution_units"] = json!({"units":{
+        "one":{"tests":["test:t"],"report_path":".chrono-harness/state/one.json"},
+        "two":{"tests":["test:t"],"report_path":".chrono-harness/state/two.json"}
+    },"shared_operations":{},"collection_limits":{"manifest_bytes":1024,"report_bytes":1024},
+       "report_path":".chrono-harness/state/collected.json"});
+    config["environment"]["inputs"] = json!([
+        {"id":"book","location":"book.env","presence":"present","sha256":"a".repeat(64)},
+        {"id":"sdk","location":"sdk.env","presence":"present","sha256":"b".repeat(64)}
+    ]);
+    let filemap = original.get_mut(support::FM).unwrap();
+    filemap["schema_version"] = json!(2);
+    filemap["execution_plans"] = json!({
+        "test:t":{"operations":["execute.t"],"timeout_seconds":1,"output_limit_bytes":1024},
+        "test:st":{"operations":["script.st"],"timeout_seconds":1,"output_limit_bytes":1024}
+    });
+    let edges = filemap["project_edges"].as_array_mut().unwrap();
+    edges.push(support::edge("input:book", "test-execution", "test:t"));
+    edges.push(support::edge("input:sdk", "test-execution", "test:st"));
+    let mut candidate = original.clone();
+    candidate.get_mut(support::CONFIG).unwrap()["execution_units"]["units"]["two"]["tests"] =
+        json!(["test:st"]);
+    let mut query = json!({"config":support::CONFIG,"base":original,"candidate":candidate,
+                           "selected":["test:t"]});
+    let run = |q: &Value| {
+        let output = filemap_cli("collection-inputs-v1", q);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let ordinary = json!({"base":["book"],"candidate":["book"]});
+    assert_eq!(run(&query), ordinary);
+    query["unit"] = Value::Null;
+    assert_eq!(run(&query), ordinary);
+    query["unit"] = json!("one");
+    assert_eq!(run(&query), ordinary);
+    query["unit"] = json!("two");
+    assert_eq!(
+        run(&query),
+        json!({"base":["book","sdk"],"candidate":["book","sdk"]})
+    );
+    query["selected"] = json!([]);
+    assert_eq!(
+        run(&query),
+        json!({"base":["book","sdk"],"candidate":["sdk"]})
+    );
+    query["base"][support::CONFIG]["execution_units"]["units"]
+        .as_object_mut()
+        .unwrap()
+        .remove("two");
+    assert_eq!(run(&query), json!({"base":["sdk"],"candidate":["sdk"]}));
+    query["unit"] = json!("absent");
+    let output = filemap_cli("collection-inputs-v1", &query);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("unknown candidate execution unit absent")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {

@@ -53,6 +53,7 @@ struct Composition {
     base: BTreeMap<String, Value>,
     candidate: BTreeMap<String, Value>,
     selected: BTreeSet<String>,
+    unit: Option<String>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -69,8 +70,17 @@ impl EndpointDocuments for BTreeMap<String, Value> {
 pub fn composition(input: impl Read) -> Result<Value, String> {
     let query: Composition = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let (old, new) = interpret_pair((query.base, query.candidate), &query.config)?;
+    let required = |endpoint| {
+        inputs::collection_required_files(
+            endpoint,
+            &old,
+            &new,
+            &query.selected,
+            query.unit.as_deref(),
+        )
+    };
     Ok(json!({
-        "base":inputs::collection_required_files("base",&old,&new,&query.selected)?,
-        "candidate":inputs::collection_required_files("candidate",&old,&new,&query.selected)?,
+        "base": required("base")?,
+        "candidate": required("candidate")?,
     }))
 }

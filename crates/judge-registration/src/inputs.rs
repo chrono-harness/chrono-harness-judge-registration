@@ -959,11 +959,21 @@ pub fn collection_required_files(
     old: &Registrations,
     new: &Registrations,
     selected: &std::collections::BTreeSet<String>,
+    explicit_unit: Option<&str>,
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let units = crate::collection::execution_units(new.config())?
         .ok_or("collection execution units missing")?;
+    let mut required = crate::collection::required(&units["units"], selected)?;
+    if let Some(unit) = explicit_unit {
+        if units["units"].get(unit).is_none() {
+            return Err(format!("unknown candidate execution unit {unit}"));
+        }
+        if !required.iter().any(|id| id == unit) {
+            required.push(unit.to_owned());
+        }
+    }
     let mut plans = std::collections::BTreeSet::new();
-    for unit in crate::collection::required(&units["units"], selected)? {
+    for unit in required {
         let (candidate, base) = unit_assignments(endpoint, old, new, &unit)?;
         plans.extend(candidate);
         if let Some(base) = base {
@@ -1153,7 +1163,7 @@ pub fn validate_collection(
     selected: &std::collections::BTreeSet<String>,
 ) -> Result<Value, String> {
     for endpoint in ["base", "candidate"] {
-        for id in collection_required_files(endpoint, old, new, selected)? {
+        for id in collection_required_files(endpoint, old, new, selected, None)? {
             if req.observations["retained"][endpoint]["files"]
                 .get(&id)
                 .is_none()
