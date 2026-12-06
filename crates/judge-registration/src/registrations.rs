@@ -136,6 +136,10 @@ struct FilemapView {
     filemap: Value,
     file_origins: BTreeMap<String, FileOrigin>,
     #[serde(skip)]
+    definitions: Origins,
+    #[serde(skip)]
+    fragment_retirements: BTreeMap<(String, String), (String, Value)>,
+    #[serde(skip)]
     test_input_closures: Vec<(String, Value)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     projects: Option<Value>,
@@ -430,6 +434,7 @@ fn compose_filemap(
     let mut config = config_path.map(&mut read).transpose()?;
     let mut origins = BTreeMap::new();
     let mut definitions = Origins::new();
+    let mut fragment_retirements = BTreeMap::new();
     let mut test_input_closures = Vec::new();
     if !siblings.is_empty() || (tree.is_some() && root.get("reserved_files").is_some()) {
         let files = root["files"]
@@ -496,6 +501,7 @@ fn compose_filemap(
                     "scripts",
                     "unit_tests",
                     "test_input_closure",
+                    "retirements",
                 ],
             )
             .map_err(|e| format!("{source}: {e}"))?;
@@ -543,6 +549,25 @@ fn compose_filemap(
             if let Some(config) = &mut config {
                 assign_unit_tests(config, &source, &document, &mut definitions)?;
             }
+            if let Some(rows) = document.get("retirements") {
+                for row in schema::array(rows)? {
+                    schema::retirement(row)?;
+                    let kind = schema::string(&row["kind"])?;
+                    let id = schema::string(&row["id"])?;
+                    if kind == "judge" || !row["replacement"].is_null() {
+                        return Err(format!(
+                            "{source}: fragment retirement requires a jointly removed project, script or test: {kind}:{id}"
+                        ));
+                    }
+                    let key = (kind.to_owned(), id.to_owned());
+                    if fragment_retirements
+                        .insert(key, (source.clone(), row.clone()))
+                        .is_some()
+                    {
+                        return Err(format!("duplicate fragment retirement {kind}:{id}"));
+                    }
+                }
+            }
             if let Some(closure) = document.get("test_input_closure") {
                 crate::input_coverage::project_declaration(closure, &document["execution_plans"])
                     .map_err(|e| format!("{source}#/test_input_closure: {e}"))?;
@@ -561,6 +586,8 @@ fn compose_filemap(
         )?;
     }
     let mut view = FilemapView {
+        definitions,
+        fragment_retirements,
         test_input_closures,
         filemap: root,
         file_origins: origins,
@@ -746,6 +773,8 @@ pub struct Registrations {
     pub(crate) filemap: Value,
     pub(crate) file_origins: BTreeMap<String, FileOrigin>,
     pub(crate) workflow: Value,
+    pub(crate) fragment_definitions: Origins,
+    pub(crate) fragment_retirements: BTreeMap<(String, String), (String, Value)>,
     pub(crate) historical: BTreeMap<String, Vec<(String, Value)>>,
     pub(crate) original_schemas: BTreeMap<String, (String, u64)>,
 }
@@ -842,7 +871,23 @@ impl Registrations {
         } else {
             view.config.ok_or("missing effective config")?
         };
+        let mut workflow = get("workflow")?;
+        if !view.fragment_retirements.is_empty() {
+            let rows = workflow["retirements"]
+                .as_array_mut()
+                .ok_or("workflow retirements must be an array")?;
+            for ((kind, id), (_, row)) in &view.fragment_retirements {
+                if rows.iter().any(|r| r["kind"] == *kind && r["id"] == *id) {
+                    return Err(format!(
+                        "duplicate workflow and fragment retirement {kind}:{id}"
+                    ));
+                }
+                rows.push(row.clone());
+            }
+        }
         let mut s = Self {
+            fragment_definitions: view.definitions,
+            fragment_retirements: view.fragment_retirements,
             entry: v[config_path].clone(),
             entry_path: identity.entry_path,
             effective_path: identity.effective_path,
@@ -851,7 +896,7 @@ impl Registrations {
             projects: view.projects.ok_or("missing projects registry")?,
             filemap: view.filemap,
             file_origins: view.file_origins,
-            workflow: get("workflow")?,
+            workflow,
             environment_definitions: Self::environment_definitions(&config["environment"]),
             config: merged_config,
             source_config_digest: crate::wire::digest(&config)?,

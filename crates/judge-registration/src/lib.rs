@@ -1,5 +1,7 @@
 #![allow(unexpected_cfgs)]
 #[cfg(not(verus_keep_ghost))]
+pub use input_coverage::historical_obligations;
+#[cfg(not(verus_keep_ghost))]
 pub use inputs::{Retained, RetainedError, RetainedObservation, parse_retained, select_retained};
 #[cfg(not(verus_keep_ghost))]
 pub use schema::validate_reference_syntax;
@@ -855,9 +857,8 @@ fn readiness(
     if scoped && r.status == Status::Pass {
         match input_coverage::selection(req, n, view).and_then(|(selected, retired)| {
             input_coverage::require_selected(n, &selected).map_err(|e| format!("candidate: {e}"))?;
-            let base = selected.union(&retired).cloned().collect();
-            input_coverage::require_selected(old, &base).map_err(|e| format!("base: {e}"))?;
-            Ok(value!({"base":req.base.commit,"candidate":req.candidate.commit,"selected_tests":selected,"retired_tests":retired}))
+            let joint_retirements = input_coverage::historical_obligations(old, n, &selected, &retired)?;
+            Ok(value!({"base":req.base.commit,"candidate":req.candidate.commit,"selected_tests":selected,"retired_tests":retired,"joint_retirements":joint_retirements}))
         }) {
             Ok(selection) => { r.outputs.insert("input_selection".into(), selection); }
             Err(e) => issue(r, "E_EVIDENCE_UNRESOLVED", e, "/config/input_closure/coverage", true),

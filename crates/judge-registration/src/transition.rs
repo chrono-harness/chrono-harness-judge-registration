@@ -334,10 +334,9 @@ fn load_selected_view(
             );
         }
     }
-    Ok((
-        old,
-        Registrations::load_selected(&b, config, selections.candidate)?,
-    ))
+    let current = Registrations::load_selected(&b, config, selections.candidate)?;
+    validate_fragment_retirements(&old, &current)?;
+    Ok((old, current))
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn views(req: &Request) -> Result<(Registrations, Registrations, Value), String> {
@@ -828,6 +827,7 @@ fn interpret_mode<'a>(
     if matching.is_empty() && !legacy_required {
         let old = Registrations::load_selected(&raw, config, selections.base)
             .map_err(|e| format!("base: {e}"))?;
+        validate_fragment_retirements(&old, &new)?;
         return Ok((old, new, view));
     }
     if matching.len() != 1 {
@@ -1134,6 +1134,7 @@ fn interpret_mode<'a>(
             }
         }
     }
+    validate_fragment_retirements(&old, &new)?;
     Ok((old, new, view))
 }
 #[cfg(not(verus_keep_ghost))]
@@ -1248,6 +1249,7 @@ pub fn validate_test_retirement(
     b: &Registrations,
     node: &str,
 ) -> Result<Option<String>, String> {
+    validate_fragment_retirements(a, b)?;
     let old = a.node_data();
     let new = b.node_data();
     let defs = old
@@ -1356,4 +1358,43 @@ pub fn downstream_validator(r: &Registrations, id: &str) -> bool {
     // and the dependencies in those rows can ever be popped.
     let steps = 1 + graph.iter().map(Vec::len).sum::<usize>();
     crate::verified_readiness::validator_reaches(&graph, start, Some(target), steps)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn validate_fragment_retirements(
+    old: &Registrations,
+    current: &Registrations,
+) -> Result<(), String> {
+    for ((kind, id), declaration) in &current.fragment_retirements {
+        let (source, _) = declaration;
+        let key = match kind.as_str() {
+            "test" => ("test binding".to_owned(), format!("test:{id}")),
+            "script" => ("scripts".to_owned(), id.clone()),
+            "project" => ("projects".to_owned(), id.clone()),
+            _ => return Err(format!("invalid fragment retirement {kind}:{id}")),
+        };
+        if current.fragment_definitions.contains_key(&key) {
+            return Err(format!("E_RETIREMENT: {kind}:{id} survives in candidate"));
+        }
+        match old.fragment_definitions.get(&key) {
+            Some(origin)
+                if origin
+                    .rsplit_once("#/")
+                    .is_some_and(|(path, _)| path == source) =>
+            {
+                ()
+            }
+            None if old.fragment_retirements.get(&(kind.clone(), id.clone()))
+                == Some(declaration) =>
+            {
+                ()
+            }
+            _ => {
+                return Err(format!(
+                    "E_RETIREMENT: {source} did not own {kind}:{id} in the fixed base"
+                ));
+            }
+        }
+    }
+    Ok(())
 }

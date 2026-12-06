@@ -303,6 +303,36 @@ pub(crate) fn require_selected(
     Ok(())
 }
 
+/// Validate baseline obligations and return the original unresolved rows of tests
+/// whose production owner and paired test have both left the candidate.
+#[cfg(not(verus_keep_ghost))]
+pub fn historical_obligations(
+    old: &Registrations,
+    current: &Registrations,
+    selected: &BTreeSet<String>,
+    retired: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Vec<Value>>, String> {
+    crate::transition::validate_fragment_retirements(old, current)?;
+    let mut required = selected.clone();
+    let mut retired_domains = BTreeMap::new();
+    for test in retired {
+        if crate::validate_test_retirement(old, current, test)?.is_some() {
+            required.insert(test.clone());
+        } else {
+            let rows = old.config()["input_closure"]["coverage"]["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["consumer"] == *test && row["state"] == "unresolved")
+                .cloned()
+                .collect();
+            retired_domains.insert(test.clone(), rows);
+        }
+    }
+    require_selected(old, &required).map_err(|error| format!("base: {error}"))?;
+    Ok(retired_domains)
+}
+
 /// The fragment owns complete coverage for its own test plans. It cannot alter
 /// another fragment's test, a judge, an acquisition command, or host policy.
 #[cfg(not(verus_keep_ghost))]
