@@ -790,6 +790,14 @@ impl Registrations {
                 crate::system_alias::SystemAlias::parse(alias, platform)
                     .map_err(|e| format!("config: {}: {e}", input["location"]))?;
             }
+            if input.get("xcrun_tool").is_some()
+                && !matches!(platform, Some("macos-aarch64" | "macos-x86_64"))
+            {
+                return Err(format!(
+                    "Xcode tool requires a selected macOS platform: {}",
+                    input["location"]
+                ));
+            }
             if let Some(alias) = input.get("sdk_alias") {
                 crate::sdk_alias::SdkAlias::parse(alias)?
                     .bind_platform(platform)

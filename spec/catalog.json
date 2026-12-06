@@ -284,13 +284,15 @@
       "acceptance": [
         "有效输入通过。分别使必要输入缺失或改变内容，检查能区分原始缺失、后续漂移及对应端点。",
         "capture-plan-v1 接受固定端点的 required 输入 ID 集合。只解析所选安装文件，遇到未知 ID 或同时指定 unit 时退出 2。",
+        "macOS 宿主可在两个安装前缀按相同的 SDK 名称、相对成员和链接采集输入，并按名称采集所选 Xcode 的 clang、ld。重放可核对原件的实际位置与摘要，所选文件或链接漂移时失败。",
         "普通平台单元视图可引用两端固定登记快照。读取器复核原单元的平台、文档摘要与候选配置、项目、判官文档；变更或原件缺失必须报错。历史转换和先前完整视图从各自原件复核。"
       ],
       "requires": [
         "judge-registration/host-registry-contracts"
       ],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45"
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/45",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/223"
       ]
     },
     {
