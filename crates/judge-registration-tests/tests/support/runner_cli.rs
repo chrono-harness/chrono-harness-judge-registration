@@ -408,8 +408,12 @@ fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
             "version"
         } else if *args == json!(["--print", "sysroot", "--print", "target-libdir"]) {
             "sysroot"
+        } else if *args == json!(["--no-cache", "--sdk", "macosx", "--show-sdk-path"]) {
+            "sdk"
+        } else if *args == json!(["--no-cache", "--sdk", "macosx", "--find", "clang"]) {
+            "clang"
         } else {
-            return Err(format!("unexpected Verus probe {args}").into());
+            return Err(format!("unexpected toolchain probe {args}").into());
         };
         fs::write(state.join(format!("{kind}-observed.json")), line)?;
         let process = fs::read(state.join(format!("{kind}-receipt.json")))?;

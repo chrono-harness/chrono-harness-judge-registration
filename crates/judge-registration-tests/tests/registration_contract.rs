@@ -3611,6 +3611,119 @@ fn input_queries_reject_duplicate_registration_members_before_planning() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
+    use std::os::unix::fs::symlink;
+    let host = TempDir::new().unwrap();
+    let host = host.path().canonicalize().unwrap();
+    let state = host.join(".chrono-harness/state");
+    fs::create_dir_all(&state).unwrap();
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let config = ".chrono-harness/selector.json";
+    let mut documents = support::values();
+    documents.insert(
+        config.into(),
+        json!({"schema":"chrono-git-configs/v1","platforms":{platform.as_str():support::CONFIG}}),
+    );
+    let cfg = documents.get_mut(support::CONFIG).unwrap();
+    cfg["schema_version"] = json!(4);
+    cfg["facts_git"] = json!({"tool":"git"});
+    cfg["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    cfg["environment"] = json!({"inherit":["DEVELOPER_DIR","SDKROOT"],"values":{},"inputs":[
+        {"id":"sdk","presence":"present","location":"Selected.sdk/usr/lib.tbd","sha256":sha256(b"library"),
+        "sdk_alias":{"platform":"macos-aarch64","sdk_root":"Selected.sdk","resolved":"Current.sdk/usr/real.tbd",
+          "links":[{"path":"Selected.sdk","target":"Current.sdk"},{"path":"Current.sdk/usr/lib.tbd","target":"real.tbd"}]}},
+        {"id":"compiler","xcrun_tool":true,"presence":"present","location":"clang","sha256":sha256(b"compiler")}
+    ]});
+    let mut request = json!({"config":config,"documents":documents,"unit":null});
+    let collect = |q: &Value| {
+        chrono_judge_registration::inputs::capture_plan_at(q.to_string().as_bytes(), &host)
+    };
+    for bad in [
+        "../Selected.sdk/usr/lib.tbd",
+        "Other.sdk/usr/lib.tbd",
+        "/SDKs/Selected.sdk/usr/lib.tbd",
+    ] {
+        let mut invalid = request.clone();
+        invalid["documents"][support::CONFIG]["environment"]["inputs"][0]["location"] = json!(bad);
+        assert!(
+            collect(&invalid)
+                .unwrap_err()
+                .contains("outside selected SDK")
+        );
+    }
+    if platform != "macos-aarch64" {
+        assert!(collect(&request).unwrap_err().contains("platform"));
+        return;
+    }
+    assert!(
+        collect(&request)
+            .unwrap_err()
+            .contains("inherited_environment")
+    );
+    for prefix in ["first", "second prefix"] {
+        let developer = host.join(prefix);
+        let selected = developer.join("SDKs/Selected.sdk");
+        let sdk = developer.join("SDKs/Current.sdk");
+        let member = sdk.join("usr/real.tbd");
+        let compiler = developer.join("Toolchains/bin/clang");
+        fs::create_dir_all(member.parent().unwrap()).unwrap();
+        fs::create_dir_all(compiler.parent().unwrap()).unwrap();
+        fs::write(&member, b"library").unwrap();
+        fs::write(&compiler, b"compiler").unwrap();
+        symlink("Current.sdk", &selected).unwrap();
+        symlink("real.tbd", sdk.join("usr/lib.tbd")).unwrap();
+        request["inherited_environment"] = json!({"DEVELOPER_DIR":developer,"SDKROOT":selected});
+        let receipt = |name: &str, path: &Path| {
+            let output = format!("{}\n", path.display());
+            fs::write(state.join(format!("{name}-receipt.json")), json!({
+                "exit_code":0,"failure":null,"executable":"/usr/bin/xcrun","sha256":sha256(&fs::read("/usr/bin/xcrun").unwrap()),
+                "cwd":host,"argv":[],"environment":{},"stdin_sha256":sha256(b""),
+                "stdout_bytes":output.as_bytes(),"stdout_sha256":sha256(output.as_bytes()),"stdout":output,"stderr":""
+            }).to_string()).unwrap();
+        };
+        receipt("sdk", &selected);
+        receipt("clang", &compiler);
+        let result = collect(&request).unwrap();
+        assert_eq!(result["installed_paths"]["compiler"], json!(compiler));
+        let observed = &result["sdk_aliases"]["sdk"];
+        assert_eq!(observed["alias"]["sdk_root"], json!(selected));
+        assert_eq!(observed["alias"]["resolved"], json!(member));
+        assert_eq!(observed["sha256"], sha256(b"library"));
+        assert_eq!(observed["length"], 7);
+        for name in ["sdk", "clang"] {
+            let header: Value = serde_json::from_slice(
+                &fs::read(state.join(format!("{name}-observed.json"))).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(header["env"], request["inherited_environment"]);
+            assert_eq!(header["program"], "/usr/bin/xcrun");
+        }
+        fs::write(&compiler, b"other").unwrap();
+        assert!(
+            collect(&request)
+                .unwrap_err()
+                .contains("Xcode tool digest differs")
+        );
+        fs::write(&compiler, b"compiler").unwrap();
+        fs::write(&member, b"changed").unwrap();
+        assert!(
+            collect(&request)
+                .unwrap_err()
+                .contains("SDK input digest differs")
+        );
+        fs::write(sdk.join("usr/other.tbd"), b"library").unwrap();
+        fs::remove_file(sdk.join("usr/lib.tbd")).unwrap();
+        symlink("other.tbd", sdk.join("usr/lib.tbd")).unwrap();
+        assert!(
+            collect(&request)
+                .unwrap_err()
+                .contains("SDK alias target differs")
+        );
+    }
+}
+
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn sdk_alias_records_require_a_selected_v3_blob() {

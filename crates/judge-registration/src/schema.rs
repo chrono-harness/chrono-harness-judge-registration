@@ -588,6 +588,7 @@ pub fn config(v: &Value) -> Result {
                         "relative_to_sysroot",
                         "length",
                         "sdk_alias",
+                        "xcrun_tool",
                         "system_alias",
                     ]
                 } else {
@@ -595,6 +596,21 @@ pub fn config(v: &Value) -> Result {
                 };
                 object(i, &["id", "location", "presence", "sha256"], optional)?;
                 hash(&i["sha256"])?;
+                if let Some(tool) = i.get("xcrun_tool") {
+                    if tool.as_bool() != Some(true)
+                        || !matches!(i["location"].as_str(), Some("clang" | "ld"))
+                        || [
+                            "relative_to_tool",
+                            "relative_to_sysroot",
+                            "sdk_alias",
+                            "system_alias",
+                        ]
+                        .iter()
+                        .any(|key| i.get(*key).is_some())
+                    {
+                        return Err("xcrun_tool requires an independently bound clang or ld".into());
+                    }
+                }
                 if let Some(alias) = i.get("system_alias") {
                     let location = string(&i["location"])?;
                     if i.get("relative_to_tool").is_some()

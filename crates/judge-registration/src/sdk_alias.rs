@@ -14,12 +14,12 @@ pub fn sdk_alias_at_component(terminal: bool, selected_root: bool, sdk_sibling: 
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(crate) use native::{SdkAlias, SdkLookup};
+pub(crate) use native::{SdkAlias, SdkLookup, selected_tool};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
     use crate::{inputs, runner_session, schema, transition::Process};
-    use serde::Deserialize;
+    use serde::{Deserialize, Serialize};
     use serde_json::Value;
     use std::{
         collections::{BTreeMap, BTreeSet},
@@ -27,7 +27,7 @@ mod native {
         path::{Path, PathBuf},
     };
 
-    #[derive(Deserialize)]
+    #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct SdkAlias {
         platform: String,
@@ -36,7 +36,7 @@ mod native {
         links: Vec<Link>,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
     struct Link {
         path: String,
@@ -55,13 +55,16 @@ mod native {
         pub(crate) fn parse(value: &Value) -> Result<Self, String> {
             let alias: Self = serde_json::from_value(value.clone())
                 .map_err(|e| format!("invalid SDK alias declaration: {e}"))?;
-            if !matches!(alias.platform.as_str(), "macos-aarch64" | "macos-x86_64")
-                || !absolute(&alias.sdk_root)
+            let portable = !alias.sdk_root.starts_with('/');
+            let valid_path = if portable { normal } else { absolute };
+            if (portable && alias.sdk_root.contains('/'))
+                || !matches!(alias.platform.as_str(), "macos-aarch64" | "macos-x86_64")
+                || !valid_path(&alias.sdk_root)
                 || !alias.sdk_root.ends_with(".sdk")
-                || !absolute(&alias.resolved)
+                || !valid_path(&alias.resolved)
                 || alias.links.is_empty()
                 || alias.links.iter().any(|link| {
-                    !absolute(&link.path) || !normal(&link.target) || link.target.contains('/')
+                    !valid_path(&link.path) || !normal(&link.target) || link.target.contains('/')
                 })
             {
                 return Err(format!(
@@ -70,6 +73,48 @@ mod native {
                 ));
             }
             Ok(alias)
+        }
+
+        pub(crate) fn observation(value: &Value) -> Result<Self, String> {
+            let alias = Self::parse(value)?;
+            if !absolute(&alias.sdk_root) {
+                return Err("SDK observation requires an absolute SDK root".into());
+            }
+            Ok(alias)
+        }
+
+        fn at_root(mut self, location: &str, selected: &str) -> Result<(Self, String), String> {
+            let mut location = location.to_owned();
+            if !self.sdk_root.starts_with('/') {
+                let parent = Path::new(selected)
+                    .parent()
+                    .ok_or("missing selected SDK parent")?;
+                let expand = |path: &str| parent.join(path).to_string_lossy().into_owned();
+                self.sdk_root = expand(&self.sdk_root);
+                self.resolved = expand(&self.resolved);
+                for link in &mut self.links {
+                    link.path = expand(&link.path);
+                }
+                location = expand(&location);
+            }
+            if self.sdk_root != selected {
+                return Err(format!(
+                    "selected SDK differs: expected {}, observed {selected}",
+                    self.sdk_root
+                ));
+            }
+            Ok((self, location))
+        }
+
+        pub(crate) fn matches_observation(
+            declared: &Value,
+            location: &str,
+            observed: &Value,
+        ) -> Result<bool, String> {
+            let selected = Self::observation(observed)?;
+            let (expected, _) =
+                Self::declaration(declared, location)?.at_root(location, &selected.sdk_root)?;
+            Ok(serde_json::json!(expected) == *observed)
         }
 
         pub(crate) fn bind_platform(&self, selected: Option<&str>) -> Result<(), String> {
@@ -98,7 +143,12 @@ mod native {
         ) -> Result<PathBuf, String> {
             let logical = Path::new(location);
             let mut sdk_root = PathBuf::from(&self.sdk_root);
-            if !absolute(location) || logical == sdk_root || !logical.starts_with(&sdk_root) {
+            let valid_path = if self.sdk_root.starts_with('/') {
+                absolute
+            } else {
+                normal
+            };
+            if !valid_path(location) || logical == sdk_root || !logical.starts_with(&sdk_root) {
                 return Err(format!("SDK input outside selected SDK: {location}"));
             }
             let mut links = self.links.iter().peekable();
@@ -185,7 +235,7 @@ mod native {
             config: &Value,
             input: &Value,
             environment: &BTreeMap<String, String>,
-        ) -> Result<(String, u64), String> {
+        ) -> Result<(Value, (String, u64)), String> {
             let location = schema::string(&input["location"])?;
             let result = (|| {
                 let alias = SdkAlias::parse(&input["sdk_alias"])?;
@@ -195,20 +245,15 @@ mod native {
                     self.0 = Some(selected_sdk(root, config, environment)?);
                 }
                 let selected = self.0.as_deref().unwrap();
-                if selected != alias.sdk_root {
-                    return Err(format!(
-                        "selected SDK differs: expected {}, observed {selected}",
-                        alias.sdk_root
-                    ));
-                }
-                let path = alias.resolve(location)?;
+                let (alias, location) = alias.at_root(location, selected)?;
+                let path = alias.resolve(&location)?;
                 let (digest, length) = inputs::observe_file(&path)?
                     .ok_or_else(|| format!("missing SDK input: {}", path.display()))?;
-                alias.resolve(location)?;
+                alias.resolve(&location)?;
                 if input["sha256"].as_str() != Some(digest.as_str()) {
                     return Err(format!("SDK input digest differs: {}", path.display()));
                 }
-                Ok((digest, length))
+                Ok((serde_json::json!(alias), (digest, length)))
             })();
             result.map_err(|error: String| format!("E_INPUT_SDK: {location}: {error}"))
         }
@@ -219,6 +264,49 @@ mod native {
         config: &Value,
         environment: &BTreeMap<String, String>,
     ) -> Result<String, String> {
+        let sdk = xcrun(root, config, environment, &["--show-sdk-path"])?;
+        if !sdk.ends_with(".sdk") {
+            return Err(format!("invalid SDK lookup output: {sdk:?}"));
+        }
+        if let Some(value) = environment.get("SDKROOT") {
+            if !value.is_empty() && value != &sdk {
+                return Err(format!("SDKROOT {value:?} differs from selected SDK {sdk}"));
+            }
+        }
+        Ok(sdk)
+    }
+
+    pub(crate) fn selected_tool(
+        root: &Path,
+        config: &Value,
+        input: &Value,
+        environment: &BTreeMap<String, String>,
+    ) -> Result<(PathBuf, (String, u64)), String> {
+        let name = schema::string(&input["location"])?;
+        if !cfg!(target_os = "macos") || !matches!(name, "clang" | "ld") {
+            return Err(format!("unsupported Xcode tool or platform: {name}"));
+        }
+        let path = PathBuf::from(xcrun(root, config, environment, &["--find", name])?);
+        if !path.ends_with(name) {
+            return Err(format!(
+                "xcrun selected unexpected {name} path: {}",
+                path.display()
+            ));
+        }
+        let identity = inputs::observe_file(&path)?
+            .ok_or_else(|| format!("missing Xcode tool: {}", path.display()))?;
+        if input["sha256"] != identity.0 {
+            return Err(format!("Xcode tool digest differs: {}", path.display()));
+        }
+        Ok((path, identity))
+    }
+
+    fn xcrun(
+        root: &Path,
+        config: &Value,
+        environment: &BTreeMap<String, String>,
+        query: &[&str],
+    ) -> Result<String, String> {
         const XCRUN: &str = "/usr/bin/xcrun";
         let (digest, _) = inputs::file_identity(Path::new(XCRUN))?;
         let probe_environment = environment
@@ -227,7 +315,11 @@ mod native {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         let (timeout, limit) = schema::protocol_limits(&config["protocol"])?;
-        let args = ["--no-cache", "--sdk", "macosx", "--show-sdk-path"].map(str::to_owned);
+        let args = ["--no-cache", "--sdk", "macosx"]
+            .into_iter()
+            .chain(query.iter().copied())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         let record: Process = runner_session::record(
             root,
             XCRUN,
@@ -245,15 +337,10 @@ mod native {
             ));
         }
         let output = String::from_utf8(record.stdout_bytes).map_err(|error| error.to_string())?;
-        let sdk = output.strip_suffix('\n').unwrap_or(&output);
-        if !absolute(sdk) || !sdk.ends_with(".sdk") {
-            return Err(format!("invalid SDK lookup output: {output:?}"));
+        let path = output.strip_suffix('\n').unwrap_or(&output);
+        if !absolute(path) {
+            return Err(format!("invalid xcrun lookup output: {output:?}"));
         }
-        if let Some(value) = environment.get("SDKROOT") {
-            if !value.is_empty() && value != sdk {
-                return Err(format!("SDKROOT {value:?} differs from selected SDK {sdk}"));
-            }
-        }
-        Ok(sdk.to_owned())
+        Ok(path.to_owned())
     }
 }

@@ -447,7 +447,8 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
         if required.contains(id) {
             let sysroot = declaration.get("relative_to_sysroot").is_some();
             let sdk_alias = declaration.get("sdk_alias").is_some();
-            if (sysroot || sdk_alias) && effective.is_none() {
+            let xcrun_tool = declaration.get("xcrun_tool").is_some();
+            if (sysroot || sdk_alias || xcrun_tool) && effective.is_none() {
                 if !query.inherited_environment.is_object() {
                     let code = if sysroot {
                         "E_INPUT_SYSROOT"
@@ -468,20 +469,25 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
                 let (path, _) =
                     sysroots.member(root, &endpoint, declaration, effective.as_ref().unwrap())?;
                 installed_paths.insert(id, path);
-            } else if let Some(alias) = declaration.get("system_alias") {
-                let (digest, length) = crate::system_alias::observe(declaration)?;
-                system_aliases.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
-            } else if sdk_alias {
-                let (digest, length) = sdk.observe(
+            } else if xcrun_tool {
+                let (path, _) = crate::sdk_alias::selected_tool(
                     root,
                     endpoint.config(),
                     declaration,
                     effective.as_ref().unwrap(),
                 )?;
-                sdk_aliases.insert(
-                    id,
-                    json!({"alias":declaration["sdk_alias"],"sha256":digest,"length":length}),
-                );
+                installed_paths.insert(id, path);
+            } else if let Some(alias) = declaration.get("system_alias") {
+                let (digest, length) = crate::system_alias::observe(declaration)?;
+                system_aliases.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
+            } else if sdk_alias {
+                let (alias, (digest, length)) = sdk.observe(
+                    root,
+                    endpoint.config(),
+                    declaration,
+                    effective.as_ref().unwrap(),
+                )?;
+                sdk_aliases.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
             } else if let Some((path, _)) = installed_input(root, endpoint.config(), declaration)? {
                 installed_paths.insert(id, path);
             }
@@ -651,7 +657,7 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
             if !snapshot_uses_selector(value["schema"].as_str()) {
                 return Err("E_INPUT_SNAPSHOT: SDK alias evidence requires v3".into());
             }
-            crate::sdk_alias::SdkAlias::parse(alias)
+            crate::sdk_alias::SdkAlias::observation(alias)
                 .and_then(|alias| alias.bind_platform(value["selection"]["platform"].as_str()))
                 .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
         }
@@ -1306,7 +1312,18 @@ fn validate_endpoints(
                     "{name}: retained Linux system alias differs from declaration: {label}"
                 ));
             }
-            if value.get("sdk_alias") != sdk_alias {
+            let sdk_matches = match (sdk_alias, value.get("sdk_alias")) {
+                (Some(declared), Some(observed)) => {
+                    crate::sdk_alias::SdkAlias::matches_observation(
+                        declared,
+                        schema::string(&input["location"])?,
+                        observed,
+                    )?
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            if !sdk_matches {
                 return Err(format!(
                     "{name}: retained SDK alias differs from declaration: {label}"
                 ));
@@ -1347,7 +1364,13 @@ fn validate_endpoints(
                         .as_ref()
                         .map_err(|e| format!("candidate input {label}: {e}"))?;
                     sdk.observe(&req.candidate.root, cfg, input, environment)
-                        .map(Some)
+                        .map(|(_, identity)| Some(identity))
+                } else if input.get("xcrun_tool").is_some() {
+                    let environment = effective
+                        .as_ref()
+                        .map_err(|e| format!("candidate input {label}: {e}"))?;
+                    crate::sdk_alias::selected_tool(&req.candidate.root, cfg, input, environment)
+                        .map(|(_, identity)| Some(identity))
                 } else if sysroot {
                     let environment = effective
                         .as_ref()
