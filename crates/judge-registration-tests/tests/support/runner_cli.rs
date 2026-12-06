@@ -77,6 +77,14 @@ fn facts_session() -> Result<(), Box<dyn std::error::Error>> {
             };
             match field(&q, "op")? {
                 "checkout-root" => Ok(json!(root)),
+                "tree-entries" if q["retain_output_modes"] == false => facts[endpoint()?]
+                    .get("entries")
+                    .cloned()
+                    .ok_or_else(|| "missing fixture endpoint tree".into()),
+                "delta" => facts
+                    .get("delta")
+                    .cloned()
+                    .ok_or_else(|| "missing fixture delta".into()),
                 "candidate-inventory" => {
                     Ok(json!({"entries":facts["entries"],"delta":facts["delta"]}))
                 }

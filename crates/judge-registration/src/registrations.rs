@@ -149,7 +149,7 @@ struct FilemapView {
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(serde::Deserialize)]
-enum TreeMode {
+pub(crate) enum TreeMode {
     #[serde(rename = "100644")]
     Regular,
     #[serde(rename = "100755")]
@@ -772,6 +772,7 @@ pub struct Registrations {
     pub(crate) projects: Value,
     pub(crate) filemap: Value,
     pub(crate) file_origins: BTreeMap<String, FileOrigin>,
+    reservation_declarations: Option<Value>,
     pub(crate) workflow: Value,
     pub(crate) fragment_definitions: Origins,
     pub(crate) fragment_retirements: BTreeMap<(String, String), (String, Value)>,
@@ -795,13 +796,16 @@ pub fn check_documents(input: impl std::io::Read) -> Result<String> {
 #[cfg(not(verus_keep_ghost))]
 impl Registrations {
     pub fn load(v: &BTreeMap<String, Value>, config_path: &str) -> Result<Self> {
-        Self::load_selected(v, config_path, None)
+        Self::load_selected(v, config_path, None, || {
+            Err("reserved_files requires filemap-tree-view-v1 with a fixed Git tree".into())
+        })
     }
 
     pub(crate) fn load_selected(
         v: &BTreeMap<String, Value>,
         config_path: &str,
         selection: Option<&Value>,
+        read_tree: impl FnOnce() -> Result<BTreeMap<String, TreeMode>>,
     ) -> Result<Self> {
         let identity = facts::selected_registry_identity(v, config_path, selection)
             .map_err(|e| format!("configuration selection: {e}"))?;
@@ -853,10 +857,12 @@ impl Registrations {
                     && v.get(*path)
                         .is_some_and(|doc| doc["schema"] == "chrono-ci-check/v3")
             });
+        let reservation_declarations = v.get(map_path).and_then(|doc| doc.get("reserved_files"));
+        let tree = reservation_declarations.map(|_| read_tree()).transpose()?;
         let view = from_documents(
             map_path,
             v,
-            None,
+            tree.as_ref(),
             Some(projects_path),
             Some(standalone_path.unwrap_or(&identity.effective_path)),
         )?;
@@ -896,6 +902,7 @@ impl Registrations {
             projects: view.projects.ok_or("missing projects registry")?,
             filemap: view.filemap,
             file_origins: view.file_origins,
+            reservation_declarations: reservation_declarations.cloned(),
             workflow,
             environment_definitions: Self::environment_definitions(&config["environment"]),
             config: merged_config,
@@ -919,6 +926,29 @@ impl Registrations {
         crate::execution::scheduling(s.filemap(), s.projects(), &s.config()["artifacts"])?;
         Ok(s)
     }
+    pub(crate) fn validate_reservation_delta(
+        &self,
+        current: &Self,
+        read_delta: impl FnOnce() -> Result<Vec<crate::wire::Delta>>,
+    ) -> Result<()> {
+        if self.reservation_declarations != current.reservation_declarations {
+            for change in read_delta()? {
+                if [self, current].iter().any(|registry| {
+                    registry
+                        .file_origins
+                        .get(&change.path)
+                        .is_some_and(|origin| origin.pointer.starts_with("/reserved_files/"))
+                }) {
+                    return Err(format!(
+                        "changed reserved path {} requires unchanged base declarations",
+                        change.path
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn environment_definitions(environment: &Value) -> BTreeMap<String, Value> {
         let inherited: BTreeSet<_> = environment["inherit"]
             .as_array()
