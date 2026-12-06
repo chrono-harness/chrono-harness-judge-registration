@@ -302,3 +302,88 @@ pub(crate) fn require_selected(
     }
     Ok(())
 }
+
+/// The fragment owns complete coverage for its own test plans. It cannot alter
+/// another fragment's test, a judge, an acquisition command, or host policy.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn project_declaration(declaration: &Value, plans: &Value) -> Result<(), String> {
+    schema::object(declaration, &["bindings", "coverage"], &[])?;
+    let closure = serde_json::json!({
+        "status":"incomplete", "scope":"selected-tests", "unresolved":[],
+        "bindings":declaration["bindings"], "coverage":declaration["coverage"],
+    });
+    schema::input_closure(&closure, Some(4))?;
+    for scope in schema::array(&declaration["coverage"]["required"])? {
+        let consumer = schema::string(&scope["consumer"])?;
+        if !consumer.starts_with("test:") || plans.get(consumer).is_none() {
+            return Err(format!(
+                "missing execution plan {consumer} in the same fragment"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Work only on the interpreted host configuration. The captured source digest
+/// and fixed Git documents retain the exact original platform and fragment bytes.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn apply_project_declarations(
+    config: &mut Value,
+    config_path: &str,
+    declarations: &[(String, Value)],
+) -> Result<(), String> {
+    if declarations.is_empty() {
+        return Ok(());
+    }
+    let version = config["schema_version"].as_u64();
+    let closure = &mut config["input_closure"];
+    if version != Some(4) || closure["scope"] != "selected-tests" {
+        return Err(format!(
+            "{}#/test_input_closure requires selected-tests on the effective v4 config",
+            declarations[0].0
+        ));
+    }
+    let mut origins = BTreeMap::new();
+    for (source, scope, doc) in std::iter::once((config_path, "/input_closure", &*closure)).chain(
+        declarations
+            .iter()
+            .map(|(path, doc)| (path.as_str(), "/test_input_closure", doc)),
+    ) {
+        for (pointer, field) in [("/bindings", "id"), ("/coverage/required", "consumer")] {
+            let rows = doc
+                .pointer(pointer)
+                .ok_or_else(|| format!("missing {source}#{scope}{pointer}"))?;
+            for (index, row) in schema::array(rows)?.iter().enumerate() {
+                let name = schema::string(&row[field])?;
+                let location = format!("{source}#{scope}{pointer}/{index}");
+                if let Some(first) = origins.insert((field, name.to_owned()), location.clone()) {
+                    return Err(format!("duplicate {field} {name}: {first} and {location}"));
+                }
+            }
+        }
+    }
+    for (source, project) in declarations {
+        for pointer in ["/bindings", "/coverage/required", "/coverage/rows"] {
+            let target = closure
+                .pointer_mut(pointer)
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| format!("missing /input_closure{pointer}"))?;
+            target.extend(
+                schema::array(project.pointer(pointer).unwrap())?
+                    .iter()
+                    .cloned(),
+            );
+        }
+        let unresolved = closure["unresolved"]
+            .as_array_mut()
+            .ok_or("missing input_closure.unresolved")?;
+        for row in schema::array(&project["coverage"]["rows"])? {
+            if row["state"] == "unresolved" && !unresolved.contains(&row["reason"]) {
+                unresolved.push(row["reason"].clone());
+            }
+        }
+        schema::input_closure(closure, version)
+            .map_err(|e| format!("{source}#/test_input_closure: {e}"))?;
+    }
+    Ok(())
+}

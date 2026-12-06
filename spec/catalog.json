@@ -123,11 +123,13 @@
         "在普通目录放入、修改或删除两份 JSON 后，重新读取即可看到最新的行。",
         "单表仍可使用；重复登记标出两个源文件与 JSON 指针。",
         "派生书库在分片中连接自有脚本和专属测试。只追加本端声明的项目边，重复的起点、种类、终点报告两处来源。",
-        "派生书库在独立分片中登记验证操作、证明根、执行计划和单元，合并结果保留出版方计划。单元只可追加本片拥有的计划。 完整宿主用平台配置中的执行单元，独立宿主使用所选检查配方的 policy.units。"
+        "派生书库在独立分片中登记验证操作、证明根、执行计划和单元，合并结果保留出版方计划。单元只可追加本片拥有的计划。 完整宿主用平台配置中的执行单元，独立宿主使用所选检查配方的 policy.units。",
+        "启用 selected-tests 时，项目可在声明执行计划的同一分片登记该测试的外部输入覆盖与绑定。两端各自投影，选中未解决域、缺少输入、重复来源或绑定其他消费者时按原规则报错。"
       ],
       "requires": [],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/169",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/220",
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/196",
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/202"
       ]

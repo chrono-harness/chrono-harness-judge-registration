@@ -3882,3 +3882,57 @@ fn environment_nodes_describe_each_variables_own_declaration() {
         candidate[CONFIG]["environment"]
     );
 }
+
+#[test]
+fn project_input_coverage_belongs_to_its_fixed_endpoint_and_own_plan() {
+    let fragment = ".chrono-harness/filemap.lab.json";
+    let profile = ".chrono-harness/config-linux.json";
+    let mut query = json!({"path":support::FM,"config_path":profile,"documents":{
+        (support::FM):{"files":[],"execution_plans":{}},
+        (profile):{"schema_version":4,"input_closure":{"scope":"selected-tests","status":"incomplete",
+            "unresolved":["existing reason"],"bindings":[],"coverage":{"schema":"chrono-input-coverage/v1",
+            "required":[{"consumer":"test:other","domains":["existing"]}],
+            "rows":[{"consumer":"test:other","domain":"existing","state":"unresolved",
+                     "bindings":[],"reason":"existing reason"}]}}},
+        (fragment):{"files":[],"execution_plans":{"test:lab":{"operations":["check.lab"]}}}
+    }});
+    let read = |q: &Value| chrono_judge_registration::filemap_view(q.to_string().as_bytes());
+    let original = read(&query).unwrap()["config"]["input_closure"].clone();
+    let host = json!({"bindings":[{"id":"lab-runtime","consumer":"test:lab","kind":"launcher","inputs":["tool:sh"]}],
+        "coverage":{"schema":"chrono-input-coverage/v1","required":[{"consumer":"test:lab","domains":["runtime","wheels"]}],
+        "rows":[{"consumer":"test:lab","domain":"runtime","state":"bound","bindings":["lab-runtime"],"reason":"fixed shell"},
+                {"consumer":"test:lab","domain":"wheels","state":"unresolved","bindings":[],"reason":"wheel hashes unknown"}]}});
+    query["documents"][fragment]["test_input_closure"] = host.clone();
+    let closure = read(&query).unwrap()["config"]["input_closure"].clone();
+    assert_eq!(closure["bindings"], host["bindings"]);
+    assert_eq!(
+        closure["coverage"]["required"][1],
+        host["coverage"]["required"][0]
+    );
+    assert_eq!(closure["coverage"]["rows"][2], host["coverage"]["rows"][1]);
+    assert_eq!(
+        closure["unresolved"],
+        json!(["existing reason", "wheel hashes unknown"])
+    );
+    assert_eq!(original["bindings"], json!([]));
+
+    for (field, value) in [
+        ("/bindings/0/consumer", json!("test:other")),
+        ("/coverage/required/0/consumer", json!("test:other")),
+        ("/coverage/rows/1/reason", json!(null)),
+        ("/coverage/rows/0/bindings", json!(["missing"])),
+        ("/coverage/rows/1/domain", json!("runtime")),
+    ] {
+        let mut bad = query.clone();
+        *bad["documents"][fragment]["test_input_closure"]
+            .pointer_mut(field)
+            .unwrap() = value;
+        let error = read(&bad).unwrap_err();
+        assert!(error.contains(fragment), "{field}: {error}");
+    }
+    query["documents"][profile]["input_closure"]["coverage"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(host["coverage"]["required"][0].clone());
+    assert!(read(&query).unwrap_err().contains("test:lab"));
+}

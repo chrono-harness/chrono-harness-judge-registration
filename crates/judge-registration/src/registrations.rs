@@ -135,6 +135,8 @@ pub(crate) struct FileOrigin {
 struct FilemapView {
     filemap: Value,
     file_origins: BTreeMap<String, FileOrigin>,
+    #[serde(skip)]
+    test_input_closures: Vec<(String, Value)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     projects: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -428,6 +430,7 @@ fn compose_filemap(
     let mut config = config_path.map(&mut read).transpose()?;
     let mut origins = BTreeMap::new();
     let mut definitions = Origins::new();
+    let mut test_input_closures = Vec::new();
     if !siblings.is_empty() || (tree.is_some() && root.get("reserved_files").is_some()) {
         let files = root["files"]
             .as_array()
@@ -492,6 +495,7 @@ fn compose_filemap(
                     "projects",
                     "scripts",
                     "unit_tests",
+                    "test_input_closure",
                 ],
             )
             .map_err(|e| format!("{source}: {e}"))?;
@@ -539,9 +543,25 @@ fn compose_filemap(
             if let Some(config) = &mut config {
                 assign_unit_tests(config, &source, &document, &mut definitions)?;
             }
+            if let Some(closure) = document.get("test_input_closure") {
+                crate::input_coverage::project_declaration(closure, &document["execution_plans"])
+                    .map_err(|e| format!("{source}#/test_input_closure: {e}"))?;
+                test_input_closures.push((source, closure.clone()));
+            }
         }
     }
+    if let Some(target) = config
+        .as_mut()
+        .filter(|doc| doc["schema"] != "chrono-ci-check/v3")
+    {
+        crate::input_coverage::apply_project_declarations(
+            target,
+            config_path.unwrap(),
+            &test_input_closures,
+        )?;
+    }
     let mut view = FilemapView {
+        test_input_closures,
         filemap: root,
         file_origins: origins,
         projects,
@@ -804,7 +824,13 @@ impl Registrations {
             Some(standalone_path.unwrap_or(&identity.effective_path)),
         )?;
         let merged_config = if standalone_path.is_some() {
-            config.clone()
+            let mut host = config.clone();
+            crate::input_coverage::apply_project_declarations(
+                &mut host,
+                &identity.effective_path,
+                &view.test_input_closures,
+            )?;
+            host
         } else {
             view.config.ok_or("missing effective config")?
         };

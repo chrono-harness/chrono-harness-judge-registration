@@ -662,28 +662,26 @@ pub fn config(v: &Value) -> Result {
             path(&i["location"])?;
         }
     }
-    let closure_optional = if matches!(v["schema_version"].as_u64(), Some(3 | 4)) {
+    input_closure(&v["input_closure"], v["schema_version"].as_u64())
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
+    let closure_optional = if matches!(version, Some(3 | 4)) {
         vec!["bindings", "coverage", "scope"]
     } else {
         vec![]
     };
-    object(
-        &v["input_closure"],
-        &["status", "unresolved"],
-        &closure_optional,
-    )?;
-    choice(
-        &v["input_closure"]["status"],
-        &["incomplete", "declared-complete"],
-    )?;
-    strings(&v["input_closure"]["unresolved"])?;
-    if matches!(v["schema_version"].as_u64(), Some(3 | 4))
-        && v["input_closure"]["status"] == "declared-complete"
-        && v["input_closure"].get("bindings").is_none()
+    object(closure, &["status", "unresolved"], &closure_optional)?;
+    choice(&closure["status"], &["incomplete", "declared-complete"])?;
+    strings(&closure["unresolved"])?;
+    if matches!(version, Some(3 | 4))
+        && closure["status"] == "declared-complete"
+        && closure.get("bindings").is_none()
     {
         return Err("schema v3 declared-complete input closure requires bindings".into());
     }
-    if let Some(bindings) = v["input_closure"].get("bindings") {
+    if let Some(bindings) = closure.get("bindings") {
         unique(bindings, Some("id"))?;
         for binding in array(bindings)? {
             object(binding, &["id", "consumer", "kind", "inputs"], &[])?;
@@ -693,18 +691,18 @@ pub fn config(v: &Value) -> Result {
             nonempty_strings(&binding["inputs"])?;
         }
     }
-    if let Some(scope) = v["input_closure"].get("scope") {
+    if let Some(scope) = closure.get("scope") {
         if scope != "selected-tests"
-            || v["schema_version"] != 4
-            || v["input_closure"]["status"] != "incomplete"
-            || !v["input_closure"]["bindings"].is_array()
-            || !v["input_closure"]["coverage"].is_object()
+            || version != Some(4)
+            || closure["status"] != "incomplete"
+            || !closure["bindings"].is_array()
+            || !closure["coverage"].is_object()
         {
             return Err("selected-tests requires a v4 incomplete closure with bindings and explicit coverage".into());
         }
     }
-    if let Some(coverage) = v["input_closure"].get("coverage") {
-        crate::input_coverage::shape(coverage, &v["input_closure"])?;
+    if let Some(coverage) = closure.get("coverage") {
+        crate::input_coverage::shape(coverage, closure)?;
     }
     Ok(())
 }

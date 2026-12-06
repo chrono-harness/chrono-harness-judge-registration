@@ -133,6 +133,10 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 
 宿主启用执行单元时，分片可用 `"unit_tests":{"book":["test:chair44-tests"]}` 将本分片的计划追加到现有的 `book` 单元。完整宿主在所选平台配置的 `execution_units.units` 登记单元。独立宿主在 `canonical_check.profile` 指定的 `chrono-ci-check/v3` 配方的 `policy.units` 登记单元。调用方提供同一固定端点的配方原件。每个测试只分配一次。根表和分片的计划、测试成本、所有者、项目、脚本、操作、测试绑定或单元归属冲突时，错误包含两处文件路径和 JSON 指针。
 
+为自己的测试登记外部输入时，在定义该 `execution_plans` 的同一分片加入 `test_input_closure`。对象中的 `bindings` 和 `coverage` 使用平台配置的格式。每个 `coverage.required` 列明该测试使用的域，每个域对应一行 `coverage.rows`。已绑定的输入须指向宿主登记的 `tool:`、`input:` 或 `environment:` 节点，并在 `project_edges` 明确连接到该测试。书稿、脚本和数据文件沿用 FILEMAP 文件边。工具的版本声明只能支持该工具的身份，运行时库与下载内容分别按实际证据登记。未知输入填写 `state: "unresolved"`、空绑定及具体原因。判官将该原因计入本端未解决项，选中该测试时报告失败。
+
+平台配置须使用 v4 的 `selected-tests`。基线和候选分别读取自身 Git 原件。已有计划缺覆盖时，先在旧入口支持的基线配置补上实际声明，验收并合入默认分支。安装支持分片的版本时，再把同一组声明移入项目分片。宿主定义的 plan、绑定 ID 及覆盖消费者必须有唯一来源。
+
 `filemap-view-v1` 和 `filemap-tree-view-v1` 均可额外接收 `projects_path`、`config_path`。调用方把同一 Git 端点的项目根、选定的平台配置或独立检查配方、根 FILEMAP 和该目录的分片都放入 `documents`。返回值按所请求的路径包含合并后的 `projects`、`config`，以及现有的 `filemap` 和 `file_origins`。完整的登记入口使用本端配置指定的路径。基线和候选各自投影，再比较两端。
 
 ## 固定 Git 树的 FILEMAP 保留登记
