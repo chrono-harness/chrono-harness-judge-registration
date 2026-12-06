@@ -126,7 +126,7 @@ pub fn evidence(root: &Path, input: impl Read) -> Result<Value, String> {
     if !crate::facts::input_view_matches(&view, &request) {
         return Err("project input registration view binding mismatch".into());
     }
-    let (old, current) = transition::load_view(&view, &request.config_path)?;
+    let (old, current) = transition::load_checkout_view(root, &view, &request.config_path)?;
     let effective = match evidence {
         Evidence::Live => inputs::validate(&request, &old, &current)?,
         Evidence::Retained {

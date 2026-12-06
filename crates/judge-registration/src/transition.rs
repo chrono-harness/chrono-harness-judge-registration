@@ -142,6 +142,121 @@ pub(crate) fn shared_base_documents(mut view: Value) -> Value {
 }
 
 #[cfg(not(verus_keep_ghost))]
+const FIXED_VIEW: &str = "chrono-registration-view/v3";
+
+/// Routes reads the bound judge DAG and Projects reads the effective config,
+/// projects and judges directly. Other documents are recovered from the same
+/// two immutable registry snapshots already bound by the producing request.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn unit_view(mut view: Value) -> Result<Value, String> {
+    if view["schema"] != "chrono-registration-view/v2"
+        || !view["conversion"].is_null()
+        || view["historical"] != value!({})
+    {
+        return Ok(shared_base_documents(view));
+    }
+    let effective = crate::schema::string(&view["config_bindings"]["candidate"]["effective_path"])?;
+    let registries = &view["candidate"][effective]["registries"];
+    let paths = [
+        effective,
+        crate::schema::string(&registries["projects"])?,
+        crate::schema::string(&registries["judges"])?,
+    ]
+    .map(str::to_owned);
+    let fields = view.as_object_mut().ok_or("missing registration view")?;
+    fields.remove("base");
+    fields.insert("schema".into(), value!(FIXED_VIEW));
+    fields["candidate"]
+        .as_object_mut()
+        .ok_or("missing candidate registry documents")?
+        .retain(|path, _| paths.contains(path));
+    Ok(view)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn fixed_view<'a>(
+    reader: impl Fn() -> Result<&'a InstalledGit<'a>, String>,
+    root: &Path,
+    view: &Value,
+    config: &str,
+    base: facts::RegistrySnapshot,
+    candidate: facts::RegistrySnapshot,
+) -> Result<(Registrations, Registrations), String> {
+    let bindings = config_binding_selected(
+        &base.values,
+        &candidate.values,
+        config,
+        EndpointSelections {
+            base: base.selection.as_ref(),
+            candidate: candidate.selection.as_ref(),
+        },
+    )?;
+    let digest = facts::registry_digest(&base.values, &candidate.values)?;
+    let binding = &view["binding"];
+    if binding["registry"] != digest
+        || binding["entry_path"] != config
+        || binding["base_config"] != bindings["base"]
+        || binding["candidate_config"] != bindings["candidate"]
+        || (base.selection.is_none() && candidate.selection.is_none())
+    {
+        return Err("fixed registration view endpoint binding mismatch".into());
+    }
+    let (old, current, mut full) = interpret_mode(
+        reader,
+        root,
+        crate::schema::string(&binding["base"])?,
+        crate::schema::string(&binding["candidate"])?,
+        config,
+        base.values,
+        candidate.values,
+        &BTreeMap::new(),
+        None,
+        None,
+        false,
+        EndpointSelections {
+            base: base.selection.as_ref(),
+            candidate: candidate.selection.as_ref(),
+        },
+    )?;
+    full["binding"] = binding.clone();
+    if unit_view(full)? != *view {
+        return Err("fixed registration view differs from its original endpoints".into());
+    }
+    Ok((old, current))
+}
+
+/// These document queries accept a checkout and already-bound endpoint IDs.
+/// Unit collection uses its own source platform snapshots in validate_retained_snapshots.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn load_checkout_view(
+    root: &Path,
+    view: &Value,
+    config: &str,
+) -> Result<(Registrations, Registrations), String> {
+    if view["schema"] != FIXED_VIEW {
+        return load_view(view, config);
+    }
+    let binding = &view["binding"];
+    let base = crate::schema::string(&binding["base"])?;
+    let candidate = crate::schema::string(&binding["candidate"])?;
+    facts::full_oid(base)?;
+    facts::full_oid(candidate)?;
+    crate::schema::literal_path(config)?;
+    let reader = InstalledGit::configured(root, base, candidate, config)?;
+    let result = (|| {
+        fixed_view(
+            || Ok(&reader),
+            root,
+            view,
+            config,
+            reader.snapshot("base")?,
+            reader.snapshot("candidate")?,
+        )
+    })();
+    crate::historical_git::complete_read(result, reader.finish(), |_| None::<()>).0
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub(crate) fn base_documents(view: &Value) -> Result<Values, String> {
     let mut base: Values =
         serde_json::from_value(view["base"].clone()).map_err(|e| e.to_string())?;
@@ -287,7 +402,9 @@ pub(crate) fn validate_retained_snapshots(
         selections,
     )?;
     expected["binding"] = binding;
-    if supplied.get("base_from_candidate").is_some() {
+    if supplied["schema"] == FIXED_VIEW {
+        expected = unit_view(expected)?;
+    } else if supplied.get("base_from_candidate").is_some() {
         expected = shared_base_documents(expected);
     }
     if *supplied != expected {
@@ -366,6 +483,17 @@ pub(crate) fn views_from_snapshots<'a>(
     if let Some(v) = prior.first() {
         if prior.iter().any(|p| *p != *v) || v["binding"] != binding {
             return Err("registration view binding mismatch".into());
+        }
+        if v["schema"] == FIXED_VIEW {
+            let (old, current) = fixed_view(
+                reader,
+                &req.candidate.root,
+                v,
+                &req.config_path,
+                base_snapshot,
+                candidate_snapshot,
+            )?;
+            return Ok((old, current, (*v).clone()));
         }
         if selector_required {
             let expected = config_binding(

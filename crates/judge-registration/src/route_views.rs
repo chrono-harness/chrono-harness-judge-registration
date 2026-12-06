@@ -80,7 +80,8 @@ pub fn effective_inputs(input: impl Read) -> Result<Value, String> {
         &request.context.sha256,
         matches!(request.scope, Some(Scope::Collect { .. })),
     )?;
-    let (old, current) = transition::load_view(&view, &request.config_path)?;
+    let (old, current) =
+        transition::load_checkout_view(&request.candidate.root, &view, &request.config_path)?;
     let effective = match validation {
         InputValidation::Collection => {
             inputs::validate_collection(&request, &old, &current, &selected)?

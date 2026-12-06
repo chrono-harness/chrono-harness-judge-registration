@@ -721,7 +721,11 @@ fn evaluate(
         }
         admitted.insert(
             "registration_view".into(),
-            transition::shared_base_documents(view),
+            if matches!(req.scope, Some(wire::Scope::Unit { .. })) {
+                transition::unit_view(view)?
+            } else {
+                transition::shared_base_documents(view)
+            },
         );
         admitted.insert("registration".into(),value!({"scope":"registration-only","base":req.base.commit,"candidate":req.candidate.commit,"registry_digest":req.registries.digest,"input_closure":new.config["input_closure"]["status"],"completeness_proven":false,"previous_enforcement":if old.config["status"]=="proposed"{"none"}else{"enabled"}}));
     }
