@@ -313,6 +313,14 @@ fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
                 let block = &query["profile"]["execution_units"];
                 let collection = field(block, "report_path")?;
                 let one = field(&block["units"]["one"], "report_path")?;
+                if block["units"]
+                    .as_object()
+                    .is_some_and(|units| units.len() == 1)
+                    && collection == ".chrono-harness/state/collected.json"
+                    && one == ".chrono-harness/state/one.json"
+                {
+                    return Ok(Value::Null);
+                }
                 let two = field(&block["units"]["two"], "report_path")?;
                 let paths =
                     [collection, one, two].map(|p| p.strip_prefix(".chrono-harness/state/"));
@@ -355,6 +363,41 @@ fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
             }
             "full-execution-units" if query["profile"]["execution_units"].is_object() => {
                 Ok(query["profile"]["execution_units"].clone())
+            }
+            "required-units" => {
+                let selected = query["selected"]
+                    .as_array()
+                    .ok_or("missing selected tests")?;
+                let units = query["units"]
+                    .as_object()
+                    .ok_or("missing execution units")?;
+                Ok(json!(
+                    units
+                        .iter()
+                        .filter_map(|(unit, definition)| {
+                            definition["tests"]
+                                .as_array()?
+                                .iter()
+                                .any(|test| selected.contains(test))
+                                .then_some(unit)
+                        })
+                        .collect::<Vec<_>>()
+                ))
+            }
+            "unit-tests" => {
+                let unit = field(&query, "unit")?;
+                let tests = query["units"][unit]["tests"]
+                    .as_array()
+                    .ok_or("missing unit tests")?;
+                let selected = query["selected"]
+                    .as_array()
+                    .ok_or("missing selected tests")?;
+                Ok(json!(
+                    tests
+                        .iter()
+                        .filter(|test| selected.contains(test))
+                        .collect::<Vec<_>>()
+                ))
             }
             "registry-identity"
                 if query["documents"][field(&query, "entry")?]["schema"]

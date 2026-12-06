@@ -61,7 +61,7 @@
 
 A selected Linux x86_64 v4 profile can declare a `present` input with `system_alias`, its original absolute `location`, `sha256` and byte `length`. The alias contains `platform: linux-x86_64`, the absolute regular-file endpoint `resolved` and the ordered `links`. Each link records its absolute `path` and literal `target`, which may be absolute or relative. Registration compares each directory and link with the actual lookup and returns `{alias, sha256, length}` by input ID in `system_aliases`. The v3 blob keeps that origin and live validation repeats the lookup.
 
-`collection-inputs-v1` 从标准输入读取 `config`、`base`、`candidate` 和 `selected`。两端的登记文档用路径到 JSON 对象的映射表示。命令按选中的测试返回两端收集所需的输入 ID，保留基线独有或候选新增执行单元的处理。成功写出 `base` 和 `candidate` 数组，错误写入 stderr 并退出 2。
+`collection-inputs-v1` 从标准输入读取 `config`、`base`、`candidate` 和 `selected`。两端的登记文档用路径到 JSON 对象的映射表示。命令按选中的测试返回两端收集所需的输入 ID，可选的 `unit` 将显式请求的候选单元加入所选单元，并将原分配和现分配投影到固定两端。省略或传 null 表示普通收集，未知单元退出 2。成功写出 `base` 和 `candidate` 数组，错误写入 stderr 并退出 2。
 
 `impact-views-v1` 供 FILEMAP 解释两个固定端点的登记。stdin 中的 `originals` 按基线、候选顺序给出两个按仓内路径索引的 UTF-8 原文表，保留换行和空白。`operation.mode` 为 `endpoints` 时提供 `base`、`candidate`、`config` 和可选的 `scheduling`。为 `request` 或 `collection` 时提供已封存的 `request`，收集时还可提供按原单元绑定的 `migration` 原件。
 
