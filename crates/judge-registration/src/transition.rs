@@ -118,6 +118,52 @@ fn config_binding_selected(
     )
 }
 #[cfg(not(verus_keep_ghost))]
+pub(crate) fn shared_base_documents(mut view: Value) -> Value {
+    if view["schema"] != "chrono-registration-view/v2" || !view["conversion"].is_null() {
+        return view;
+    }
+    let shared: Vec<String> = view["base"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(path, document)| view["candidate"].get(path) == Some(*document))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if !shared.is_empty() {
+        let base = view["base"]
+            .as_object_mut()
+            .expect("registered base documents");
+        for path in &shared {
+            base.remove(path);
+        }
+        view["base_from_candidate"] = value!(shared);
+    }
+    view
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn base_documents(view: &Value) -> Result<Values, String> {
+    let mut base: Values =
+        serde_json::from_value(view["base"].clone()).map_err(|e| e.to_string())?;
+    if let Some(shared) = view.get("base_from_candidate") {
+        if view["schema"] != "chrono-registration-view/v2" || !view["conversion"].is_null() {
+            return Err("unsupported shared registration documents".into());
+        }
+        let paths: Vec<String> =
+            serde_json::from_value(shared.clone()).map_err(|e| e.to_string())?;
+        for path in paths {
+            let original = view["candidate"]
+                .get(&path)
+                .ok_or("missing shared registration document")?;
+            if base.insert(path, original.clone()).is_some() {
+                return Err("conflicting shared registration document".into());
+            }
+        }
+    }
+    Ok(base)
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub(crate) fn load_view(
     view: &Value,
     config: &str,
@@ -130,12 +176,17 @@ fn load_selected_view(
     config: &str,
     selections: EndpointSelections<'_>,
 ) -> Result<(Registrations, Registrations), String> {
-    let a: Values = serde_json::from_value(view["base"].clone()).map_err(|e| e.to_string())?;
+    let a = base_documents(view)?;
     let b: Values = serde_json::from_value(view["candidate"].clone()).map_err(|e| e.to_string())?;
     let identities = config_binding_selected(&a, &b, config, selections)?;
-    if identities["base"]["selection"].is_object()
-        || identities["candidate"]["selection"].is_object()
+    let selected = identities["base"]["selection"].is_object()
+        || identities["candidate"]["selection"].is_object();
+    if view.get("base_from_candidate").is_some()
+        && (!selected || view["binding"]["registry"] != facts::registry_digest(&a, &b)?)
     {
+        return Err("shared registration document binding mismatch".into());
+    }
+    if selected {
         if view["schema"] != "chrono-registration-view/v2" || view["config_bindings"] != identities
         {
             return Err("registration view selection binding mismatch".into());
@@ -236,6 +287,9 @@ pub(crate) fn validate_retained_snapshots(
         selections,
     )?;
     expected["binding"] = binding;
+    if supplied.get("base_from_candidate").is_some() {
+        expected = shared_base_documents(expected);
+    }
     if *supplied != expected {
         return Err("E_COLLECTION_INPUT: original registration view differs".into());
     }
@@ -325,12 +379,12 @@ pub(crate) fn views_from_snapshots<'a>(
             {
                 return Err("registration view selection binding mismatch".into());
             }
-            let original = if v["conversion"].is_null() {
-                &v["base"]
+            let original_matches = if v["conversion"].is_null() {
+                base_documents(v)? == base_snapshot.values
             } else {
-                &v["conversion"]["input"]["original"]
+                v["conversion"]["input"]["original"] == value!(base_snapshot.values)
             };
-            if *original != value!(base_snapshot.values)
+            if !original_matches
                 || (!v["conversion"].is_null()
                     && v["conversion"]["input"]["original_bytes"] != value!(base_snapshot.bytes))
             {

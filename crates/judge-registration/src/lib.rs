@@ -719,7 +719,10 @@ fn evaluate(
         if let Some(units) = new.config().get("execution_units") {
             admitted.insert("execution_units".into(), units.clone());
         }
-        admitted.insert("registration_view".into(), view);
+        admitted.insert(
+            "registration_view".into(),
+            transition::shared_base_documents(view),
+        );
         admitted.insert("registration".into(),value!({"scope":"registration-only","base":req.base.commit,"candidate":req.candidate.commit,"registry_digest":req.registries.digest,"input_closure":new.config["input_closure"]["status"],"completeness_proven":false,"previous_enforcement":if old.config["status"]=="proposed"{"none"}else{"enabled"}}));
     }
     Ok(())

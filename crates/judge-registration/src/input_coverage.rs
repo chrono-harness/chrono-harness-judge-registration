@@ -220,7 +220,7 @@ pub(crate) fn selection(
         &program("routes")?,
         "global-selection",
         Some(root),
-        &serde_json::json!({"config":req.config_path,"base":view["base"],"candidate":view["candidate"],
+        &serde_json::json!({"config":req.config_path,"base":crate::transition::base_documents(view)?,"candidate":view["candidate"],
             "tests":impact.tests,"retired_tests":impact.retired_tests}),
     )?;
     Ok((selected, impact.retired_tests))
