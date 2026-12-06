@@ -237,6 +237,23 @@ impl<'a> InstalledGit<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl InstalledGit<'_> {
+    pub(crate) fn tree_modes(
+        &self,
+        endpoint: &str,
+    ) -> Result<BTreeMap<String, crate::registrations::TreeMode>> {
+        #[derive(serde::Deserialize)]
+        struct TreeEntry {
+            mode: crate::registrations::TreeMode,
+        }
+        let entries: BTreeMap<String, TreeEntry> = self.query(json!({
+            "op":"tree-entries", "endpoint":endpoint, "retain_output_modes":false
+        }))?;
+        Ok(entries
+            .into_iter()
+            .map(|(path, entry)| (path, entry.mode))
+            .collect())
+    }
+
     pub(crate) fn blob(&self, root: &Path, commit: &str, path: &str) -> Result<Vec<u8>> {
         self.endpoint(root, commit)?;
         self.stream

@@ -234,7 +234,27 @@ pub(crate) fn load_checkout_view(
     config: &str,
 ) -> Result<(Registrations, Registrations), String> {
     if view["schema"] != FIXED_VIEW {
-        return load_view(view, config);
+        let installed = std::cell::OnceCell::new();
+        let get_reader = || {
+            installed
+                .get_or_init(|| {
+                    let binding = &view["binding"];
+                    let base = crate::schema::string(&binding["base"])?;
+                    let candidate = crate::schema::string(&binding["candidate"])?;
+                    facts::full_oid(base)?;
+                    facts::full_oid(candidate)?;
+                    InstalledGit::configured(root, base, candidate, config)
+                })
+                .as_ref()
+                .map_err(Clone::clone)
+        };
+        let result = load_selected_view(view, config, EndpointSelections::default(), get_reader);
+        let closed = installed
+            .into_inner()
+            .transpose()?
+            .map(InstalledGit::finish)
+            .transpose();
+        return result.and_then(|pair| closed.map(|_| pair));
     }
     let binding = &view["binding"];
     let base = crate::schema::string(&binding["base"])?;
@@ -279,17 +299,11 @@ pub(crate) fn base_documents(view: &Value) -> Result<Values, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(crate) fn load_view(
-    view: &Value,
-    config: &str,
-) -> Result<(Registrations, Registrations), String> {
-    load_selected_view(view, config, EndpointSelections::default())
-}
-#[cfg(not(verus_keep_ghost))]
-fn load_selected_view(
+fn load_selected_view<'a>(
     view: &Value,
     config: &str,
     selections: EndpointSelections<'_>,
+    get_reader: impl Fn() -> Result<&'a InstalledGit<'a>, String>,
 ) -> Result<(Registrations, Registrations), String> {
     let a = base_documents(view)?;
     let b: Values = serde_json::from_value(view["candidate"].clone()).map_err(|e| e.to_string())?;
@@ -316,7 +330,9 @@ fn load_selected_view(
             }
         }
     }
-    let mut old = Registrations::load_selected(&a, config, selections.base)?;
+    let mut old = Registrations::load_selected(&a, config, selections.base, || {
+        get_reader()?.tree_modes("base")
+    })?;
     old.historical =
         serde_json::from_value(view["historical"].clone()).map_err(|e| e.to_string())?;
     if let Some(raw) = view["conversion"]["input"].get("original") {
@@ -334,7 +350,10 @@ fn load_selected_view(
             );
         }
     }
-    let current = Registrations::load_selected(&b, config, selections.candidate)?;
+    let current = Registrations::load_selected(&b, config, selections.candidate, || {
+        get_reader()?.tree_modes("candidate")
+    })?;
+    old.validate_reservation_delta(&current, || get_reader()?.query(value!({"op":"delta"})))?;
     validate_fragment_retirements(&old, &current)?;
     Ok((old, current))
 }
@@ -518,7 +537,8 @@ pub(crate) fn views_from_snapshots<'a>(
                 return Err("registration view original endpoint mismatch".into());
             }
         }
-        let (a, b) = load_view(v, &req.config_path)?;
+        let (a, b) =
+            load_selected_view(v, &req.config_path, EndpointSelections::default(), reader)?;
         return Ok((a, b, (*v).clone()));
     }
     let a = base_snapshot.values;
@@ -770,8 +790,10 @@ fn interpret_mode<'a>(
     allow_conversion: bool,
     selections: EndpointSelections<'_>,
 ) -> Result<(Registrations, Registrations, Value), String> {
-    let new = Registrations::load_selected(&candidate, config, selections.candidate)
-        .map_err(|e| format!("candidate: {e}"))?;
+    let new = Registrations::load_selected(&candidate, config, selections.candidate, || {
+        get_reader()?.tree_modes("candidate")
+    })
+    .map_err(|e| format!("candidate: {e}"))?;
     let deferred = consumer.is_some_and(|id| downstream_validator(&new, id));
     let raw_config =
         facts::selected_registry_identity(&raw, config, selections.base)?.effective_path;
@@ -825,8 +847,11 @@ fn interpret_mode<'a>(
         }
     }
     if matching.is_empty() && !legacy_required {
-        let old = Registrations::load_selected(&raw, config, selections.base)
-            .map_err(|e| format!("base: {e}"))?;
+        let old = Registrations::load_selected(&raw, config, selections.base, || {
+            get_reader()?.tree_modes("base")
+        })
+        .map_err(|e| format!("base: {e}"))?;
+        old.validate_reservation_delta(&new, || get_reader()?.query(value!({"op":"delta"})))?;
         validate_fragment_retirements(&old, &new)?;
         return Ok((old, new, view));
     }
@@ -1012,7 +1037,7 @@ fn interpret_mode<'a>(
     } else {
         value!({"input":input,"input_digest":receipt.stdin_sha256,"output":output,"output_digest":receipt.stdout_sha256,"profile_path":path,"script":script_path,"script_sha256":sha256(&script_bytes),"tool_id":method.tool,"tool":tool,"process":receipt,"certification":"unresolved: workflow producer required"})
     };
-    let (old, _) = load_selected_view(&view, config, selections)?;
+    let (old, _) = load_selected_view(&view, config, selections, get_reader)?;
     // Every explicitly removed malformed definition must survive as its original bytes/value.
     for record in profile["legacy_records"].as_array().unwrap() {
         let raw_config =

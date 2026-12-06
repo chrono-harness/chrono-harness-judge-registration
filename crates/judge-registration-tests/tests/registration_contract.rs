@@ -2653,6 +2653,95 @@ fn assert_tree_filemap_rejected(query: &Value) {
     assert!(!output.stderr.is_empty(), "input: {query}");
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn full_transition_and_collection_expand_only_the_fixed_endpoints() {
+    use chrono_judge_registration::{ci_transition, impact_views, wire::Request};
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let before = support::values();
+    let mut reserved = before.clone();
+    let path = "lean/proofs/proposition/Solution.lean";
+    reserved.get_mut(support::FM).unwrap()["reserved_files"] =
+        json!([reservation(json!({"path":path}))]);
+    let base = "1".repeat(40);
+    let head = "2".repeat(40);
+    let facts = |entries: Value, delta: Value| {
+        write(
+            &root,
+            ".chrono-harness/state/fixture-facts.json",
+            &json!({"base":{"entries":{}}, "candidate":{"entries":entries}, "delta":delta}),
+        );
+    };
+    let schedule = |old: &support::Values| {
+        let query = json!({"config":support::CONFIG, "base":base, "candidate":head,
+            "documents":[old,reserved], "retired":[], "mode":"full-schedule"});
+        ci_transition::query(&root, query.to_string().as_bytes()).unwrap()["result"].clone()
+    };
+    let contains = |plans: &Value, endpoint: &str| {
+        plans[endpoint]["filemap"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"] == path)
+    };
+
+    facts(json!({}), json!([]));
+    assert!(!contains(&schedule(&before)["Ok"], "candidate"));
+    let added = json!([{"kind":"A","path":path,"old_blob":null,"new_blob":head,
+        "old_mode":null,"new_mode":"100644"}]);
+    facts(json!({(path):{"mode":"100644"}}), added.clone());
+    let plans = schedule(&reserved)["Ok"].clone();
+    assert!(!contains(&plans, "previous"));
+    assert!(contains(&plans, "candidate"));
+    assert!(
+        schedule(&before)["Err"]
+            .as_str()
+            .unwrap()
+            .contains("requires unchanged base declarations")
+    );
+
+    let original = wire::digest(&json!({"base":reserved,"candidate":reserved})).unwrap();
+    let mut request: Request = serde_json::from_value(json!({
+        "protocol":"chrono-judge/v1","request_id":"","judge_id":"ci","mode":"evaluate",
+        "scope":{"kind":"collect","manifest":"manifest.json"},
+        "base":{"commit":base,"tree":base,"root":root},
+        "candidate":{"commit":head,"tree":head,"root":root},"delta":added,
+        "registries":{"base":"before","candidate":"after","digest":original},
+        "context":{"path":"context","sha256":"a".repeat(64)},"impact":{},"prior_results":[],
+        "config_path":support::CONFIG,"checkout":{"head":head,"tracked":[],"untracked":[],"index_flags":[]},
+        "runner":{"path":"runner","sha256":"a".repeat(64),"version":"fixture"}
+    })).unwrap();
+    let documents: std::collections::BTreeMap<_, _> = reserved
+        .iter()
+        .map(|(path, doc)| (path.as_str(), doc.to_string()))
+        .collect();
+    let collect = |request: &mut Request| {
+        let mut payload = serde_json::to_value(&*request).unwrap();
+        payload.as_object_mut().unwrap().remove("request_id");
+        request.request_id = wire::digest(&payload).unwrap();
+        let query = json!({"operation":{"mode":"ci-collection","request":request,"migration":null},
+            "originals":[documents,documents]});
+        impact_views::query(&root, query.to_string().as_bytes()).unwrap()["outcome"].clone()
+    };
+    assert_eq!(collect(&mut request)["ready"], plans);
+    request.registries.digest = "0".repeat(64);
+    assert_eq!(collect(&mut request)["error"], "registry digest mismatch");
+
+    write(
+        &root,
+        ".chrono-harness/state/fixture-facts.json",
+        &json!({"base":{"entries":{}}}),
+    );
+    assert!(
+        schedule(&reserved)["Err"]
+            .as_str()
+            .unwrap()
+            .contains("missing fixture endpoint tree")
+    );
+}
+
 #[test]
 fn filemap_tree_view_materializes_declared_rows_with_source_pointers() {
     let root = support::FM;

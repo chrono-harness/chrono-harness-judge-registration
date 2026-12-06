@@ -145,7 +145,10 @@ pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
     facts::full_oid(&base)?;
     facts::full_oid(&candidate)?;
     let installed = std::cell::OnceCell::new();
-    let reader_mode = transition_reader(git.as_ref(), matches!(mode, Mode::Execute { .. }));
+    let reader_mode = transition_reader(
+        git.as_ref(),
+        matches!(mode, Mode::Execute { .. } | Mode::FullSchedule),
+    );
     let get_reader = || {
         installed.get_or_init(|| match &reader_mode {
             TransitionReader::Observed(binding) => InstalledGit::observed(root, Some(&base), &candidate, &binding.config,
@@ -165,7 +168,9 @@ pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
             Mode::Execute { environment } => Some(environment),
         };
         // A legacy execution has no caller-bound reader to check its configuration.
-        if matches!(reader_mode, TransitionReader::Configured) {
+        if matches!(mode, Mode::Execute { .. })
+            && matches!(reader_mode, TransitionReader::Configured)
+        {
             get_reader()?;
         }
         let (old, new, view) = transition::interpret_ci_documents(
