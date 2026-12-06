@@ -197,8 +197,12 @@ pub(super) fn sealed(host: &Host, context: Value, initial: bool) -> Value {
 
 #[cfg(not(verus_keep_ghost))]
 pub(super) fn invoke(host: &Host, context: Value, initial: bool) -> (i32, Value) {
+    invoke_request(host, &sealed(host, context, initial))
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(super) fn invoke_request(host: &Host, request: &Value) -> (i32, Value) {
     let root = host.root();
-    let request = sealed(host, context, initial);
     let mut child = Command::new(root.join(".chrono-harness/bin/chrono-judge-registration"))
         .current_dir(&root)
         .args(["--protocol", request["protocol"].as_str().unwrap()])
@@ -211,7 +215,7 @@ pub(super) fn invoke(host: &Host, context: Value, initial: bool) -> (i32, Value)
         .stdin
         .take()
         .unwrap()
-        .write_all(&serde_json::to_vec(&request).unwrap())
+        .write_all(&serde_json::to_vec(request).unwrap())
         .unwrap();
     let out = child.wait_with_output().unwrap();
     let response = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {

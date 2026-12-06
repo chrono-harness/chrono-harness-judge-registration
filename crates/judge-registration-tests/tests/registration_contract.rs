@@ -1456,6 +1456,31 @@ fn selected_view_shares_equal_documents_and_rechecks_each_fixed_endpoint() {
     full.as_object_mut().unwrap().remove("base_from_candidate");
     full["base"] = facts["before"]["values"].clone();
     assert_eq!(replay(&full).unwrap()["replayed"], true);
+    let mut reference = full.clone();
+    reference["schema"] = json!("chrono-registration-view/v3");
+    reference.as_object_mut().unwrap().remove("base");
+    let retained = [&next_target, &projects, &".chrono-harness/judges.json"];
+    reference["candidate"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|path, _| retained.iter().any(|p| **p == path));
+    let mut scoped = request_fixture::sealed(&host, host.context(), false);
+    scoped["scope"] = json!({"kind":"unit","unit":"book"});
+    scoped.as_object_mut().unwrap().remove("request_id");
+    scoped["request_id"] = json!(chrono_judge_registration::wire::digest(&scoped).unwrap());
+    let (exit, scoped_response) = request_fixture::invoke_request(&host, &scoped);
+    assert_eq!(exit, 0, "{scoped_response:#}");
+    assert_eq!(scoped_response["outputs"]["registration_view"], reference);
+    assert_eq!(replay(&reference).unwrap()["replayed"], true);
+    let mut forged = reference.clone();
+    forged["candidate"][projects]["owners"] = json!(["wrong-owner"]);
+    assert!(replay(&forged).unwrap().get("error").is_some());
+    let mut omitted = reference.clone();
+    omitted["candidate"]
+        .as_object_mut()
+        .unwrap()
+        .remove(projects);
+    assert!(replay(&omitted).unwrap().get("error").is_some());
     let mut corrupted = emitted.clone();
     corrupted["base"].as_object_mut().unwrap().remove(projects);
     corrupted["base_from_candidate"]

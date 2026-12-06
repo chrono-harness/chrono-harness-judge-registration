@@ -91,7 +91,7 @@ pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
             (old, current, None)
         }
         Endpoints::View { config, view } => {
-            let (old, current) = crate::transition::load_view(&view, &config)?;
+            let (old, current) = crate::transition::load_checkout_view(root, &view, &config)?;
             (old, current, None)
         }
         Endpoints::Collection { request, migration } => read_collection(
