@@ -3287,6 +3287,71 @@ fn capture_plan_resolves_only_pinned_external_program_inputs() {
     assert!(chrono_judge_registration::inputs::observe_file(&link).is_err());
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn only_v4_request_bound_git_may_use_an_observed_version() {
+    let mut host = Host::new();
+    let config_path = ".chrono-harness/config.json";
+    for schema in [4, 3] {
+        host.edit(config_path, |config| {
+            config["schema_version"] = json!(schema);
+            config["facts_git"] = json!({"tool":"git"});
+            config["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+            if schema == 4 {
+                config["canonical_check"]["profile"] = json!(".chrono-harness/check.json");
+                config["canonical_check"]["inputs"] = json!({
+                    "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
+                    "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
+                });
+            } else {
+                let check = config["canonical_check"].as_object_mut().unwrap();
+                check.remove("profile");
+                check.remove("inputs");
+            }
+            config["tools"] = json!([
+                {"id":"git","program":"git","resolution":"PATH-once","version_argv":["--version"],"expected_version":null},
+                {"id":"sh","program":"sh","resolution":"PATH-once","version_argv":["--version"],"expected_version":null}
+            ]);
+        });
+        for binding in [Some("git"), Some("other-git"), None] {
+            let mut request = request_fixture::sealed(&host, host.context(), false);
+            let observation = binding.map(|tool| {
+                json!({"binding":{"tool":tool},
+                "processes":[{"argv":["--version"],"exit_code":0}]})
+            });
+            request["observations"]["git_facts"] = json!(observation);
+            request.as_object_mut().unwrap().remove("request_id");
+            request["request_id"] = json!(wire::digest(&request).unwrap());
+            let facts_path = ".chrono-harness/state/fixture-facts.json";
+            let mut facts: Value =
+                serde_json::from_slice(&fs::read(host.root().join(facts_path)).unwrap()).unwrap();
+            facts["observation"] = json!(observation);
+            write(host.root(), facts_path, &facts);
+            let (_, report) = request_fixture::invoke_request(&host, &request);
+            let rejected = |tool: &str| {
+                report["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|finding| {
+                        finding["code"] == "E_INPUT_UNDECLARED"
+                            && finding["message"]
+                                == format!("tool \"{tool}\" has no expected version")
+                    })
+            };
+            assert!(rejected("sh"), "{report}");
+            assert_eq!(
+                rejected("git"),
+                schema != 4 || binding != Some("git"),
+                "{report}"
+            );
+            if binding == Some("git") {
+                assert_eq!(report["outputs"]["git_facts"], json!(observation));
+            }
+        }
+    }
+}
+
 #[test]
 fn capture_plan_binds_the_input_set_and_rejects_unregistered_units() {
     let mut values = support::values();
