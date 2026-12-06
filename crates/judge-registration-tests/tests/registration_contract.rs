@@ -2717,6 +2717,26 @@ fn full_transition_and_collection_expand_only_the_fixed_endpoints() {
         .iter()
         .map(|(path, doc)| (path.as_str(), doc.to_string()))
         .collect();
+    let plain_endpoints = |previous: &support::Values| {
+        let previous: std::collections::BTreeMap<_, _> = previous
+            .iter()
+            .map(|(path, doc)| (path.as_str(), doc.to_string()))
+            .collect();
+        let query = json!({"operation":{"mode":"endpoints","config":support::CONFIG,
+            "base":base,"candidate":head},"originals":[previous,documents]});
+        impact_views::query(&root, query.to_string().as_bytes())
+    };
+    let plain = plain_endpoints(&reserved).unwrap();
+    assert!(!contains(&plain, "base"));
+    assert!(contains(&plain, "candidate"));
+    assert_eq!(plain["commits"], json!([base, head]));
+    assert!(plain.get("git_facts").is_some());
+    assert!(
+        plain_endpoints(&before)
+            .unwrap_err()
+            .contains("requires unchanged base declarations")
+    );
+
     let collect = |request: &mut Request| {
         let mut payload = serde_json::to_value(&*request).unwrap();
         payload.as_object_mut().unwrap().remove("request_id");

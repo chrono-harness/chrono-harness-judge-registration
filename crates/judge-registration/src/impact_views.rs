@@ -311,31 +311,45 @@ fn project(root: &Path, query: Query) -> Result<Value, String> {
             facts::full_oid(&candidate)?;
             let (before, after) = interpret_pair(originals, &config)?;
             let (before, after) = (before.values, after.values);
-            let (old, current, facts) = if scheduling {
-                let reader = crate::historical_git::InstalledGit::configured(
-                    root, &base, &candidate, &config,
-                )?;
-                reader.query::<()>(json!({"op":"verify-config","candidate":candidate}))?;
-                let result = crate::transition::interpret_ci_documents(
-                    || Ok(&reader),
-                    root,
-                    &base,
-                    &candidate,
-                    &config,
-                    before,
-                    after,
-                    None,
-                );
-                let observation = reader.finish();
-                let (old, current, _) = result?;
-                (old, current, Some(observation?))
-            } else {
-                (
-                    Registrations::load(&before, &config)?,
-                    Registrations::load(&after, &config)?,
-                    None,
-                )
+            let installed = std::cell::OnceCell::new();
+            let get_reader = || {
+                installed
+                    .get_or_init(|| {
+                        crate::historical_git::InstalledGit::configured(
+                            root, &base, &candidate, &config,
+                        )
+                    })
+                    .as_ref()
+                    .map_err(Clone::clone)
             };
+            let result: Result<_, String> = (|| {
+                if scheduling {
+                    get_reader()?
+                        .query::<()>(json!({"op":"verify-config","candidate":candidate}))?;
+                    let (old, current, _) = crate::transition::interpret_ci_documents(
+                        get_reader, root, &base, &candidate, &config, before, after, None,
+                    )?;
+                    Ok((old, current))
+                } else {
+                    let old = Registrations::load_selected(&before, &config, None, || {
+                        get_reader()?.tree_modes("base")
+                    })?;
+                    let current = Registrations::load_selected(&after, &config, None, || {
+                        get_reader()?.tree_modes("candidate")
+                    })?;
+                    old.validate_reservation_delta(&current, || {
+                        get_reader()?.query(json!({"op":"delta"}))
+                    })?;
+                    Ok((old, current))
+                }
+            })();
+            let facts = installed
+                .into_inner()
+                .transpose()?
+                .map(crate::historical_git::InstalledGit::finish)
+                .transpose();
+            let (old, current) = result?;
+            let facts = facts?;
             let mut reply = pair(&old, &current)?;
             reply["commits"] = json!([base, candidate]);
             if let Some(facts) = facts {
