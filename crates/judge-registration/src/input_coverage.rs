@@ -181,6 +181,7 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn selection(
     req: &crate::wire::Request,
+    previous: &Registrations,
     candidate: &Registrations,
     view: &Value,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
@@ -216,11 +217,16 @@ pub(crate) fn selection(
     {
         return Err(format!("fixed endpoint selection: {finding}"));
     }
+    let base_docs = previous.documents_for_routes(crate::transition::base_documents(view)?)?;
+    let candidate_docs =
+        serde_json::from_value(view["candidate"].clone()).map_err(|e| e.to_string())?;
+    let candidate_docs = candidate.documents_for_routes(candidate_docs)?;
     let selected: BTreeSet<String> = crate::runner_session::query(
         &program("routes")?,
         "global-selection",
         Some(root),
-        &serde_json::json!({"config":req.config_path,"base":crate::transition::base_documents(view)?,"candidate":view["candidate"],
+        &serde_json::json!({"config":req.config_path,
+            "base":base_docs, "candidate":candidate_docs,
             "tests":impact.tests,"retired_tests":impact.retired_tests}),
     )?;
     Ok((selected, impact.retired_tests))

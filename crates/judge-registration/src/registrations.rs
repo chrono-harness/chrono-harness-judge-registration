@@ -926,6 +926,37 @@ impl Registrations {
         crate::execution::scheduling(s.filemap(), s.projects(), &s.config()["artifacts"])?;
         Ok(s)
     }
+    /// Keep original shards and root declarations for a document-only consumer.
+    /// Materialize only the rows admitted from this endpoint's reserved paths.
+    pub fn documents_for_routes(
+        &self,
+        mut originals: BTreeMap<String, Value>,
+    ) -> Result<BTreeMap<String, Value>> {
+        if let Some(reservations) = &self.reservation_declarations {
+            let path = schema::string(&self.config()["registries"]["filemap"])?;
+            let root = originals.get_mut(path).ok_or("missing original FILEMAP")?;
+            let fields = root.as_object_mut().ok_or("invalid original FILEMAP")?;
+            if fields.remove("reserved_files").as_ref() != Some(reservations) {
+                return Err(
+                    "original FILEMAP reservations differ from the admitted endpoint".into(),
+                );
+            }
+            let files = fields
+                .get_mut("files")
+                .and_then(Value::as_array_mut)
+                .ok_or("missing original FILEMAP files")?;
+            for row in schema::array(&self.filemap()["files"])? {
+                let name = schema::string(&row["path"])?;
+                if self.file_origins.get(name).is_some_and(|origin| {
+                    origin.path == path && origin.pointer.starts_with("/reserved_files/")
+                }) {
+                    files.push(row.clone());
+                }
+            }
+        }
+        Ok(originals)
+    }
+
     pub(crate) fn validate_reservation_delta(
         &self,
         current: &Self,
