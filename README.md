@@ -87,15 +87,15 @@ routes 取得 FILEMAP 的退役测试后，可以用 `test-retirements-v1` 的 `
 
 `chrono-judge-registration classification-inputs-v1 SELECTOR` 从 stdin 接收封存的原生判官请求。它解释两个固定端点，将 DELTA、登记、前置 impact 和 costs 及其绑定传给调用者给出的绝对路径程序 `SELECTOR plan-classification-v1`。选择器返回两个端点所需的路径数组 `base`、`candidate` 和透传的 `context`。registration 只接受已声明且在对应 DELTA 端点存在的路径，优先使用解释后的登记文档，其余从对应提交读取。stdout 返回 runner judge-pipeline 的输入生产者响应，成功和业务失败均保留本次已执行的 Git 读取记录。
 
-projects 使用 `project-views-v1` 解释固定端点。标准输入提供封存的 `request`、两端按路径索引的 UTF-8 原文 `originals` 和是否在当前检出核验输入的 `validate_inputs`。输出以请求 ID 和提交对绑定登记视图、实际配置路径、已选 FILEMAP、配对归属、测试操作及退役声明。历史转换产生的 Git 观察随结果返回。登记错误保留在 `error`。
+projects 使用 `project-views-v1` 解释固定端点。标准输入提供封存的 `request`、两端按路径索引的 UTF-8 原文 `originals` 和是否在当前检出核验输入的 `validate_inputs`。输出以请求 ID 和提交对绑定登记视图、实际配置路径、配对归属、测试操作及退役声明。顶层 `filemap` 和 `projects` 包含选定端点合并宿主 FILEMAP 分片后的登记。Projects 从 `projects` 读取项目和脚本的方法，原始项目文档可从 `view.candidate` 核对。历史转换产生的 Git 观察随结果返回。登记错误保留在 `error`。
 
 平台选择器的 `chrono-registration-view/v2` 保留完整的候选登记。没有历史转换时，`base_from_candidate` 可以逐路径引用两端相同的文档值，`base` 保留基线特有或有变动的文档。读取器在固定两端的登记快照上核对还原值、提交、入口与实际平台配置。历史转换保留独立的原件和回执。
 
-在选定平台的普通单元中，Registration 输出 `chrono-registration-view/v3`。Filemap 和 Routes 可以按原样转交该视图。Routes 直接读取候选判官登记，Projects 直接读取候选平台配置、项目和判官登记，因此 `candidate` 保留这三份文档。其余文档来自 `binding` 指定的两个 Git 提交；读取器逐端恢复原入口和平台选择，核对登记摘要及三份内嵌文档，并拒绝缺失原件或不一致的绑定。跨平台汇总使用原单元的已绑定平台。历史转换与已留存的 v2 视图仍按各自的原件复核。
+在选定平台的普通单元中，Registration 输出 `chrono-registration-view/v3`。Filemap 和 Routes 可以按原样转交该视图。Routes 直接读取候选判官登记，Projects 读取候选平台配置和判官登记。`candidate` 保留这两份文档以及合并分片前的项目原文，供读取器复核。其余文档来自 `binding` 指定的两个 Git 提交；读取器逐端恢复原入口和平台选择，核对登记摘要及三份内嵌文档，并拒绝缺失原件或不一致的绑定。跨平台汇总使用原单元的已绑定平台。历史转换与已留存的 v2 视图仍按各自的原件复核。
 
 `project-evidence-v1` 接收原 `request`、已解释的 `view` 和 `evidence`。`live` 模式在执行后复核现场输入，`retained` 从调用方提供的产物映射和可选运输位置读取原件，`unit` 核对原登记视图后将有效输入投影到单元。同平台 Projects 汇总可以在 `unit` 模式的 `evidence` 中传 `include_impact: true`。响应另含 `commits` 和 `impact_views`，用从 Git 复核的原单元两端登记、修复的歧义和有效环境重建 Filemap 库存。单元请求、提交对和候选入口环境必须相符。成功返回请求 ID 和有效输入，失败写入标准错误并退出 2。`check-project-registry-v1` 接收独立的项目登记文档，调用相同的结构校验，成功返回 JSON null。
 
-跨平台汇总使用 `native-unit-view-v1`。在汇总检出内传入原生单元的 `request`、Registration 原件 `supplied_view`、报告中的 `effective_inputs`、CI 已核实的 `source_selection` 与 `source_binding`，以及原件清单 `artifacts` 和可空的 `transport`。Runner 从固定的 base 与 candidate 提交重读该单元的登记。Registration 核对原视图、历史转换及输入文件，返回原请求 ID、提交对和已验证的有效输入。Filemap 请求 `projection: "impact"`，获取两端节点、归属与有效环境。Projects 请求 `projection: "projects"`，同时取得执行器登记投影和同一原件对应的 `impact_views`。
+跨平台汇总使用 `native-unit-view-v1`。在汇总检出内传入原生单元的 `request`、Registration 原件 `supplied_view`、报告中的 `effective_inputs`、CI 已核实的 `source_selection` 与 `source_binding`，以及原件清单 `artifacts` 和可空的 `transport`。Runner 从固定的 base 与 candidate 提交重读该单元的登记。Registration 核对原视图、历史转换及输入文件，返回原请求 ID、提交对和已验证的有效输入。Filemap 请求 `projection: "impact"`，获取两端节点、归属与有效环境。Projects 请求 `projection: "projects"`，从响应的 `view.projects` 读取合并后的项目和脚本，并取得同一原件对应的 `impact_views`。
 
 CI 向 `check-documents-v1` 的 stdin 提交 JSON，`entry` 为登记入口，`documents` 按路径提供该 Git 端点的文档。程序核验所有登记后向 stdout 写入选中的有效配置路径（JSON 字符串），退出 0。输入或登记有误时向 stderr 写入原因并退出 2。
 
