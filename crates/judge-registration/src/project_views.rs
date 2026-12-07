@@ -64,6 +64,7 @@ pub(crate) fn project(
     json!({
         "config_path": current.effective_config_path(),
         "filemap": current.filemap(),
+        "projects": current.projects(),
         "definitions": definitions,
         "bindings": current.test_bindings(),
         "retirements": transition::retirement_requests(current),

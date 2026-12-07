@@ -2382,6 +2382,25 @@ fn downstream_verification_uses_the_fixed_filemap_and_project_roots() {
             .unwrap()["verification"]["roots"][0]["path"],
         proof
     );
+    let host = Host::new();
+    let mut request = request_fixture::sealed(&host, host.context(), false);
+    for (documents, expected) in [(&base, &old), (&docs, &current)] {
+        request["registries"]["digest"] =
+            json!(chrono_judge_registration::facts::registry_digest(documents, documents).unwrap());
+        request.as_object_mut().unwrap().remove("request_id");
+        request["request_id"] = json!(wire::digest(&request).unwrap());
+        let originals: std::collections::BTreeMap<_, _> = documents
+            .iter()
+            .map(|(path, value)| (path, value.to_string()))
+            .collect();
+        let input =
+            json!({"request":request, "originals":[originals,originals], "validate_inputs":false});
+        let reply =
+            chrono_judge_registration::project_views::views(input.to_string().as_bytes()).unwrap();
+        assert!(reply["error"].is_null(), "{reply}");
+        assert_eq!(reply["projects"], expected["projects"]);
+        assert_eq!(reply["view"]["candidate"][PROJECTS], documents[PROJECTS]);
+    }
     let full = support::load(&docs);
     assert_eq!(full.projects(), &current["projects"]);
     assert_eq!(full.filemap(), &current["filemap"]);
