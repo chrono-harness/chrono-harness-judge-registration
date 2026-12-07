@@ -2737,6 +2737,44 @@ fn full_transition_and_collection_expand_only_the_fixed_endpoints() {
             .contains("requires unchanged base declarations")
     );
 
+    let (old, new, _) = chrono_judge_registration::interpret(
+        &root,
+        &base,
+        &head,
+        support::CONFIG,
+        reserved.clone(),
+        reserved.clone(),
+        &Default::default(),
+    )
+    .unwrap();
+    let old_docs = old.documents_for_routes(reserved.clone()).unwrap();
+    let new_docs = new.documents_for_routes(reserved.clone()).unwrap();
+    let mut original = reserved.clone();
+    original
+        .get_mut(support::FM)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("reserved_files");
+    assert_eq!(old_docs, original);
+    let expected_files = original.get_mut(support::FM).unwrap()["files"]
+        .as_array_mut()
+        .unwrap();
+    expected_files.push(
+        json!({"path":path, "owner":"p", "surface":"product", "cost":"unknown",
+        "edges":[{"kind":"compile","to":"project:p"}]}),
+    );
+    assert_eq!(new_docs, original);
+    let retirements = json!({"judge":"routes","retired_tests":[],"endpoints":{
+        "mode":"documents","config":support::CONFIG,"base":old_docs,"candidate":new_docs}});
+    assert!(
+        chrono_judge_registration::test_retirements::query(
+            &root,
+            retirements.to_string().as_bytes()
+        )
+        .is_ok()
+    );
+
     let collect = |request: &mut Request| {
         let mut payload = serde_json::to_value(&*request).unwrap();
         payload.as_object_mut().unwrap().remove("request_id");

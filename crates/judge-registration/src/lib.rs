@@ -855,7 +855,7 @@ fn readiness(
     }
     input_coverage::validate(n, r);
     if scoped && r.status == Status::Pass {
-        match input_coverage::selection(req, n, view).and_then(|(selected, retired)| {
+        match input_coverage::selection(req, old, n, view).and_then(|(selected, retired)| {
             input_coverage::require_selected(n, &selected).map_err(|e| format!("candidate: {e}"))?;
             let joint_retirements = input_coverage::historical_obligations(old, n, &selected, &retired)?;
             Ok(value!({"base":req.base.commit,"candidate":req.candidate.commit,"selected_tests":selected,"retired_tests":retired,"joint_retirements":joint_retirements}))
