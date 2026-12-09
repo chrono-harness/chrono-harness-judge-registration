@@ -1,57 +1,76 @@
-use chrono_judge_registration::rust_contract_source::check_source;
+#![allow(unexpected_cfgs)]
 
-const PATH: &str = "src/example.rs";
-const RULE: &str = "pub fn next(n: u8) -> u8 { n + 1 }";
-const POST: &str = "#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == n + 1,))]";
-const MARK: &str = "// verus-boundary 1b156dad7a32940ace0064a1c67494b5565cc01f83de5f8b2066100da2b8adbf Formats an HTTP response.";
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
-fn check(source: &str, scheduled: bool) -> Result<(), String> {
-    check_source(PATH, source.as_bytes(), scheduled)
+#[cfg(verus_keep_ghost)]
+verus! {
+fn check_rust_contract_source_expectations() {
+    use super::registration::rust_contract_source::accepts_declaration;
+    super::expect(accepts_declaration(true, true, false, false));
+    super::expect(!accepts_declaration(true, false, false, true));
+    super::expect(!accepts_declaration(true, true, true, true));
+    super::expect(accepts_declaration(false, false, true, true));
+    super::expect(!accepts_declaration(false, true, true, false));
+}
 }
 
-#[test]
-fn contracts_belong_to_executable_functions_and_their_proof() {
-    let source = format!("{POST}{RULE}\nfn second() {{}}");
-    assert!(
-        check(&source, true)
-            .unwrap_err()
-            .contains("src/example.rs:2: second: missing")
-    );
-    assert!(
-        check(&format!("{POST}{RULE}"), false)
-            .unwrap_err()
-            .contains("next: register")
-    );
-    assert!(check(&format!("{POST}{RULE}"), true).is_ok());
-    for clauses in [
-        "ensures true,",
-        "ensures (true), decreases n,",
-        "requires n.ensures()",
-        "ensures,",
-    ] {
-        let source = format!("#[cfg_attr(verus_keep_ghost, verus_spec(r => {clauses}))]{RULE}");
-        assert!(
-            check(&source, true).unwrap_err().contains("next: missing"),
-            "{source}"
-        );
+#[cfg(not(verus_keep_ghost))]
+mod native {
+    use chrono_judge_registration::rust_contract_source::check_source;
+
+    const PATH: &str = "src/example.rs";
+    const RULE: &str = "pub fn next(n: u8) -> u8 { n + 1 }";
+    const POST: &str = "#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == n + 1,))]";
+    const MARK: &str = "// verus-boundary 1b156dad7a32940ace0064a1c67494b5565cc01f83de5f8b2066100da2b8adbf Formats an HTTP response.";
+
+    fn check(source: &str, scheduled: bool) -> Result<(), String> {
+        check_source(PATH, source.as_bytes(), scheduled)
     }
-    for attr in [
-        "#[cfg(windows)]",
-        "#[cfg_attr(unix, cfg(any()))]",
-        "#[verifier::external_body]",
-    ] {
+
+    #[test]
+    fn contracts_belong_to_executable_functions_and_their_proof() {
+        let source = format!("{POST}{RULE}\nfn second() {{}}");
         assert!(
-            check(&format!("{attr}{POST}{RULE}"), true)
+            check(&source, true)
                 .unwrap_err()
-                .contains("next: missing")
+                .contains("src/example.rs:2: second: missing")
         );
+        assert!(
+            check(&format!("{POST}{RULE}"), false)
+                .unwrap_err()
+                .contains("next: register")
+        );
+        assert!(check(&format!("{POST}{RULE}"), true).is_ok());
+        for clauses in [
+            "ensures true,",
+            "ensures (true), decreases n,",
+            "requires n.ensures()",
+            "ensures,",
+        ] {
+            let source = format!("#[cfg_attr(verus_keep_ghost, verus_spec(r => {clauses}))]{RULE}");
+            assert!(
+                check(&source, true).unwrap_err().contains("next: missing"),
+                "{source}"
+            );
+        }
+        for attr in [
+            "#[cfg(windows)]",
+            "#[cfg_attr(unix, cfg(any()))]",
+            "#[verifier::external_body]",
+        ] {
+            assert!(
+                check(&format!("{attr}{POST}{RULE}"), true)
+                    .unwrap_err()
+                    .contains("next: missing")
+            );
+        }
+        assert!(check(&format!("#[cfg(not(test))]{POST}{RULE}"), true).is_ok());
     }
-    assert!(check(&format!("#[cfg(not(test))]{POST}{RULE}"), true).is_ok());
-}
 
-#[test]
-fn parses_native_verus_and_ghost_attributes() {
-    let source = r#"mod rules { vstd::prelude::verus! {
+    #[test]
+    fn parses_native_verus_and_ghost_attributes() {
+        let source = r#"mod rules { vstd::prelude::verus! {
         spec fn positive(n:u8) -> bool { n > 0 }
         proof fn lemma() ensures positive(1) {}
         pub exec fn allowed(n:u8) -> (r:bool) ensures r == positive(n), { n > 0 }
@@ -61,86 +80,87 @@ fn parses_native_verus_and_ghost_attributes() {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r@ =~= v@,))]
     fn identity(v: Vec<u8>) -> Vec<u8> { v }
     "#;
-    let errors = check(source, true).unwrap_err();
-    assert_eq!(errors.lines().count(), 1, "{errors}");
-    assert!(errors.contains("rules::actual: missing"), "{errors}");
-}
+        let errors = check(source, true).unwrap_err();
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+        assert!(errors.contains("rules::actual: missing"), "{errors}");
+    }
 
-#[test]
-fn keeps_existing_digests_and_adjacent_declarations() {
-    for docs in ["", "/// outside the fingerprint\n"] {
+    #[test]
+    fn keeps_existing_digests_and_adjacent_declarations() {
+        for docs in ["", "/// outside the fingerprint\n"] {
+            assert!(
+                check(
+                    &format!("{MARK}\n{docs}{}", RULE.replace("n + 1", "n /* prose */+1")),
+                    false
+                )
+                .is_ok()
+            );
+        }
+        for changed in [RULE.replace("1", "2"), format!("#[inline]\n{RULE}")] {
+            assert!(
+                check(&format!("{MARK}\n{changed}"), false)
+                    .unwrap_err()
+                    .contains("fingerprint no longer matches")
+            );
+        }
+        for target in ["", "\n", "mod rules {", "// another line\n", "#[test]\n"] {
+            if target.is_empty() {
+                continue;
+            }
+            assert!(check(&format!("{MARK}\n{target}{RULE}"), false).is_err());
+        }
+        assert!(
+            check(&format!("{MARK}\n{MARK}\n{RULE}"), false)
+                .unwrap_err()
+                .contains("duplicate")
+        );
+        assert!(
+            check(&format!("const C:bool=true; {MARK}\n{RULE}"), false)
+                .unwrap_err()
+                .contains("own line")
+        );
+        assert!(
+            check(&format!("{MARK}\n{POST}{RULE}"), true)
+                .unwrap_err()
+                .contains("already has")
+        );
         assert!(
             check(
-                &format!("{MARK}\n{docs}{}", RULE.replace("n + 1", "n /* prose */+1")),
+                &format!(
+                    "{}\n{RULE}",
+                    MARK.replace("Formats an HTTP response.", "  ")
+                ),
                 false
             )
-            .is_ok()
+            .is_err()
         );
     }
-    for changed in [RULE.replace("1", "2"), format!("#[inline]\n{RULE}")] {
-        assert!(
-            check(&format!("{MARK}\n{changed}"), false)
-                .unwrap_err()
-                .contains("fingerprint no longer matches")
-        );
-    }
-    for target in ["", "\n", "mod rules {", "// another line\n", "#[test]\n"] {
-        if target.is_empty() {
-            continue;
+
+    #[test]
+    fn reports_methods_and_nested_functions_and_skips_test_modules() {
+        let source = "trait T {fn declared(); fn f() {}} impl T for A { fn f(){ fn inner(){} } } #[cfg(test)] mod tests { fn test(){} } mod other { #![cfg(test)] fn test(){} }";
+        let errors = check(source, true).unwrap_err();
+        assert_eq!(errors.lines().count(), 3, "{errors}");
+        for name in [
+            "T::f: missing",
+            "<A as T>::f: missing",
+            "<A as T>::f::inner: missing",
+        ] {
+            assert!(errors.contains(name), "{errors}");
         }
-        assert!(check(&format!("{MARK}\n{target}{RULE}"), false).is_err());
     }
-    assert!(
-        check(&format!("{MARK}\n{MARK}\n{RULE}"), false)
-            .unwrap_err()
-            .contains("duplicate")
-    );
-    assert!(
-        check(&format!("const C:bool=true; {MARK}\n{RULE}"), false)
-            .unwrap_err()
-            .contains("own line")
-    );
-    assert!(
-        check(&format!("{MARK}\n{POST}{RULE}"), true)
-            .unwrap_err()
-            .contains("already has")
-    );
-    assert!(
-        check(
-            &format!(
-                "{}\n{RULE}",
-                MARK.replace("Formats an HTTP response.", "  ")
-            ),
-            false
-        )
-        .is_err()
-    );
-}
 
-#[test]
-fn reports_methods_and_nested_functions_and_skips_test_modules() {
-    let source = "trait T {fn declared(); fn f() {}} impl T for A { fn f(){ fn inner(){} } } #[cfg(test)] mod tests { fn test(){} } mod other { #![cfg(test)] fn test(){} }";
-    let errors = check(source, true).unwrap_err();
-    assert_eq!(errors.lines().count(), 3, "{errors}");
-    for name in [
-        "T::f: missing",
-        "<A as T>::f: missing",
-        "<A as T>::f::inner: missing",
-    ] {
-        assert!(errors.contains(name), "{errors}");
+    #[test]
+    fn refuses_unenumerable_sources_and_ambiguous_names() {
+        for source in [
+            "fn e(",
+            "include!(\"p.rs\");",
+            "mod a { rules!{} }",
+            "fn e(){} fn e(){}",
+        ] {
+            assert!(check(source, true).unwrap_err().contains(PATH));
+        }
+        let source = "macro_rules! value { () => {1} } fn f()->u8 { value!() }";
+        assert!(check(source, true).unwrap_err().contains("f: missing"));
     }
-}
-
-#[test]
-fn refuses_unenumerable_sources_and_ambiguous_names() {
-    for source in [
-        "fn e(",
-        "include!(\"p.rs\");",
-        "mod a { rules!{} }",
-        "fn e(){} fn e(){}",
-    ] {
-        assert!(check(source, true).unwrap_err().contains(PATH));
-    }
-    let source = "macro_rules! value { () => {1} } fn f()->u8 { value!() }";
-    assert!(check(source, true).unwrap_err().contains("f: missing"));
 }

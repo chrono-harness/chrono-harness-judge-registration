@@ -1,173 +1,194 @@
-//! Exercise the same composed on-disk registration consumed by the host command.
-use chrono_judge_registration::rust_contracts;
-use serde_json::{Value, json};
-use std::path::Path;
-use tempfile::TempDir;
+#![allow(unexpected_cfgs)]
 
-const CONFIG: &str = "config.json";
-const SOURCE: &str = "page.rs";
-const ROOT: &str = "lib.rs";
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
-fn write(root: &Path, path: &str, value: &Value) {
-    std::fs::write(root.join(path), serde_json::to_vec(value).unwrap()).unwrap();
+#[cfg(verus_keep_ghost)]
+verus! {
+fn check_rust_contracts_expectations() {
+    use super::registration::rust_contracts::{admit_root, consumes_source, RootError};
+    super::expect(consumes_source(true, false, false));
+    super::expect(!consumes_source(false, false, true));
+    super::expect(admit_root(true, true, true, false, true).is_ok());
+    super::expect(matches!(admit_root(true, false, true, false, true), Err(RootError::Unscheduled)));
+    super::expect(matches!(admit_root(true, true, true, true, true), Err(RootError::Partial)));
+    super::expect(matches!(admit_root(true, true, true, false, false), Err(RootError::WrongRoot)));
+}
 }
 
-struct Host {
-    dir: TempDir,
-    map: Value,
-    projects: Value,
-}
+#[cfg(not(verus_keep_ghost))]
+mod native {
+    //! Exercise the same composed on-disk registration consumed by the host command.
+    use chrono_judge_registration::rust_contracts;
+    use serde_json::{Value, json};
+    use std::path::Path;
+    use tempfile::TempDir;
 
-impl Host {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        write(
-            dir.path(),
-            CONFIG,
-            &json!({"registries":{"filemap":"FILEMAP.json","projects":"projects.json"}}),
-        );
-        // The registered out-of-line production module shares its crate root.
-        std::fs::write(dir.path().join(SOURCE), b"#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == n))]\nfn page(n:u32)->u32 { n }").unwrap();
-        std::fs::write(dir.path().join(ROOT), "mod page;").unwrap();
-        let map = json!({
-            "files":[
-                {"path":SOURCE,"surface":"product","owner":"shared",
-                 "edges":[{"kind":"runtime-input","to":"project:api"},{"kind":"test-execution","to":"test:api-tests"}],
-                 "verification":{"role":"program","roots":[{"path":ROOT,"operation":"prove"}]}},
-                {"path":ROOT,"surface":"product","owner":"api",
-                 "edges":[{"kind":"runtime-input","to":"project:api"},{"kind":"test-execution","to":"test:api-tests"}],
-                 "verification":{"role":"program","roots":[{"path":ROOT,"operation":"prove"}]}}
-            ],
-            "execution_plans":{"test:api-tests":{"operations":["contracts","prove"],"timeout_seconds":60,"output_limit_bytes":1024}}
-        });
-        let projects = json!({
-            "projects":[{"id":"api","kind":"production","language":"rust","test_project":"api-tests","actions":{
-                "contracts":{"operation":"contracts","tool":"chrono-judge-registration","argv":["rust-contracts",CONFIG,"api"]},
-                "verus":{"operation":"prove","tool":"verus","argv":["--no-cheating","--no-external-by-default",ROOT]}
-            }}], "scripts":[]
-        });
-        Self { dir, map, projects }
+    const CONFIG: &str = "config.json";
+    const SOURCE: &str = "page.rs";
+    const ROOT: &str = "lib.rs";
+
+    fn write(root: &Path, path: &str, value: &Value) {
+        std::fs::write(root.join(path), serde_json::to_vec(value).unwrap()).unwrap();
     }
 
-    fn check(&self, selected: Option<&str>) -> Result<Vec<String>, String> {
-        write(self.dir.path(), "FILEMAP.json", &self.map);
-        write(self.dir.path(), "projects.json", &self.projects);
-        rust_contracts::check(self.dir.path(), CONFIG, selected)
+    struct Host {
+        dir: TempDir,
+        map: Value,
+        projects: Value,
     }
-    fn rejects(&self, text: &str) {
-        let errors = self.check(None).unwrap().join("\n");
-        assert!(errors.contains(text), "{errors:?} did not contain {text:?}");
+
+    impl Host {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            write(
+                dir.path(),
+                CONFIG,
+                &json!({"registries":{"filemap":"FILEMAP.json","projects":"projects.json"}}),
+            );
+            // The registered out-of-line production module shares its crate root.
+            std::fs::write(dir.path().join(SOURCE), b"#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == n))]\nfn page(n:u32)->u32 { n }").unwrap();
+            std::fs::write(dir.path().join(ROOT), "mod page;").unwrap();
+            let map = json!({
+                "files":[
+                    {"path":SOURCE,"surface":"product","owner":"shared",
+                     "edges":[{"kind":"runtime-input","to":"project:api"},{"kind":"test-execution","to":"test:api-tests"}],
+                     "verification":{"role":"program","roots":[{"path":ROOT,"operation":"prove"}]}},
+                    {"path":ROOT,"surface":"product","owner":"api",
+                     "edges":[{"kind":"runtime-input","to":"project:api"},{"kind":"test-execution","to":"test:api-tests"}],
+                     "verification":{"role":"program","roots":[{"path":ROOT,"operation":"prove"}]}}
+                ],
+                "execution_plans":{"test:api-tests":{"operations":["contracts","prove"],"timeout_seconds":60,"output_limit_bytes":1024}}
+            });
+            let projects = json!({
+                "projects":[{"id":"api","kind":"production","language":"rust","test_project":"api-tests","actions":{
+                    "contracts":{"operation":"contracts","tool":"chrono-judge-registration","argv":["rust-contracts",CONFIG,"api"]},
+                    "verus":{"operation":"prove","tool":"verus","argv":["--no-cheating","--no-external-by-default",ROOT]}
+                }}], "scripts":[]
+            });
+            Self { dir, map, projects }
+        }
+
+        fn check(&self, selected: Option<&str>) -> Result<Vec<String>, String> {
+            write(self.dir.path(), "FILEMAP.json", &self.map);
+            write(self.dir.path(), "projects.json", &self.projects);
+            rust_contracts::check(self.dir.path(), CONFIG, selected)
+        }
+        fn rejects(&self, text: &str) {
+            let errors = self.check(None).unwrap().join("\n");
+            assert!(errors.contains(text), "{errors:?} did not contain {text:?}");
+        }
     }
-}
 
-#[test]
-fn reaches_only_scheduled_whole_unit_roots() {
-    let mut host = Host::new();
-    assert_eq!(host.check(None).unwrap(), Vec::<String>::new());
-    assert!(host.check(Some("api")).unwrap().is_empty());
-    for (args, expected) in [
-        (json!(["--no-cheating", ROOT]), "both strict Verus flags"),
-        (
-            json!([
-                "--no-cheating",
-                "--no-external-by-default",
-                ROOT,
-                "--verify-function=missing"
-            ]),
-            "restricts production verification",
-        ),
-        (
-            json!(["--no-cheating", "--no-external-by-default", SOURCE]),
-            "must compile its declared root lib.rs",
-        ),
-    ] {
-        host.projects["projects"][0]["actions"]["verus"]["argv"] = args;
-        host.rejects(expected);
+    #[test]
+    fn reaches_only_scheduled_whole_unit_roots() {
+        let mut host = Host::new();
+        assert_eq!(host.check(None).unwrap(), Vec::<String>::new());
+        assert!(host.check(Some("api")).unwrap().is_empty());
+        for (args, expected) in [
+            (json!(["--no-cheating", ROOT]), "both strict Verus flags"),
+            (
+                json!([
+                    "--no-cheating",
+                    "--no-external-by-default",
+                    ROOT,
+                    "--verify-function=missing"
+                ]),
+                "restricts production verification",
+            ),
+            (
+                json!(["--no-cheating", "--no-external-by-default", SOURCE]),
+                "must compile its declared root lib.rs",
+            ),
+        ] {
+            host.projects["projects"][0]["actions"]["verus"]["argv"] = args;
+            host.rejects(expected);
+        }
+        host.map["execution_plans"]["test:api-tests"]["operations"] = json!(["contracts"]);
+        host.rejects("schedule prove in test:api-tests");
+        host.projects["projects"][0]["actions"]["verus"]["tool"] = json!("rustup");
+        host.rejects("requires an unambiguous Verus action");
     }
-    host.map["execution_plans"]["test:api-tests"]["operations"] = json!(["contracts"]);
-    host.rejects("schedule prove in test:api-tests");
-    host.projects["projects"][0]["actions"]["verus"]["tool"] = json!("rustup");
-    host.rejects("requires an unambiguous Verus action");
-}
 
-#[test]
-fn new_functions_and_each_extra_root_are_checked() {
-    let mut host = Host::new();
-    std::fs::write(host.dir.path().join(SOURCE), "fn page(n:u32)->u32 { n }").unwrap();
-    host.rejects("page: missing a production Verus ensures contract");
-    host.map["files"][0]["verification"]["roots"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"path":SOURCE,"operation":"another-proof"}));
-    host.rejects("another-proof requires an unambiguous Verus action");
-    host.map["files"][0]["edges"] = json!([{"kind":"test-execution","to":"test:api-tests"}]);
-    host.rejects("register the production owner or runtime-input");
-}
+    #[test]
+    fn new_functions_and_each_extra_root_are_checked() {
+        let mut host = Host::new();
+        std::fs::write(host.dir.path().join(SOURCE), "fn page(n:u32)->u32 { n }").unwrap();
+        host.rejects("page: missing a production Verus ensures contract");
+        host.map["files"][0]["verification"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":SOURCE,"operation":"another-proof"}));
+        host.rejects("another-proof requires an unambiguous Verus action");
+        host.map["files"][0]["edges"] = json!([{"kind":"test-execution","to":"test:api-tests"}]);
+        host.rejects("register the production owner or runtime-input");
+    }
 
-#[test]
-fn policy_selection_is_bound_to_registered_operation_scope() {
-    let mut host = Host::new();
-    host.projects["projects"][0]["actions"]["contracts"]["argv"] =
-        json!(["rust-contracts", CONFIG, "other"]);
-    host.rejects("select a test plan that runs rust-contracts for api");
-    host.projects["projects"][0]["actions"]["contracts"]["argv"] =
-        json!(["rust-contracts", CONFIG]);
-    assert!(host.check(None).unwrap().is_empty());
-    host.projects["projects"][0]["language"] = json!("javascript");
-    assert!(host.check(Some("api")).unwrap().is_empty());
-    host.map["files"][0]["edges"] = json!([{"kind":"runtime-input","to":"project:api"}]);
-    host.rejects("missing test-execution edge to test:api-tests");
-}
+    #[test]
+    fn policy_selection_is_bound_to_registered_operation_scope() {
+        let mut host = Host::new();
+        host.projects["projects"][0]["actions"]["contracts"]["argv"] =
+            json!(["rust-contracts", CONFIG, "other"]);
+        host.rejects("select a test plan that runs rust-contracts for api");
+        host.projects["projects"][0]["actions"]["contracts"]["argv"] =
+            json!(["rust-contracts", CONFIG]);
+        assert!(host.check(None).unwrap().is_empty());
+        host.projects["projects"][0]["language"] = json!("javascript");
+        assert!(host.check(Some("api")).unwrap().is_empty());
+        host.map["files"][0]["edges"] = json!([{"kind":"runtime-input","to":"project:api"}]);
+        host.rejects("missing test-execution edge to test:api-tests");
+    }
 
-#[test]
-fn independent_units_have_distinct_source_obligations() {
-    let mut host = Host::new();
-    host.projects["scripts"] = json!([{"id":"tool","path":"tool.rs","language":"rust","test_script":"tool-tests","actions":{}}]);
-    host.map["files"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"owner":"tool","path":"tool.rs","surface":"product","edges":[]}));
-    // A single-unit check must never open a different unit's missing Rust source.
-    assert!(host.check(Some("api")).unwrap().is_empty());
-    assert!(host.check(None).unwrap_err().contains("tool.rs"));
-    std::fs::write(host.dir.path().join("tool.rs"), "").unwrap();
-    host.rejects("tool: register a production Verus root");
-    assert!(host.check(Some("typo")).unwrap_err().contains("typo"));
-    host.projects["scripts"][0]["tests_for"] = json!("another");
-    host.map["files"].as_array_mut().unwrap().pop();
-    assert!(host.check(None).unwrap().is_empty());
-}
-
-#[test]
-fn composes_platform_profiles_and_project_fragments() {
-    let mut host = Host::new();
-    let config = std::fs::read(host.dir.path().join(CONFIG)).unwrap();
-    std::fs::write(host.dir.path().join("profile.json"), &config).unwrap();
-    let fragment =
-        json!({"files":host.map["files"].take(), "projects":host.projects["projects"].take()});
-    host.map["files"] = json!([]);
-    host.projects["projects"] = json!([]);
-    write(host.dir.path(), "filemap.api.json", &fragment);
-    for selector in [
-        json!({"schema":"chrono-git-configs/v1","platforms":{"one":"profile.json","two":"profile.json"}}),
-        json!({"schema":"chrono-git-configs/v2","platforms":{"one":{"configurations":[{"path":"profile.json","sha256":"a".repeat(64)}]}}}),
-    ] {
-        write(host.dir.path(), CONFIG, &selector);
+    #[test]
+    fn independent_units_have_distinct_source_obligations() {
+        let mut host = Host::new();
+        host.projects["scripts"] = json!([{"id":"tool","path":"tool.rs","language":"rust","test_script":"tool-tests","actions":{}}]);
+        host.map["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"owner":"tool","path":"tool.rs","surface":"product","edges":[]}));
+        // A single-unit check must never open a different unit's missing Rust source.
+        assert!(host.check(Some("api")).unwrap().is_empty());
+        assert!(host.check(None).unwrap_err().contains("tool.rs"));
+        std::fs::write(host.dir.path().join("tool.rs"), "").unwrap();
+        host.rejects("tool: register a production Verus root");
+        assert!(host.check(Some("typo")).unwrap_err().contains("typo"));
+        host.projects["scripts"][0]["tests_for"] = json!("another");
+        host.map["files"].as_array_mut().unwrap().pop();
         assert!(host.check(None).unwrap().is_empty());
     }
-    std::fs::remove_file(host.dir.path().join("profile.json")).unwrap();
-    assert!(host.check(None).unwrap_err().contains("profile.json"));
-}
 
-#[test]
-fn test_only_verus_root_does_not_create_a_production_obligation() {
-    let mut host = Host::new();
-    let actions = host.projects["projects"][0]["actions"].take();
-    host.projects["projects"] = json!([]);
-    host.projects["scripts"] = json!([
-        {"id":"installer","language":"sh","path":"installer.sh","test_script":"host-installation","actions":{}},
-        {"id":"host-installation","tests_for":"installer","language":"sh","path":"installer-test.sh","actions":actions}
-    ]);
-    host.map["files"] = json!([{"path":"host_adapters.rs","surface":"test","owner":"host-installation","edges":[]}]);
-    assert!(host.check(None).unwrap().is_empty());
+    #[test]
+    fn composes_platform_profiles_and_project_fragments() {
+        let mut host = Host::new();
+        let config = std::fs::read(host.dir.path().join(CONFIG)).unwrap();
+        std::fs::write(host.dir.path().join("profile.json"), &config).unwrap();
+        let fragment =
+            json!({"files":host.map["files"].take(), "projects":host.projects["projects"].take()});
+        host.map["files"] = json!([]);
+        host.projects["projects"] = json!([]);
+        write(host.dir.path(), "filemap.api.json", &fragment);
+        for selector in [
+            json!({"schema":"chrono-git-configs/v1","platforms":{"one":"profile.json","two":"profile.json"}}),
+            json!({"schema":"chrono-git-configs/v2","platforms":{"one":{"configurations":[{"path":"profile.json","sha256":"a".repeat(64)}]}}}),
+        ] {
+            write(host.dir.path(), CONFIG, &selector);
+            assert!(host.check(None).unwrap().is_empty());
+        }
+        std::fs::remove_file(host.dir.path().join("profile.json")).unwrap();
+        assert!(host.check(None).unwrap_err().contains("profile.json"));
+    }
+
+    #[test]
+    fn test_only_verus_root_does_not_create_a_production_obligation() {
+        let mut host = Host::new();
+        let actions = host.projects["projects"][0]["actions"].take();
+        host.projects["projects"] = json!([]);
+        host.projects["scripts"] = json!([
+            {"id":"installer","language":"sh","path":"installer.sh","test_script":"host-installation","actions":{}},
+            {"id":"host-installation","tests_for":"installer","language":"sh","path":"installer-test.sh","actions":actions}
+        ]);
+        host.map["files"] = json!([{"path":"host_adapters.rs","surface":"test","owner":"host-installation","edges":[]}]);
+        assert!(host.check(None).unwrap().is_empty());
+    }
 }
