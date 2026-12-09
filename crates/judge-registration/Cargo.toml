@@ -1,6 +1,6 @@
 [package]
 name = "chrono-judge-registration"
-version = "0.1.42"
+version = "0.1.43"
 edition = "2024"
 publish = false
 
@@ -19,6 +19,9 @@ bench = false
 vstd = "=0.0.0-2026-11-29-0413"
 serde_yaml_ng = "=0.10.0"
 litrs = "=1.1.0"
+tree-sitter = "=0.25.10"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-verus = { package = "tree-sitter-rust", git = "https://github.com/secure-foundations/tree-sitter-verus", rev = "0c939ef2ec0a188c3cf24518474fb8082db02ec4" }
 sha2 = "0.11"
 digest-io = "0.1"
 hex = "0.4"

@@ -388,6 +388,22 @@
         "发行工作流的 Linux ARM64 作业成功运行原生发行检查。",
         "下载该版 chrono-judge-registration-linux-aarch64，计算的 SHA-256 与同版 SHA256SUMS 中的记录相同。"
       ]
+    },
+    {
+      "id": "judge-registration/rust-function-contracts",
+      "title": "核对 Rust 生产函数的后置条件与整根证明登记",
+      "behavior": "在宿主登记的执行计划中枚举项目及脚本的 Rust 生产函数，将本函数的后置条件或外部边界摘要与候选源码核对，并检查宿主已为每个证明根调度严格的 Verus 操作。",
+      "acceptance": [
+        "普通 Rust 属性和 verus! 中执行函数的后置条件均绑定到当前函数。漏写契约、无法归属、条件编译排除证明或根未调度时给出可定位诊断。",
+        "外部边界的理由和 token 摘要与紧邻的生产函数绑定。仅修改注释或格式可保留摘要，函数实质变化会使原摘要失效。",
+        "全量检查覆盖已登记的 Rust 生产项目、脚本及混合语言单元。指定单元时仅解析其登记的生产源码。真实编译证据由宿主已有 Verus 操作产生。"
+      ],
+      "requires": [
+        "judge-registration/changed-consumer-validation"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/247"
+      ]
     }
   ],
   "deliveries": [

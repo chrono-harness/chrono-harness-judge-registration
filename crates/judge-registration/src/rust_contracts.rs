@@ -1,0 +1,341 @@
+//! Admission of production source contracts to the host's scheduled strict Verus roots.
+#[cfg(not(verus_keep_ghost))]
+use vstd::prelude::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+/// A source belongs to each declared runtime consumer and to its named Rust owner.
+pub fn consumes_source(runtime_edge: bool, rust_unit: bool, owns_source: bool)
+    -> (yes: bool)
+    ensures yes == (runtime_edge || (rust_unit && owns_source)),
+{
+    runtime_edge || (rust_unit && owns_source)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RootError { MissingAction, Unscheduled, WeakFlags, Partial, WrongRoot }
+
+/// Admit a declared proof only when this unit performs full verification of the same root.
+pub fn admit_root(own_action: bool, scheduled: bool, strict: bool, partial: bool, same: bool)
+    -> (answer: Result<(), RootError>)
+    ensures answer == if !own_action { Err(RootError::MissingAction) }
+        else if !scheduled { Err(RootError::Unscheduled) }
+        else if !strict { Err(RootError::WeakFlags) }
+        else if partial { Err(RootError::Partial) }
+        else if !same { Err(RootError::WrongRoot) } else { Ok(()) },
+{
+    if !own_action { Err(RootError::MissingAction) }
+    else if !scheduled { Err(RootError::Unscheduled) }
+    else if !strict { Err(RootError::WeakFlags) }
+    else if partial { Err(RootError::Partial) }
+    else if !same { Err(RootError::WrongRoot) } else { Ok(()) }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub use host::check;
+
+#[cfg(not(verus_keep_ghost))]
+mod host {
+    use super::{RootError, admit_root, consumes_source};
+    use crate::execution::{self, Method, Plan};
+    use crate::inputs::checked_path;
+    use crate::{registrations::read_contract_registries, schema, wire};
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    fn bytes(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(checked_path(root, path)?).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// Each distinct registration pair is examined once across the selected profiles.
+    fn registries(root: &Path, config: &str) -> Result<BTreeSet<(String, String)>, String> {
+        let entry = wire::json(&bytes(root, config)?)?;
+        let mut pairs = BTreeSet::new();
+        let mut add = |profile: &Value| -> Result<(), String> {
+            let registries = &profile["registries"];
+            pairs.insert((
+                schema::string(&registries["filemap"])?.to_owned(),
+                schema::string(&registries["projects"])?.to_owned(),
+            ));
+            Ok(())
+        };
+        match entry["schema"].as_str() {
+            None => add(&entry)?,
+            Some(schema @ ("chrono-git-configs/v1" | "chrono-git-configs/v2")) => {
+                let platforms = entry["platforms"]
+                    .as_object()
+                    .ok_or("missing platform profiles")?;
+                for platform in platforms.values() {
+                    if schema == "chrono-git-configs/v1" {
+                        add(&wire::json(&bytes(root, schema::string(platform)?)?)?)?;
+                    } else {
+                        let configs = schema::array(&platform["configurations"])?;
+                        if configs.is_empty() {
+                            return Err("platform has no configurations".into());
+                        }
+                        for profile in configs {
+                            let path = schema::string(&profile["path"])?;
+                            // v2 selects by Git executable digest. The runner binds
+                            // the active profile; registration audits all declared pairs.
+                            add(&wire::json(&bytes(root, path)?)?)?;
+                        }
+                    }
+                }
+            }
+            Some(other) => return Err(format!("{config}: unsupported configuration {other}")),
+        }
+        if pairs.is_empty() {
+            return Err(format!("{config}: no registered platform profiles"));
+        }
+        Ok(pairs)
+    }
+
+    fn is_partial(arg: &str) -> bool {
+        let option = arg.split('=').next().unwrap_or(arg);
+        matches!(
+            option,
+            "--verify-root"
+                | "--verify-module"
+                | "--verify-only-module"
+                | "--verify-function"
+                | "--no-verify"
+                | "--no-lifetime"
+                | "--no-erasure-check"
+        )
+    }
+
+    fn root_diagnostic(
+        action: Option<&Method>,
+        plan: Option<&Plan>,
+        op: &str,
+        path: &str,
+        test: &str,
+    ) -> Option<String> {
+        let argv = action.map_or(&[][..], |m| m.argv.as_slice());
+        let scheduled = plan.is_some_and(|p| p.operations.iter().any(|item| item == op));
+        let strict = ["--no-cheating", "--no-external-by-default"]
+            .iter()
+            .all(|flag| argv.iter().any(|a| a == flag));
+        let partial = argv.iter().find(|a| is_partial(a));
+        let same = argv
+            .iter()
+            .filter(|s| s.ends_with(".rs"))
+            .map(String::as_str)
+            .eq([path]);
+        admit_root(action.is_some(), scheduled, strict, partial.is_some(), same)
+            .err()
+            .map(|reason| match reason {
+                RootError::MissingAction => {
+                    format!("{op} requires an unambiguous Verus action on this unit")
+                }
+                RootError::Unscheduled => format!("schedule {op} in {test}"),
+                RootError::WeakFlags => format!("{op} must use both strict Verus flags"),
+                RootError::Partial => format!(
+                    "{op}: {} restricts production verification",
+                    partial.unwrap()
+                ),
+                RootError::WrongRoot => format!("{op} must compile its declared root {path}"),
+            })
+    }
+
+    fn selects_contracts(method: &Method, config: &str, unit: &str) -> bool {
+        method.tool == "chrono-judge-registration"
+            && match method.argv.as_slice() {
+                [cmd, path] => cmd == "rust-contracts" && path == config,
+                [cmd, path, id] => cmd == "rust-contracts" && path == config && id == unit,
+                _ => false,
+            }
+    }
+
+    struct Registry<'a> {
+        root: &'a Path,
+        config: &'a str,
+        plans: BTreeMap<String, Plan>,
+        methods: BTreeMap<String, Vec<Method>>,
+    }
+
+    impl Registry<'_> {
+        fn check_unit(
+            &self,
+            owner: &str,
+            id: &str,
+            files: &[&Value],
+            test: &str,
+        ) -> Result<Vec<String>, String> {
+            let proofs = self
+                .methods
+                .values()
+                .flatten()
+                .filter(|m| m.owner == owner && m.tool == "verus");
+            let operations: BTreeSet<_> = proofs.map(|m| m.operation.as_str()).collect();
+            let policy_tests: BTreeSet<_> = self.plans.iter()
+                .filter(|(_, plan)| plan.operations.iter().any(|op| self.methods.get(op)
+                    .is_some_and(|methods| matches!(methods.as_slice(), [m] if selects_contracts(m, self.config, id)))))
+                .map(|(name, _)| name.as_str()).collect();
+            let mut bound = BTreeSet::new();
+            let mut errors = Vec::new();
+            let target = format!("test:{test}");
+            for &file in files {
+                let path = schema::string(&file["path"])?;
+                let location = format!("{id} ({path})");
+                let tests: BTreeSet<_> = schema::array(&file["edges"])?
+                    .iter()
+                    .filter(|e| e["kind"] == "test-execution")
+                    .map(|e| schema::string(&e["to"]))
+                    .collect::<Result<_, _>>()?;
+                if !tests.contains(target.as_str()) {
+                    errors.push(format!(
+                        "{location}: missing test-execution edge to {target}"
+                    ));
+                }
+                if tests.is_disjoint(&policy_tests) {
+                    errors.push(format!(
+                        "{location}: select a test plan that runs rust-contracts for {id}"
+                    ));
+                }
+                let verification = &file["verification"];
+                let roots = if verification["role"] == "program" {
+                    let roots = schema::array(&verification["roots"])?;
+                    if roots.is_empty() {
+                        errors.push(format!("{location}: register a production Verus root"));
+                    }
+                    roots.as_slice()
+                } else {
+                    &[]
+                };
+                for root in roots {
+                    let op = schema::string(&root["operation"])?;
+                    let root_path = schema::string(&root["path"])?;
+                    bound.insert(op);
+                    let action =
+                        self.methods
+                            .get(op)
+                            .and_then(|methods| match methods.as_slice() {
+                                [m] if m.owner == owner && m.tool == "verus" => Some(m),
+                                _ => None,
+                            });
+                    if let Some(message) =
+                        root_diagnostic(action, self.plans.get(&target), op, root_path, &target)
+                    {
+                        errors.push(format!("{location}: {message}"));
+                    }
+                }
+                if let Err(error) = crate::rust_contract_source::check_source(
+                    path,
+                    &bytes(self.root, path)?,
+                    !roots.is_empty(),
+                ) {
+                    errors.push(error);
+                }
+            }
+            if bound.is_empty() {
+                errors.push(format!("{id}: register a production Verus root"));
+            }
+            for op in operations.difference(&bound) {
+                errors.push(format!("{id}: bind {op} to a production source in FILEMAP"));
+            }
+            Ok(errors)
+        }
+    }
+
+    fn check_view(
+        root: &Path,
+        config: &str,
+        selected: Option<&str>,
+        filemap: &Value,
+        projects: &Value,
+    ) -> Result<Vec<String>, String> {
+        let registry = Registry {
+            root,
+            config,
+            plans: execution::plans(filemap)?,
+            methods: execution::methods(projects)?,
+        };
+        let mut sources = Vec::new();
+        for file in schema::array(&filemap["files"])? {
+            let path = schema::string(&file["path"])?;
+            if file["surface"] == "product" && path.ends_with(".rs") {
+                sources.push(file);
+            }
+        }
+        let mut errors = Vec::new();
+        let mut covered = BTreeSet::new();
+        let mut found = 0;
+        for (collection, prefix, pair) in [
+            ("projects", "project", "test_project"),
+            ("scripts", "script", "test_script"),
+        ] {
+            for unit in schema::array(&projects[collection])? {
+                if (prefix == "project" && unit["kind"] != "production")
+                    || (prefix == "script" && unit.get("tests_for").is_some())
+                {
+                    continue;
+                }
+                let id = schema::string(&unit["id"])?;
+                if selected.is_some_and(|name| name != id) {
+                    continue;
+                }
+                let owner = format!("{prefix}:{id}");
+                let rust_unit = unit["language"] == "rust"
+                    || registry
+                        .methods
+                        .values()
+                        .flatten()
+                        .any(|method| method.owner == owner && method.tool == "verus");
+                let mut files = Vec::new();
+                for &file in &sources {
+                    let edges = schema::array(&file["edges"])?;
+                    let runtime = edges
+                        .iter()
+                        .any(|e| e["kind"] == "runtime-input" && e["to"] == owner);
+                    let owned = file["owner"] == id || unit["path"] == file["path"];
+                    if consumes_source(runtime, rust_unit, owned) {
+                        covered.insert(schema::string(&file["path"])?);
+                        files.push(file);
+                    }
+                }
+                if !rust_unit && files.is_empty() {
+                    continue;
+                }
+                found += 1;
+                if let Some(test) = unit[pair].as_str() {
+                    errors.extend(registry.check_unit(&owner, id, &files, test)?);
+                } else {
+                    errors.push(format!(
+                        "{id}: register the test plan that runs its Verus actions"
+                    ));
+                }
+            }
+        }
+        if let Some(unit) = selected {
+            if found != 1 {
+                return Err(format!(
+                    "{unit}: expected one registered production unit with Rust sources or Verus actions"
+                ));
+            }
+        } else {
+            for file in sources {
+                let path = schema::string(&file["path"])?;
+                if !covered.contains(path) {
+                    errors.push(format!(
+                        "{path}: register the production owner or runtime-input edge to its unit"
+                    ));
+                }
+            }
+        }
+        Ok(errors)
+    }
+
+    /// Read the checked-out candidate through the same FILEMAP composition as filemap-view-v1.
+    pub fn check(root: &Path, config: &str, unit: Option<&str>) -> Result<Vec<String>, String> {
+        let mut errors = BTreeSet::new();
+        for (filemap, projects) in registries(root, config)? {
+            let (map, units) = read_contract_registries(root, &filemap, &projects)?;
+            errors.extend(check_view(root, config, unit, &map, &units)?);
+        }
+        Ok(errors.into_iter().collect())
+    }
+}

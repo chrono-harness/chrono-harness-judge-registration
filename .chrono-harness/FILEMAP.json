@@ -824,6 +824,30 @@
       }
     },
     {
+      "path": "crates/judge-registration-tests/tests/rust_contract_source.rs",
+      "owner": "judge-registration-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ]
+    },
+    {
+      "path": "crates/judge-registration-tests/tests/rust_contracts.rs",
+      "owner": "judge-registration-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/judge-registration-tests/tests/support/request_fixture.rs",
       "owner": "judge-registration-tests",
       "surface": "test",
@@ -1246,6 +1270,56 @@
     },
     {
       "path": "crates/judge-registration/src/input_coverage.rs",
+      "owner": "judge-registration",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration/src/lib.rs",
+            "operation": "verify.registration-path-components"
+          },
+          {
+            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
+            "operation": "verify.registration-path-components-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/judge-registration/src/rust_contract_source.rs",
+      "owner": "judge-registration",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration/src/lib.rs",
+            "operation": "verify.registration-path-components"
+          },
+          {
+            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
+            "operation": "verify.registration-path-components-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/judge-registration/src/rust_contracts.rs",
       "owner": "judge-registration",
       "surface": "product",
       "cost": "unmeasured",
