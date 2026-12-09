@@ -665,8 +665,27 @@ fn from_documents(
 /// Read matching files beside the root in lexical order.
 #[cfg(not(verus_keep_ghost))]
 pub fn read_filemap(directory: &std::path::Path, path: &str) -> Result<Value> {
+    read_filemap_view(directory, path, None).map(|view| view.filemap)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn read_contract_registries(
+    directory: &std::path::Path,
+    filemap: &str,
+    projects: &str,
+) -> Result<(Value, Value)> {
+    let view = read_filemap_view(directory, filemap, Some(projects))?;
+    Ok((view.filemap, view.projects.ok_or("missing projects view")?))
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn read_filemap_view(
+    directory: &std::path::Path,
+    path: &str,
+    projects: Option<&str>,
+) -> Result<FilemapView> {
     use std::path::Path;
-    schema::relative_path(path)?;
+    crate::inputs::checked_path(directory, path)?;
     let parent = Path::new(path).parent().unwrap_or(Path::new(""));
     let mut siblings = Vec::new();
     for entry in std::fs::read_dir(directory.join(parent))
@@ -696,15 +715,14 @@ pub fn read_filemap(directory: &std::path::Path, path: &str) -> Result<Value> {
         path,
         siblings,
         |source| {
-            let bytes =
-                std::fs::read(directory.join(source)).map_err(|e| format!("{source}: {e}"))?;
+            let bytes = std::fs::read(crate::inputs::checked_path(directory, source)?)
+                .map_err(|e| format!("{source}: {e}"))?;
             crate::wire::json(&bytes).map_err(|e| format!("{source}: {e}"))
         },
         None,
-        None,
+        projects,
         None,
     )
-    .map(|view| view.filemap)
 }
 
 /// Compose the scoped CI endpoint from the exact documents supplied by its Git reader.

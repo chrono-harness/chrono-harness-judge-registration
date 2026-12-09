@@ -74,3 +74,11 @@ path = "tests/verified_path_components.rs"
 [[test]]
 name = "ci_installer"
 path = "tests/ci_installer.rs"
+
+[[test]]
+name = "rust_contract_source"
+path = "tests/rust_contract_source.rs"
+
+[[test]]
+name = "rust_contracts"
+path = "tests/rust_contracts.rs"

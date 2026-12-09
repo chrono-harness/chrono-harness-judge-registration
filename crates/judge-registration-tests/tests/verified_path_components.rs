@@ -21,6 +21,11 @@ use vstd::vpanic as panic;
 #[path = "registration_contract.rs"]
 mod registration_contract;
 
+#[cfg(verus_keep_ghost)]
+mod rust_contract_source;
+#[cfg(verus_keep_ghost)]
+mod rust_contracts;
+
 verus! {
 #[cfg(verus_keep_ghost)]
 fn project_registry_schema_pairing_and_assertion_helpers() {

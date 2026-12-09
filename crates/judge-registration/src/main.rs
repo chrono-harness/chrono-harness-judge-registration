@@ -53,6 +53,23 @@ fn run(args: &[String]) -> Result<u8, String> {
         .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"))?;
         return Ok(0);
     }
+    if args.first().map(String::as_str) == Some("rust-contracts") {
+        let [config, rest @ ..] = &args[1..] else {
+            return Err("E_USAGE: rust-contracts CONFIG [UNIT]".into());
+        };
+        if rest.len() > 1 {
+            return Err("E_USAGE: rust-contracts CONFIG [UNIT]".into());
+        }
+        let errors = chrono_judge_registration::rust_contracts::check(
+            std::path::Path::new("."),
+            config,
+            rest.first().map(String::as_str),
+        )?;
+        for error in &errors {
+            eprintln!("{error}");
+        }
+        return Ok(u8::from(!errors.is_empty()));
+    }
     if args.len() == 2 && args[0] == "filemap" {
         let path = &args[1];
         let map = chrono_judge_registration::read_filemap(std::path::Path::new("."), path)?;
