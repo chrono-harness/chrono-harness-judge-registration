@@ -22,7 +22,7 @@ jobs:
       base: ${{ steps.source.outputs.base }}
     steps:
       - name: Install the verified landing selector
-        uses: jdx/mise-action@v5.5.0
+        uses: jdx/mise-action@v5.6.0
         with:
           version: 2026.11.12
           cache: false
@@ -57,7 +57,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Install the verified component installer
-        uses: jdx/mise-action@v5.5.0
+        uses: jdx/mise-action@v5.6.0
         with:
           version: 2026.11.12
           cache: false
