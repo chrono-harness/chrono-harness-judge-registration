@@ -42,6 +42,9 @@ jobs:
           path: host
           fetch-depth: 2
           persist-credentials: false
+      - name: Install the fixed components from the landed host
+        if: hashFiles('host/.chrono-harness/ci/fixed-components/action.yml') != ''
+        uses: ./host/.chrono-harness/ci/fixed-components
       - name: Install the registered host tools
         working-directory: host
         run: /bin/sh .chrono-harness/ci/install.sh
