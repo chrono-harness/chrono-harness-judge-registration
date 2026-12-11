@@ -27,7 +27,7 @@ pub(crate) fn admitted_filemap<'a>(validated: Result<(), String>, path: Option<&
 }
 
 #[cfg(not(verus_keep_ghost))]
-use crate::{Registrations, facts, schema};
+use crate::{Registrations, facts, registrations::TreeMode, schema};
 #[cfg(not(verus_keep_ghost))]
 use serde::Deserialize;
 #[cfg(not(verus_keep_ghost))]
@@ -42,6 +42,7 @@ enum Query {
     Snapshot {
         entry: String,
         documents: BTreeMap<String, Value>,
+        tree: Option<BTreeMap<String, TreeMode>>,
     },
     CustodyConfig {
         config: Value,
@@ -67,10 +68,24 @@ pub(super) fn validate_custody_filemap(filemap: &Value) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub fn query(input: impl std::io::Read) -> Result<Value, String> {
-    match serde_json::from_reader(input).map_err(|e| e.to_string())? {
-        Query::Snapshot { entry, documents } => {
-            let admitted = Registrations::load(&documents, &entry)?;
+pub fn query(mut input: impl std::io::Read) -> Result<Value, String> {
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    match crate::wire::decode(&bytes)? {
+        Query::Snapshot {
+            entry,
+            documents,
+            tree,
+        } => {
+            let admitted = match tree {
+                Some(tree) => {
+                    for path in tree.keys() {
+                        schema::literal_path(path).map_err(|e| format!("tree: {e}"))?;
+                    }
+                    Registrations::load_selected(&documents, &entry, None, || Ok(tree))?
+                }
+                None => Registrations::load(&documents, &entry)?,
+            };
             // The caller already holds the source config, projects and workflow.
             // Only FILEMAP is transformed by registration's configuration selection.
             Ok(
