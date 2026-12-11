@@ -32,8 +32,14 @@ jobs:
             bin = "chrono-host-release"
             url = "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.17-alpha.3/chrono-host-release-linux-x86_64"
             checksum = "sha256:998c98140f763962e8cf77a651469aa2d21b16ca7ba464d087550f8671d535b2"
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/landed_dependency.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - id: source
-        run: chrono-host-release select-dependency-landing --codeql-only
+        run: python3 .github/landed_dependency.py
   check:
     name: Check landed ${{ needs.source.outputs.sha }}
     needs: source
@@ -43,6 +49,13 @@ jobs:
       - name: Install the pinned landing report reader
         id: report-reader
         uses: chrono-harness/chrono-harness-ci@component-actions/stable
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          sparse-checkout: .github/landed_report.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Install the verified component installer
         uses: jdx/mise-action@v5.5.0
         with:
@@ -104,7 +117,7 @@ jobs:
           REPORT_READER: ${{ steps.report-reader.outputs.executable }}
           BASE: ${{ needs.source.outputs.base }}
           CANDIDATE: ${{ needs.source.outputs.sha }}
-        run: '"$REPORT_READER" landed-report "$BASE" "$CANDIDATE" --runner .chrono-harness/bin/chrono-harness --upload-prefix host'
+        run: python3 ../workflow/.github/landed_report.py "$BASE" "$CANDIDATE"
       - name: Preserve the landed check and its original operations
         if: always()
         uses: actions/upload-artifact@v7.0.2
