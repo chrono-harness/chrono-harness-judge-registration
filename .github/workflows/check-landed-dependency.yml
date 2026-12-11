@@ -50,10 +50,10 @@ jobs:
           cache: false
           mise_toml: |
             [tools."http:chrono-distribution"]
-            version = "0.1.11-alpha.5"
+            version = "0.1.11-alpha.6"
             bin = "chrono-distribution"
-            url = "https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.11-alpha.5/chrono-distribution-macos-aarch64"
-            checksum = "sha256:2f9c69cb5a5f27e70e8f13adbab5e77da23912b91839491a6f4620f1834c043f"
+            url = "https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.11-alpha.6/chrono-distribution-macos-aarch64"
+            checksum = "sha256:731927eed8cb083e69e5c59d220cc9573733c8267985d62e99ff41581c7a375a"
       - uses: actions/checkout@v7.0.1
         with:
           ref: refs/heads/dev
@@ -76,7 +76,7 @@ jobs:
           git show "$WORKFLOW_SHA:.chrono-harness/ci/landing-bindings.json" > "$RUNNER_TEMP/landing-bindings.json"
           git checkout --detach "$CANDIDATE"
       - name: Install components selected by the landed host
-        run: chrono-distribution install-fixed-components --action host/.chrono-harness/ci/fixed-components/action.yml --bindings "$RUNNER_TEMP/landing-bindings.json"
+        run: chrono-distribution install-fixed-components --action host/.chrono-harness/ci/fixed-components/action.yml --bindings "$RUNNER_TEMP/landing-bindings.json" --actions-lock host/.github/workflows/actions.lock --workflow .github/workflows/check.yml
       - name: Install the registered host tools
         working-directory: host
         run: /bin/sh .chrono-harness/ci/install.sh
