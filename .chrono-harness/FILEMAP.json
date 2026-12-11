@@ -520,17 +520,6 @@
       }
     },
     {
-      "path": ".github/roadmap.cjs",
-      "owner": "host",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [],
-      "verification": {
-        "role": "data",
-        "roots": []
-      }
-    },
-    {
       "path": ".github/workflows/actions.lock",
       "owner": "host",
       "surface": "product",
