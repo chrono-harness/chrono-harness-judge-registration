@@ -44,7 +44,7 @@
 
 | operation | 输入 | 输出 |
 | --- | --- | --- |
-| snapshot | entry 和按路径索引的固定 documents | 完整登记检查后的 effective_config 路径及该配置选定的 filemap |
+| snapshot | entry 和按路径索引的固定 documents。FILEMAP 有 reserved_files 时，tree 按路径提供同一固定提交的 Git 模式 | 完整登记检查后的 effective_config 路径及该配置选定的 filemap |
 | custody-config | config | 通过宿主配置校验的 filemap_path |
 | custody-filemap | filemap | FILEMAP 格式通过时返回 valid 为 true |
 | nonartifact-paths | config 和 paths | 通过已安装 runner 验证产物目录，按原顺序返回其余路径 |

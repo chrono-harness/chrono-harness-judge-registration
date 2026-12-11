@@ -3042,6 +3042,27 @@ fn worktree_input_queries_preserve_selected_views_and_path_boundaries() {
     assert_eq!(view["effective_config"], regs.effective_config_path());
     assert_eq!(&view["filemap"], regs.filemap());
 
+    documents.get_mut(support::FM).unwrap()["reserved_files"] =
+        json!([reservation(json!({"path": "Optional.lean"}))]);
+    let mut snapshot = json!({"operation":"snapshot","entry":entry,"documents":documents});
+    assert!(request(snapshot.clone()).is_err());
+    snapshot["tree"] = json!({});
+    let absent = request(snapshot.clone()).unwrap();
+    assert_eq!(absent["filemap"]["files"], view["filemap"]["files"]);
+    snapshot["tree"]["Optional.lean"] = json!("100644");
+    let present = request(snapshot.clone()).unwrap();
+    assert!(
+        present["filemap"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"] == "Optional.lean")
+    );
+    snapshot["tree"]["Optional.lean"] = json!("120000");
+    assert!(request(snapshot.clone()).is_err());
+    snapshot["tree"] = json!({"../outside": "100644"});
+    assert!(request(snapshot).is_err());
+
     let paths = [
         ".chrono-harness/state/report",
         ".chrono-harness/state-old/report",
