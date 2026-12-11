@@ -43,6 +43,17 @@ jobs:
       - name: Install the pinned landing report reader
         id: report-reader
         uses: chrono-harness/chrono-harness-ci@component-actions/stable
+      - name: Install the verified component installer
+        uses: jdx/mise-action@v5.5.0
+        with:
+          version: 2026.11.12
+          cache: false
+          mise_toml: |
+            [tools."http:chrono-distribution"]
+            version = "0.1.11-alpha.5"
+            bin = "chrono-distribution"
+            url = "https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.11-alpha.5/chrono-distribution-macos-aarch64"
+            checksum = "sha256:2f9c69cb5a5f27e70e8f13adbab5e77da23912b91839491a6f4620f1834c043f"
       - uses: actions/checkout@v7.0.1
         with:
           ref: refs/heads/dev
@@ -53,6 +64,7 @@ jobs:
         working-directory: host
         shell: bash
         env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           BASE: ${{ needs.source.outputs.base }}
           CANDIDATE: ${{ needs.source.outputs.sha }}
         run: |
@@ -61,7 +73,10 @@ jobs:
           protected_tip=$(git rev-parse HEAD)
           git merge-base --is-ancestor "$CANDIDATE" "$protected_tip"
           test "$(git rev-parse "$CANDIDATE^1")" = "$BASE"
+          git show "$WORKFLOW_SHA:.chrono-harness/ci/landing-bindings.json" > "$RUNNER_TEMP/landing-bindings.json"
           git checkout --detach "$CANDIDATE"
+      - name: Install components selected by the landed host
+        run: chrono-distribution install-fixed-components --action host/.chrono-harness/ci/fixed-components/action.yml --bindings "$RUNNER_TEMP/landing-bindings.json"
       - name: Install the registered host tools
         working-directory: host
         run: /bin/sh .chrono-harness/ci/install.sh
