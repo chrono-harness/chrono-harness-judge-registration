@@ -1,6 +1,7 @@
 _commit: v0.1.71
 _src_path: gh:chrono-harness/chrono-harness-copier
 check_landed_dependencies: true
+landed_report_origin: registration
 dependabot_auto_merge: true
 dependabot_updates:
 -   directories:
