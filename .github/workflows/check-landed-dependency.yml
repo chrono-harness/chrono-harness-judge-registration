@@ -21,12 +21,19 @@ jobs:
       sha: ${{ steps.source.outputs.sha }}
       base: ${{ steps.source.outputs.base }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - name: Install the verified landing selector
+        uses: jdx/mise-action@v5.5.0
         with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
+          version: 2026.11.12
+          cache: false
+          mise_toml: |
+            [tools."http:chrono-host-release"]
+            version = "0.1.17-alpha.3"
+            bin = "chrono-host-release"
+            url = "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.17-alpha.3/chrono-host-release-linux-x86_64"
+            checksum = "sha256:998c98140f763962e8cf77a651469aa2d21b16ca7ba464d087550f8671d535b2"
       - id: source
-        run: python3 .github/landed_dependency.py
+        run: chrono-host-release select-dependency-landing --codeql-only
   check:
     name: Check landed ${{ needs.source.outputs.sha }}
     needs: source
@@ -38,13 +45,23 @@ jobs:
         uses: chrono-harness/chrono-harness-ci@component-actions/stable
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ needs.source.outputs.sha }}
+          ref: refs/heads/dev
           path: host
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
-      - name: Install the fixed components from the landed host
-        if: hashFiles('host/.chrono-harness/ci/fixed-components/action.yml') != ''
-        uses: ./host/.chrono-harness/ci/fixed-components
+      - name: Verify the landed commit belongs to protected dev
+        working-directory: host
+        shell: bash
+        env:
+          BASE: ${{ needs.source.outputs.base }}
+          CANDIDATE: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          protected_tip=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$CANDIDATE" "$protected_tip"
+          test "$(git rev-parse "$CANDIDATE^1")" = "$BASE"
+          git checkout --detach "$CANDIDATE"
       - name: Install the registered host tools
         working-directory: host
         run: /bin/sh .chrono-harness/ci/install.sh
