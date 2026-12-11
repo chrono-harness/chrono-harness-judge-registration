@@ -45,13 +45,23 @@ jobs:
         uses: chrono-harness/chrono-harness-ci@component-actions/stable
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ needs.source.outputs.sha }}
+          ref: refs/heads/dev
           path: host
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
-      - name: Install the fixed components from the landed host
-        if: hashFiles('host/.chrono-harness/ci/fixed-components/action.yml') != ''
-        uses: ./host/.chrono-harness/ci/fixed-components
+      - name: Verify the landed commit belongs to protected dev
+        working-directory: host
+        shell: bash
+        env:
+          BASE: ${{ needs.source.outputs.base }}
+          CANDIDATE: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          protected_tip=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$CANDIDATE" "$protected_tip"
+          test "$(git rev-parse "$CANDIDATE^1")" = "$BASE"
+          git checkout --detach "$CANDIDATE"
       - name: Install the registered host tools
         working-directory: host
         run: /bin/sh .chrono-harness/ci/install.sh
