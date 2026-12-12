@@ -823,8 +823,10 @@ fn check_rule(
         Some("zh-CN") => "rules.json",
         _ => return Err("unknown rule source locale".into()),
     };
-    if catalog["url"]
-        != format!("https://raw.githubusercontent.com/{repository}/published-rules/{filename}")
+    let published =
+        format!("https://raw.githubusercontent.com/{repository}/published-rules/{filename}");
+    let embedded = format!("embedded:{filename}");
+    if (catalog["url"] != published && catalog["url"] != embedded)
         || !catalog["sha256"]
             .as_str()
             .is_some_and(crate::wire::is_digest)

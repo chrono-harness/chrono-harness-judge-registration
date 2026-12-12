@@ -2772,6 +2772,9 @@ fn rule_bindings_distinguish_shared_use_from_ambiguous_identity() {
         assert_eq!(edge["relation"], "consumes");
     }
     assert_eq!(out["edges"][0]["relation"], "references");
+    q["rules_trace"]["source"]["url"] = json!("embedded:rules.en.json");
+    let offline = chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap();
+    assert_eq!(offline["edges"], out["edges"]);
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -2796,6 +2799,11 @@ fn rule_bindings_reject_wrong_authority_stale_and_incomplete_evidence() {
             "source",
         ),
         ("/rules_trace/source/locale", json!("zh-CN"), "source"),
+        (
+            "/rules_trace/source/url",
+            json!("embedded:rules.json"),
+            "source",
+        ),
         ("/rules_trace/guide/sha256", Value::Null, "guide"),
         ("/rules_trace/guide/state", json!("stale"), "guide"),
         ("/rules_trace/selection/path", json!("missing"), "selection"),
