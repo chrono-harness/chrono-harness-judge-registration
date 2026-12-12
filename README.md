@@ -149,7 +149,9 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 
 `chrono-judge-registration criterion-bindings-v1` 从标准输入读一个 JSON 对象。调用方从同一固定 Git 提交提供 `filemap-tree-view-v1` 的 `path`、`documents` 和 `tree`，另填 `repository`（组织名/仓名）、`commit`（完整小写 OID）与 `bindings_path`。把该路径的绑定数组和根表所在目录的全部 FILEMAP 分片也放进 `documents`。调用方负责核实提交和原始字节。
 
-本仓用 [criterion-bindings.json](.chrono-harness/criterion-bindings.json) 连接两个 FILEMAP 条件及其共同使用的登记文件。每行的 `requirement` 填本产品条款 ID，`criterion` 填 `chrono-spec graph` 中该条件节点的 `:criterion:` 之后的内容标签。查询时自动加上本次提交。按 FILEMAP 填写 `path` 和 `owner`。用 `kind` 显式声明 document、source、test、proof 或 host（使用方），依次产生 references、implements、checks、checks 或 consumes。每项声明指向一个文件，同一文件可以对应多个条件。
+本仓用 [criterion-bindings.json](.chrono-harness/criterion-bindings.json) 连接验收条件及其实际登记文件。每行的 `requirement` 填本产品条款 ID，`criterion` 填 `chrono-spec graph` 中该条件节点的 `:criterion:` 之后的内容标签。查询时自动加上本次提交。按 FILEMAP 填写 `path` 和 `owner`。用 `kind` 显式声明 document、source、test、proof 或 host（使用方），依次产生 references、implements、checks、checks 或 consumes。每项声明指向一个文件，同一文件可以对应多个条件。
+
+核实需求终点时，宿主指南把生效规则交给执行任务的 agent。这类条件按指南与实际决定核对，单独执行登记器无法证明用户的需求。Linux ARM64 发行条件需回读发行工作流、实收字节与校验和。跨仓边的类型组合由 FILEMAP 判官核对，登记器提供节点类型。相应外部结果从产品目录的 `evidence` 定位。
 
 连接生效规则时，在绑定数组中为每个适用条件添加一条 `kind` 为 `rule` 的记录。沿用 `requirement` 和 `criterion`，另填 `rule`（规则 ID）、`repository`（规则来源仓）和 `sha256`（该语言的规则正文摘要）。同一条件还须有至少一个非文档的文件绑定。调用方把同一宿主的 `chrono-instructions rules --host-root . --trace` 原结果放入输入的 `rules_trace`，负责核实原件以及选择文件、指南的实收摘要。
 
