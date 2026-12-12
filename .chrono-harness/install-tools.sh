@@ -228,7 +228,7 @@ while read -r command repository default_selector; do
     printf '%s %s\n' "$command" "$expected" >> "$work/checksums"
 done <<'TOOLS'
 chrono-cache chrono-harness/chrono-harness-cache pinned
-chrono-ci chrono-harness/chrono-harness-ci v0.1.17
+chrono-ci chrono-harness/chrono-harness-ci v0.1.24
 chrono-diagnostics chrono-harness/chrono-harness-diagnostics pinned
 chrono-distribution chrono-harness/chrono-harness-distribution pinned
 chrono-harness chrono-harness/chrono-harness-runner pinned
@@ -241,7 +241,7 @@ chrono-judge-cost chrono-harness/chrono-harness-judge-cost pinned
 chrono-judge-filemap chrono-harness/chrono-harness-judge-filemap pinned
 chrono-judge-mixed chrono-harness/chrono-harness-judge-mixed pinned
 chrono-judge-projects chrono-harness/chrono-harness-judge-projects pinned
-chrono-judge-registration chrono-harness/chrono-harness-judge-registration v0.1.24
+chrono-judge-registration chrono-harness/chrono-harness-judge-registration v0.1.43
 chrono-judge-routes chrono-harness/chrono-harness-judge-routes pinned
 chrono-judge-workflow chrono-harness/chrono-harness-judge-workflow pinned
 chrono-pr chrono-harness/chrono-harness-pr pinned

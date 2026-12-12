@@ -20,6 +20,27 @@
       }
     },
     {
+      "path": ".github/roadmap.cjs",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration-tests/tests/ci_installer.rs",
+            "operation": "verify.registration-ci-installer"
+          }
+        ]
+      }
+    },
+    {
       "path": "spec/catalog.json",
       "owner": "host",
       "surface": "documentation",
@@ -547,8 +568,13 @@
         }
       ],
       "verification": {
-        "role": "data",
-        "roots": []
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration-tests/tests/ci_installer.rs",
+            "operation": "verify.registration-ci-installer"
+          }
+        ]
       }
     },
     {
@@ -599,10 +625,20 @@
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": [],
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ],
       "verification": {
-        "role": "data",
-        "roots": []
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration-tests/tests/ci_installer.rs",
+            "operation": "verify.registration-ci-installer"
+          }
+        ]
       }
     },
     {
