@@ -161,6 +161,14 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 
 `filemap-view-v1` 和 `filemap-tree-view-v1` 均可额外接收 `projects_path`、`config_path`。调用方把同一 Git 端点的项目根、选定的平台配置或独立检查配方、根 FILEMAP 和该目录的分片都放入 `documents`。返回值按所请求的路径包含合并后的 `projects`、`config`，以及现有的 `filemap` 和 `file_origins`。完整的登记入口使用本端配置指定的路径。基线和候选各自投影，再比较两端。
 
+### 对照变更两端
+
+在同一个 `criterion-bindings-v1` 输入中提供 `criteria` 数组，启用逐条件核对。由目录读取者从这个版本的 SPEC 提供全部条件的完整 ID，格式是 `产品名/条款@提交:criterion:内容标签`。不能从已登记的绑定反推清单。需要比较时，`base` 放同一仓的完整旧查询输入，也含旧版 `criteria`。只能提供一层。查询器用本次程序分别核验两端数据。
+
+移除条件时，`successors` 数组提供每项旧条件的处置。每行的 `from` 是完整旧 ID，`to` 列出全部新 ID，`reason` 给出处置依据。拆分列出多个新 ID，合并则多行指向同一新 ID，退役时显式给空数组。这些声明只能核对身份，不能证明替代实现已通过验收。
+
+清单与仓库或版本不符、处置目标不存在、同一旧条件重复制定处置时退出 2。输入可解读时退出 0，调用方必须检查 `coverage.gaps` 中各完整条件 ID 的诊断。缺文件、失效绑定和缺处置等只影响相关项。独立路径仍可读。历史缺口在 `base_gaps`，新增和删除在 `added` 与 `removed`。有效端点改名或职责变化在 `changed`。文档引用单独变化不新增执行义务。重新切换版本时按实际方向提交两端。
+
 ## Rust 生产函数的契约
 
 在采用逐函数检查的项目中，将 `chrono-judge-registration rust-contracts .chrono-harness/config.json` 登记到首次启用和登记变更的测试计划。在命令末尾加上生产项目或脚本 ID，供该单元的日常测试计划使用。两种调用均从仓库根读取候选源码。生产源码的测试边须能选到本单元的证明计划和契约检查操作。
