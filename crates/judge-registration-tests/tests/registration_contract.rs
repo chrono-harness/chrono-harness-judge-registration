@@ -2640,6 +2640,109 @@ fn tree_filemap_query(version: u64) -> Value {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn binding_query() -> Value {
+    let mut q = tree_filemap_query(2);
+    q["repository"] = json!("chrono-harness/chrono-harness-site");
+    q["commit"] = json!("a".repeat(40));
+    q["bindings_path"] = json!("links.json");
+    q["tree"]["links.json"] = json!("100644");
+    let row = |kind, requirement| {
+        json!({
+            "path":"doc.txt", "owner":q["documents"][support::FM]["files"][0]["owner"],
+            "kind":kind, "requirement":requirement, "criterion":"b".repeat(40)
+        })
+    };
+    q["documents"]["links.json"] = json!([
+        row("document", "site/read"),
+        row("document", "site/write"),
+        row("source", "site/read"),
+        row("test", "site/read"),
+        row("proof", "site/read"),
+        row("host", "site/read")
+    ]);
+    q
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn declared_bindings_share_nodes_without_adding_execution_edges() {
+    let q = binding_query();
+    let output = chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap();
+    assert_eq!(output["schema"], "chrono-concepts/v1");
+    assert_eq!(output["commit"], q["commit"]);
+    assert_eq!(output["repository"], q["repository"]);
+    let nodes = output["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 5);
+    for node in nodes {
+        assert_eq!(node["source"], format!("{}#/files/0", support::FM));
+        assert_eq!(node["key"], "doc.txt");
+    }
+    let edges = output["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 6);
+    assert_eq!(edges[0]["from"], edges[1]["from"]);
+    for (i, relation) in [
+        "references",
+        "references",
+        "implements",
+        "checks",
+        "checks",
+        "consumes",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let requirement = if i == 1 { "write" } else { "read" };
+        assert_eq!(edges[i]["relation"], *relation);
+        assert_eq!(edges[i]["source"], format!("links.json#/{i}"));
+        assert_eq!(
+            edges[i]["to"],
+            format!(
+                "site/{requirement}@{}:criterion:{}",
+                "a".repeat(40),
+                "b".repeat(40)
+            )
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn invalid_bindings_report_registration_locations() {
+    let check = |q: Value, expected: &[&str]| {
+        let error =
+            chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap_err();
+        for part in expected {
+            assert!(error.contains(part), "{error}");
+        }
+    };
+    for (field, value) in [
+        ("owner", "foreign"),
+        ("path", "absent"),
+        ("requirement", "other/read"),
+        ("criterion", "latest"),
+        ("kind", "compile"),
+    ] {
+        let mut q = binding_query();
+        q["documents"]["links.json"][0][field] = json!(value);
+        check(q, &["links.json#/0", value]);
+    }
+    for mode in [None, Some("120000"), Some("160000")] {
+        let mut q = binding_query();
+        q["tree"].as_object_mut().unwrap().remove("doc.txt");
+        if let Some(mode) = mode {
+            q["tree"]["doc.txt"] = json!(mode);
+        }
+        check(q, &["links.json#/0", "doc.txt", "#/files/0"]);
+    }
+    let mut q = binding_query();
+    q["documents"]["links.json"][1] = q["documents"]["links.json"][0].clone();
+    check(q, &["links.json#/0", "links.json#/1"]);
+    let mut q = binding_query();
+    q["documents"][support::FM]["files"][1] = q["documents"][support::FM]["files"][0].clone();
+    check(q, &["#/files/0", "#/files/1"]);
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn reservation(selector: Value) -> Value {
     json!({
         "selector": selector, "owner": "p", "surface": "product", "cost": "unknown",

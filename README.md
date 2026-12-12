@@ -145,6 +145,14 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 
 平台配置须使用 v4 的 `selected-tests`。基线和候选分别读取自身 Git 原件。已有计划缺覆盖时，先在旧入口支持的基线配置补上实际声明，验收并合入默认分支。安装支持分片的版本时，再把同一组声明移入项目分片。宿主定义的 plan、绑定 ID 及覆盖消费者必须有唯一来源。
 
+### 从条件定位登记文件
+
+`chrono-judge-registration criterion-bindings-v1` 从标准输入读一个 JSON 对象。调用方从同一固定 Git 提交提供 `filemap-tree-view-v1` 的 `path`、`documents` 和 `tree`，另填 `repository`（组织名/仓名）、`commit`（完整小写 OID）与 `bindings_path`。把该路径的绑定数组和根表所在目录的全部 FILEMAP 分片也放进 `documents`。调用方负责核实提交和原始字节。
+
+本仓用 [criterion-bindings.json](.chrono-harness/criterion-bindings.json) 连接两个 FILEMAP 条件及其共同使用的登记文件。每行的 `requirement` 填本产品条款 ID，`criterion` 填 `chrono-spec graph` 中该条件节点的 `:criterion:` 之后的内容标签。查询时自动加上本次提交。按 FILEMAP 填写 `path` 和 `owner`。用 `kind` 显式声明 document、source、test、proof 或 host（使用方），依次产生 references、implements、checks、checks 或 consumes。每项声明指向一个文件，同一文件可以对应多个条件。
+
+成功退出 0，标准输出为 `chrono-concepts/v1`。把结果作为 `chrono-spec graph --fragment` 的参数，在同一版本目录中核对条件存在。给定条件完整 ID 并加 `--reverse` 可查所有文件，给定文件节点 ID 可查对应条件。节点来源指向 FILEMAP 行，边来源指向绑定行。缺文件、错误归属或重复登记退出 2 并在标准错误标注位置。该查询不读取工作树，不修改选测依据，也不证明测试已通过。
+
 `filemap-view-v1` 和 `filemap-tree-view-v1` 均可额外接收 `projects_path`、`config_path`。调用方把同一 Git 端点的项目根、选定的平台配置或独立检查配方、根 FILEMAP 和该目录的分片都放入 `documents`。返回值按所请求的路径包含合并后的 `projects`、`config`，以及现有的 `filemap` 和 `file_origins`。完整的登记入口使用本端配置指定的路径。基线和候选各自投影，再比较两端。
 
 ## Rust 生产函数的契约

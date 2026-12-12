@@ -1,0 +1,58 @@
+[
+  {
+    "requirement": "judge-registration/filemap-fragments",
+    "criterion": "7e4248119c929a079a427ef2c88e602860c97a73",
+    "kind": "document",
+    "path": "README.md",
+    "owner": "host"
+  },
+  {
+    "requirement": "judge-registration/filemap-fragments",
+    "criterion": "7e4248119c929a079a427ef2c88e602860c97a73",
+    "kind": "source",
+    "path": "crates/judge-registration/src/registrations.rs",
+    "owner": "judge-registration"
+  },
+  {
+    "requirement": "judge-registration/filemap-fragments",
+    "criterion": "7e4248119c929a079a427ef2c88e602860c97a73",
+    "kind": "test",
+    "path": "crates/judge-registration-tests/tests/registration_contract.rs",
+    "owner": "judge-registration-tests"
+  },
+  {
+    "requirement": "judge-registration/filemap-fragments",
+    "criterion": "7e4248119c929a079a427ef2c88e602860c97a73",
+    "kind": "host",
+    "path": "crates/judge-registration/src/main.rs",
+    "owner": "judge-registration"
+  },
+  {
+    "requirement": "judge-registration/filemap-tree-reservations",
+    "criterion": "f99a8978935f583503290582519ecc5a929729f2",
+    "kind": "document",
+    "path": "README.md",
+    "owner": "host"
+  },
+  {
+    "requirement": "judge-registration/filemap-tree-reservations",
+    "criterion": "f99a8978935f583503290582519ecc5a929729f2",
+    "kind": "source",
+    "path": "crates/judge-registration/src/registrations.rs",
+    "owner": "judge-registration"
+  },
+  {
+    "requirement": "judge-registration/filemap-tree-reservations",
+    "criterion": "f99a8978935f583503290582519ecc5a929729f2",
+    "kind": "test",
+    "path": "crates/judge-registration-tests/tests/registration_contract.rs",
+    "owner": "judge-registration-tests"
+  },
+  {
+    "requirement": "judge-registration/filemap-tree-reservations",
+    "criterion": "f99a8978935f583503290582519ecc5a929729f2",
+    "kind": "host",
+    "path": "crates/judge-registration/src/main.rs",
+    "owner": "judge-registration"
+  }
+]
