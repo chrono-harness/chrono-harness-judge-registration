@@ -932,7 +932,7 @@ struct BoundGraph {
     edges: Vec<Value>,
     gaps: BTreeMap<String, Vec<String>>,
     // A file or rule endpoint excludes its commit so unrelated commits do not change obligations.
-    endpoints: BTreeMap<String, BTreeSet<(String, String, String)>>,
+    endpoints: BTreeMap<String, BTreeSet<(String, String, String, Option<String>)>>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1053,6 +1053,8 @@ fn binding_graph(
         path: &'a str,
         kind: &'a str,
         owner: &'a str,
+        #[serde(default)]
+        trace: Option<&'a str>,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1137,26 +1139,43 @@ fn binding_graph(
             row["criterion"].as_str().unwrap_or("?")
         );
         let result = (|| -> Result<()> {
-            let (requirement, criterion, kind, key, owner, rule_digest) = if row["kind"] == "rule" {
-                let Rule {
-                    requirement,
-                    criterion,
-                    kind,
-                    rule,
-                    repository,
-                    sha256,
-                } = Rule::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
-                (requirement, criterion, kind, rule, repository, Some(sha256))
-            } else {
-                let Binding {
-                    requirement,
-                    criterion,
-                    kind,
-                    path,
-                    owner,
-                } = Binding::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
-                (requirement, criterion, kind, path, owner, None)
-            };
+            let (requirement, criterion, kind, key, owner, rule_digest, contract) =
+                if row["kind"] == "rule" {
+                    let Rule {
+                        requirement,
+                        criterion,
+                        kind,
+                        rule,
+                        repository,
+                        sha256,
+                    } = Rule::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
+                    (
+                        requirement,
+                        criterion,
+                        kind,
+                        rule,
+                        repository,
+                        Some(sha256),
+                        None,
+                    )
+                } else {
+                    let Binding {
+                        requirement,
+                        criterion,
+                        kind,
+                        path,
+                        owner,
+                        trace,
+                    } = Binding::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
+                    if row.get("trace").is_some()
+                        && (kind != "source" || trace.is_none_or(|s| s.trim().is_empty()))
+                    {
+                        return Err(format!(
+                            "{locator}: trace requires a nonempty source contract"
+                        ));
+                    }
+                    (requirement, criterion, kind, path, owner, None, trace)
+                };
             if !requirement
                 .split_once('/')
                 .is_some_and(|(p, id)| p == product && valid_id(id))
@@ -1210,7 +1229,7 @@ fn binding_graph(
                     .endpoints
                     .entry(condition.clone())
                     .or_default()
-                    .insert((kind.into(), sha256.into(), rule.into()));
+                    .insert((kind.into(), sha256.into(), rule.into(), None));
                 edges
                     .push(json!({"from":condition,"to":id.0,"relation":relation,"source":locator}));
                 return Ok(());
@@ -1241,9 +1260,18 @@ fn binding_graph(
                     .endpoints
                     .entry(condition.clone())
                     .or_default()
-                    .insert((kind.into(), owner.into(), path.into()));
+                    .insert((
+                        kind.into(),
+                        owner.into(),
+                        path.into(),
+                        contract.map(str::to_owned),
+                    ));
             }
-            edges.push(json!({"from":id.0,"to":condition,"relation":relation,"source":locator}));
+            let mut edge = json!({"from":id.0,"to":condition,"relation":relation,"source":locator});
+            if let Some(contract) = contract {
+                edge["trace"] = json!(contract);
+            }
+            edges.push(edge);
             Ok(())
         })();
         if let Err(reason) = result {
@@ -1258,7 +1286,7 @@ fn binding_graph(
             if !graph
                 .endpoints
                 .get(id)
-                .is_some_and(|items| items.iter().any(|(kind, _, _)| kind != "rule"))
+                .is_some_and(|items| items.iter().any(|(kind, _, _, _)| kind != "rule"))
             {
                 graph.missing(
                     id,

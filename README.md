@@ -163,6 +163,8 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 
 ### 对照变更两端
 
+仅 `kind` 为 `source` 的绑定可选填非空字符串 `trace`。对应的 implements 边保留合同原值。合同变更计入该条件的端点差异。登记器不判定运行事实，使用方按已支持的合同核验实际原件，未知合同保持未知。
+
 在同一个 `criterion-bindings-v1` 输入中提供 `criteria` 数组，启用逐条件核对。由目录读取者从这个版本的 SPEC 提供全部条件的完整 ID，格式是 `产品名/条款@提交:criterion:内容标签`。不能从已登记的绑定反推清单。需要比较时，`base` 放同一仓的完整旧查询输入，也含旧版 `criteria`。只能提供一层。查询器用本次程序分别核验两端数据。
 
 移除条件时，`successors` 数组提供每项旧条件的处置。每行的 `from` 是完整旧 ID，`to` 列出全部新 ID，`reason` 给出处置依据。拆分列出多个新 ID，合并则多行指向同一新 ID，退役时显式给空数组。这些声明只能核对身份，不能证明替代实现已通过验收。
