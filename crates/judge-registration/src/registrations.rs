@@ -32,6 +32,31 @@ pub(crate) fn fragment_conflict(original: bool, defined: bool) -> (reject: bool)
     !original && defined
 }
 
+/// A declaration cannot create an execution prerequisite.
+pub(crate) fn binding_relation(kind: &str) -> (relation: Option<&'static str>)
+    ensures
+        match relation {
+            Some(r) => r@ == "references"@ && kind@ == "document"@
+                || r@ == "implements"@ && kind@ == "source"@
+                || r@ == "checks"@ && (kind@ == "test"@ || kind@ == "proof"@)
+                || r@ == "consumes"@ && kind@ == "host"@,
+            None => kind@ != "document"@ && kind@ != "source"@ && kind@ != "test"@
+                && kind@ != "proof"@ && kind@ != "host"@,
+        }
+{
+    if kind == "document" {
+        Some("references")
+    } else if kind == "source" {
+        Some("implements")
+    } else if kind == "test" || kind == "proof" {
+        Some("checks")
+    } else if kind == "host" {
+        Some("consumes")
+    } else {
+        None
+    }
+}
+
 pub(crate) enum ReservationSelector<'a> {
     Path(&'a str),
     Directory { directory: &'a str, suffix: &'a str },
@@ -775,6 +800,149 @@ pub fn filemap_tree_view(input: impl std::io::Read) -> Result<Value> {
         query.config_path.as_deref(),
     )?)
     .map_err(|e| e.to_string())
+}
+
+/// Join a host's explicit criterion links to its fixed FILEMAP. Catalog identity
+/// and endpoint membership are finally checked by chrono-spec graph.
+#[cfg(not(verus_keep_ghost))]
+pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
+    use serde::Deserialize;
+    use serde_json::json;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        repository: String,
+        commit: String,
+        path: String,
+        bindings_path: String,
+        #[serde(deserialize_with = "crate::wire::strict_value")]
+        documents: BTreeMap<String, Value>,
+        #[serde(deserialize_with = "crate::wire::strict_value")]
+        tree: BTreeMap<String, TreeMode>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Binding<'a> {
+        requirement: &'a str,
+        criterion: &'a str,
+        path: &'a str,
+        kind: &'a str,
+        owner: &'a str,
+    }
+    let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
+    facts::full_oid(&query.commit)?;
+    let valid_id = |s: &str| {
+        !s.is_empty()
+            && s.split('-').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            })
+    };
+    let product = query
+        .repository
+        .strip_prefix("chrono-harness/chrono-harness-")
+        .filter(|s| valid_id(s))
+        .ok_or("invalid repository")?;
+    let regular = |path: &str| {
+        matches!(
+            query.tree.get(path),
+            Some(TreeMode::Regular | TreeMode::Executable)
+        )
+    };
+    for path in query.tree.keys() {
+        schema::literal_path(path).map_err(|e| format!("tree: {e}"))?;
+    }
+    for path in query.documents.keys() {
+        if !regular(path) {
+            return Err(format!("{path}: missing regular registry document in tree"));
+        }
+    }
+    let parent = std::path::Path::new(&query.path).parent();
+    for path in query.tree.keys() {
+        let file = std::path::Path::new(path);
+        if file.parent() == parent
+            && file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(matches_filemap)
+            && !query.documents.contains_key(path)
+        {
+            return Err(format!("{path}: missing FILEMAP fragment"));
+        }
+    }
+    let links = &query.bindings_path;
+    let bindings = query
+        .documents
+        .get(links)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{links}: expected binding array"))?;
+    let mut view = from_documents(&query.path, &query.documents, Some(&query.tree), None, None)?;
+    let files =
+        schema::array(&view.filemap["files"]).map_err(|e| format!("{}#/files: {e}", query.path))?;
+    if view.file_origins.is_empty() {
+        register_origins(&query.path, files, &mut view.file_origins)?;
+    }
+    let rows: BTreeMap<_, _> = files
+        .iter()
+        .filter_map(|row| Some((row["path"].as_str()?, row)))
+        .collect();
+    let mut nodes = BTreeMap::new();
+    let mut edges = Vec::new();
+    let mut seen = BTreeMap::new();
+    for (i, row) in bindings.iter().enumerate() {
+        let locator = format!("{links}#/{i}");
+        let Binding {
+            requirement,
+            criterion,
+            path,
+            kind,
+            owner,
+        } = Binding::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
+        if !requirement
+            .split_once('/')
+            .is_some_and(|(p, id)| p == product && valid_id(id))
+        {
+            return Err(format!(
+                "{locator}: invalid local requirement {requirement}"
+            ));
+        }
+        if criterion.len() != 40 || facts::full_oid(criterion).is_err() {
+            return Err(format!("{locator}: invalid criterion label {criterion}"));
+        }
+        let relation =
+            binding_relation(kind).ok_or_else(|| format!("{locator}: unsupported kind {kind}"))?;
+        let origin = view.file_origins.get(path).ok_or_else(|| {
+            format!(
+                "{locator}: {}#/files has no registration for {path}",
+                query.path
+            )
+        })?;
+        let source = format!("{}#{}", origin.path, origin.pointer);
+        if !regular(path) {
+            return Err(format!("{locator}: {source} missing regular file {path}"));
+        }
+        if owner.is_empty() || owner.contains(':') || rows[path]["owner"] != owner {
+            return Err(format!(
+                "{locator}: owner {owner} disagrees with {source}/owner for {path}"
+            ));
+        }
+        if let Some(previous) = seen.insert((requirement, criterion, path, kind), i) {
+            return Err(format!(
+                "{locator}: duplicate binding with {links}#/{previous}"
+            ));
+        }
+        let id = nodes.entry((kind,path)).or_insert_with(|| {
+            let id = format!("{product}@{}:{kind}:registration:{owner}:{path}",query.commit);
+            (id,json!({"kind":kind,"stage":"registration","instance":owner,"key":path,"source":source}))
+        });
+        edges.push(json!({"from":id.0,"to":format!("{requirement}@{}:criterion:{criterion}",query.commit),"relation":relation,"source":locator}));
+    }
+    let nodes: Vec<_> = nodes.into_values().map(|(_, node)| node).collect();
+    Ok(
+        json!({"schema":"chrono-concepts/v1","repository":query.repository,"commit":query.commit,"nodes":nodes,"edges":edges}),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

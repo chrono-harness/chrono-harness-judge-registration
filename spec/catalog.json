@@ -69,6 +69,18 @@
       ]
     },
     {
+      "id": "judge-registration/criterion-bindings",
+      "title": "从验收条件定位实际文件",
+      "behavior": "以同一提交的 FILEMAP、Git 树和宿主明示的验收条件绑定生成 chrono-concepts/v1 片段。由 chrono-spec 在所选目录中解析条件。",
+      "acceptance": [
+        "逐条连接文档、实现、测试、证明或使用方，多个条件共享同一类型的文件节点，保留登记与绑定两处定位。",
+        "缺文件、归属不符、重复或歧义时退出 2 并指出来源。文档只生成 references，不改变选测。"
+      ],
+      "requires": [
+        "judge-registration/filemap-tree-reservations"
+      ]
+    },
+    {
       "id": "judge-registration/dirty-worktree-evidence",
       "title": "检测未提交的受治理变更",
       "behavior": "读取固定提交时，同时验证宿主要求的工作区、索引及未跟踪输入状态。",

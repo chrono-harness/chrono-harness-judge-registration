@@ -32,7 +32,9 @@ pub use sdk_alias::sdk_alias_at_component;
 pub use system_alias::system_alias_node;
 pub mod wire;
 #[cfg(not(verus_keep_ghost))]
-pub use registrations::{check_documents, filemap_tree_view, filemap_view, read_filemap};
+pub use registrations::{
+    check_documents, criterion_bindings, filemap_tree_view, filemap_view, read_filemap,
+};
 pub mod ci_transition;
 pub mod route_views;
 pub mod snapshot_queries;
