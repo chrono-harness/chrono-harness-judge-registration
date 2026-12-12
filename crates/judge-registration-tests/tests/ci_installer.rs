@@ -30,6 +30,10 @@ mod roadmap_lock {
 use roadmap_lock::{RoadmapAction, roadmap_action};
 
 verus! {
+fn deployed_release() -> &'static str {
+    include_str!("../../../.github/workflows/release.yml")
+}
+
 fn deployed_installer() -> &'static str {
     concat!(
         include_str!("../../../.chrono-harness/ci/install.sh"),
@@ -147,6 +151,37 @@ mod roadmap_tests {
             projected.push_str("PINNED\n");
         }
         used.map(|_| projected)
+    }
+
+    #[test]
+    fn source_and_publish_use_the_same_release_verifier() {
+        let workflow: Value = serde_yaml_ng::from_str(deployed_release()).unwrap();
+        let revision = |job: &str| {
+            let mut pins = workflow["jobs"][job]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(|step| {
+                    step["uses"]
+                        .as_str()?
+                        .strip_prefix("chrono-harness/chrono-harness-host-release@")
+                });
+            let pin = pins.next().expect("missing release verifier");
+            assert!(pins.next().is_none());
+            assert!(commit_oid(pin));
+            pin
+        };
+        let pin = revision("source");
+        assert_eq!(pin, revision("publish"));
+        let release = deployed_release();
+        assert!(pinned_release_verifier(release).is_some());
+        assert!(pinned_release_verifier(&release.replace(pin, "dev")).is_none());
+        let other = if pin.starts_with('a') {
+            "b".repeat(40)
+        } else {
+            "a".repeat(40)
+        };
+        assert!(pinned_release_verifier(&release.replacen(pin, &other, 1)).is_none());
     }
 
     #[test]
