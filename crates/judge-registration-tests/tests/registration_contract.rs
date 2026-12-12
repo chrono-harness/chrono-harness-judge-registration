@@ -2665,6 +2665,25 @@ fn binding_query() -> Value {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn trace_contract_belongs_only_to_a_declared_source_edge() {
+    let query = |index: usize, trace: serde_json::Value| {
+        let mut q = binding_query();
+        q["documents"]["links.json"][index]["trace"] = trace;
+        chrono_judge_registration::criterion_bindings(q.to_string().as_bytes())
+    };
+    let value = query(2, json!("report-bytes/v1")).unwrap();
+    assert_eq!(value["edges"][2]["trace"], "report-bytes/v1");
+    assert!(value["edges"][3].get("trace").is_none());
+    for index in [0, 1, 3, 4, 5] {
+        assert!(query(index, json!("report-bytes/v1")).is_err());
+    }
+    for value in [json!(""), json!(" "), json!(null), json!(2)] {
+        assert!(query(2, value).is_err());
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn declared_bindings_share_nodes_without_adding_execution_edges() {
     let q = binding_query();
     let output = chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap();
