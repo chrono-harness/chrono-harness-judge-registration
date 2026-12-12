@@ -2738,7 +2738,8 @@ fn invalid_bindings_report_registration_locations() {
     q["documents"]["links.json"][1] = q["documents"]["links.json"][0].clone();
     check(q, &["links.json#/0", "links.json#/1"]);
     let mut q = binding_query();
-    q["documents"][support::FM]["files"][1] = q["documents"][support::FM]["files"][0].clone();
+    let rows = q["documents"][support::FM]["files"].as_array_mut().unwrap();
+    rows.push(rows[0].clone());
     check(q, &["#/files/0", "#/files/1"]);
 }
 
