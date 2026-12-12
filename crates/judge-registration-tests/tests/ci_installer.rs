@@ -20,11 +20,11 @@ fn deployed_setup() -> (&'static str, &'static str) {
 }
 
 fn accepts_setup(installer: &String, manifest: &String) -> (accepted: bool)
-    ensures accepted == (installer@ == "6b23ad733be061151538a798edde81bcfff0ab9e180fe53b3d3cd981906734ae"@
-        && manifest@ == "6b50e47cf01b5e76cf17b2f0dbc900c9be745a7a104e262a7f681a5696d7a209"@),
+    ensures accepted == (installer@ == "e12b35e5765fd6392a3395aa1e09bdd35c0b31fa99edde49ed63e0bd4a42ed80"@
+        && manifest@ == "1f78bf8aea3b120b8f6ba7bacc0bf6ca2965979e33624f92cd06536a7361798b"@),
 {
-    *installer == "6b23ad733be061151538a798edde81bcfff0ab9e180fe53b3d3cd981906734ae".to_string()
-        && *manifest == "6b50e47cf01b5e76cf17b2f0dbc900c9be745a7a104e262a7f681a5696d7a209".to_string()
+    *installer == "e12b35e5765fd6392a3395aa1e09bdd35c0b31fa99edde49ed63e0bd4a42ed80".to_string()
+        && *manifest == "1f78bf8aea3b120b8f6ba7bacc0bf6ca2965979e33624f92cd06536a7361798b".to_string()
 }
 }
 
