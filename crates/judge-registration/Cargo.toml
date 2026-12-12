@@ -16,10 +16,10 @@ test = false
 bench = false
 
 [dependencies]
-vstd = "=0.0.0-2026-11-29-0413"
+vstd = "=0.0.0-2026-12-06-0432"
 serde_yaml_ng = "=0.10.0"
 litrs = "=1.1.0"
-tree-sitter = "=0.25.10"
+tree-sitter = "=0.27.2"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-verus = { package = "tree-sitter-rust", git = "https://github.com/secure-foundations/tree-sitter-verus", rev = "0c939ef2ec0a188c3cf24518474fb8082db02ec4" }
 sha2 = "0.11"

@@ -22,7 +22,7 @@ mod native {
     use tree_sitter::{Language, Node, Parser, Tree};
 
     fn named(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
-        (0..node.named_child_count()).filter_map(move |index| node.named_child(index))
+        std::iter::successors(node.named_child(0), Node::next_named_sibling)
     }
 
     fn children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
@@ -432,11 +432,9 @@ mod native {
                             .next()
                             .unwrap_or_default();
                         if macro_name == "verus" {
-                            let body = child
-                                .named_child(child.named_child_count() - 1)
-                                .ok_or_else(|| {
-                                    format!("{}:{line}: missing verus! body", self.path)
-                                })?;
+                            let body = named(child).last().ok_or_else(|| {
+                                format!("{}:{line}: missing verus! body", self.path)
+                            })?;
                             let text = spelling(body, source);
                             let block = format!("verus!{{{}}}", &text[1..text.len() - 1]);
                             let start = offset + body.start_position().row;
