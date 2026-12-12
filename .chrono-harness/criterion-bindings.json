@@ -2,6 +2,22 @@
   {
     "requirement": "judge-registration/filemap-fragments",
     "criterion": "7e4248119c929a079a427ef2c88e602860c97a73",
+    "kind": "rule",
+    "rule": "registry.explicit",
+    "repository": "chrono-harness/chrono-harness-instructions",
+    "sha256": "ea2e2e7aa4c70517b9de13c1ac03aab147df7976a36831de888096b0f45dae87"
+  },
+  {
+    "requirement": "judge-registration/filemap-tree-reservations",
+    "criterion": "f99a8978935f583503290582519ecc5a929729f2",
+    "kind": "rule",
+    "rule": "registry.explicit",
+    "repository": "chrono-harness/chrono-harness-instructions",
+    "sha256": "ea2e2e7aa4c70517b9de13c1ac03aab147df7976a36831de888096b0f45dae87"
+  },
+  {
+    "requirement": "judge-registration/filemap-fragments",
+    "criterion": "7e4248119c929a079a427ef2c88e602860c97a73",
     "kind": "document",
     "path": "README.md",
     "owner": "host"

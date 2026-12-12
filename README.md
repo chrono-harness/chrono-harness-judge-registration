@@ -151,7 +151,11 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 
 本仓用 [criterion-bindings.json](.chrono-harness/criterion-bindings.json) 连接两个 FILEMAP 条件及其共同使用的登记文件。每行的 `requirement` 填本产品条款 ID，`criterion` 填 `chrono-spec graph` 中该条件节点的 `:criterion:` 之后的内容标签。查询时自动加上本次提交。按 FILEMAP 填写 `path` 和 `owner`。用 `kind` 显式声明 document、source、test、proof 或 host（使用方），依次产生 references、implements、checks、checks 或 consumes。每项声明指向一个文件，同一文件可以对应多个条件。
 
-成功退出 0，标准输出为 `chrono-concepts/v1`。把结果作为 `chrono-spec graph --fragment` 的参数，在同一版本目录中核对条件存在。给定条件完整 ID 并加 `--reverse` 可查所有文件，给定文件节点 ID 可查对应条件。节点来源指向 FILEMAP 行，边来源指向绑定行。缺文件、错误归属或重复登记退出 2 并在标准错误标注位置。该查询不读取工作树，不修改选测依据，也不证明测试已通过。
+连接生效规则时，在绑定数组中为每个适用条件添加一条 `kind` 为 `rule` 的记录。沿用 `requirement` 和 `criterion`，另填 `rule`（规则 ID）、`repository`（规则来源仓）和 `sha256`（该语言的规则正文摘要）。同一条件还须有至少一个非文档的文件绑定。调用方把同一宿主的 `chrono-instructions rules --host-root . --trace` 原结果放入输入的 `rules_trace`，负责核实原件以及选择文件、指南的实收摘要。
+
+登记器核对规则来源和语言、选择与指南的文件登记、受管块是否当前、同一 ID 是否唯一且已选中、摘要是否匹配。每项条件通过 `consumes` 指向宿主中的规则实例。多个条件可共用一个实例。节点保留规则目录、选择和输出信息，实际执行状态仍为 `unknown`。
+
+成功退出 0，标准输出为 `chrono-concepts/v1`。把结果作为 `chrono-spec graph --fragment` 的参数，在同一版本目录中核对条件存在。按规则或条件的完整 ID 加 `--reverse` 可回查相应文件，按文件节点 ID 可查对应条件。文件节点来源指向 FILEMAP 行，边来源指向绑定行。缺文件、错误归属或重复登记退出 2 并在标准错误标注位置。该查询不读取工作树，不修改选测依据，也不证明测试已通过。
 
 `filemap-view-v1` 和 `filemap-tree-view-v1` 均可额外接收 `projects_path`、`config_path`。调用方把同一 Git 端点的项目根、选定的平台配置或独立检查配方、根 FILEMAP 和该目录的分片都放入 `documents`。返回值按所请求的路径包含合并后的 `projects`、`config`，以及现有的 `filemap` 和 `file_origins`。完整的登记入口使用本端配置指定的路径。基线和候选各自投影，再比较两端。
 
