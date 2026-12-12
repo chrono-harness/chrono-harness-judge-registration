@@ -90,6 +90,7 @@
       "registration": ".chrono-harness/state/registration/full-context.json"
     },
     "worktree_origin": {
+      "source": "github-branch-publication",
       "promotions": {
         "main": "dev"
       },
