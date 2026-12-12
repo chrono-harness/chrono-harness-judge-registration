@@ -38,16 +38,20 @@ fn accepts_installer(digest: &String) -> (accepted: bool)
 }
 fn deployed_setup() -> (&'static str, &'static str) {
     (
-        include_str!("../../../.chrono-harness/install-tools.sh"),
+        concat!(
+            include_str!("../../../.chrono-harness/install-tools.sh"),
+            "\0",
+            include_str!("../../../.chrono-harness/installer/request.json")
+        ),
         include_str!("../../../.config/mise/conf.d/chrono-harness.toml"),
     )
 }
 
 fn accepts_setup(installer: &String, manifest: &String) -> (accepted: bool)
-    ensures accepted == (installer@ == "e12b35e5765fd6392a3395aa1e09bdd35c0b31fa99edde49ed63e0bd4a42ed80"@
+    ensures accepted == (installer@ == "68f83835c894771a3e37e7e87b4ef69f153b2d5b6b900cd7d2b36d2e06b47fa9"@
         && manifest@ == "1f78bf8aea3b120b8f6ba7bacc0bf6ca2965979e33624f92cd06536a7361798b"@),
 {
-    *installer == "e12b35e5765fd6392a3395aa1e09bdd35c0b31fa99edde49ed63e0bd4a42ed80".to_string()
+    *installer == "68f83835c894771a3e37e7e87b4ef69f153b2d5b6b900cd7d2b36d2e06b47fa9".to_string()
         && *manifest == "1f78bf8aea3b120b8f6ba7bacc0bf6ca2965979e33624f92cd06536a7361798b".to_string()
 }
 
