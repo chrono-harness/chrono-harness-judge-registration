@@ -2706,6 +2706,133 @@ fn declared_bindings_share_nodes_without_adding_execution_edges() {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn rule_query() -> Value {
+    let mut q = binding_query();
+    for path in ["CLAUDE.md", ".chrono-harness/rules.json"] {
+        q["tree"][path] = json!("100644");
+        q["documents"][support::FM]["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(support::file(path, json!([])));
+    }
+    q["rules_trace"] = json!({
+        "source":{"url":"https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/published-rules/rules.en.json",
+                  "locale":"en","sha256":"a".repeat(64)},
+        "selection":{"path":".chrono-harness/rules.json","sha256":"b".repeat(64)},
+        "guide":{"path":"CLAUDE.md","sha256":"c".repeat(64),"state":"current"},
+        "rules":[{"id":"example.selected","selected":true,"sha256":"d".repeat(64)}]
+    });
+    q["documents"]["links.json"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "requirement":"site/read","criterion":"b".repeat(40),"kind":"rule",
+            "rule":"example.selected","sha256":"d".repeat(64),
+            "repository":"chrono-harness/chrono-harness-instructions"
+        }));
+    q
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn rule_bindings_distinguish_shared_use_from_ambiguous_identity() {
+    let mut q = rule_query();
+    let rows = q["documents"]["links.json"].as_array_mut().unwrap();
+    let mut another = rows[6].clone();
+    another["requirement"] = json!("site/write");
+    let mut consumer = rows[5].clone();
+    consumer["requirement"] = json!("site/write");
+    rows.extend([another, consumer]);
+    let out = chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap();
+    let rules: Vec<_> = out["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node["kind"] == "rule")
+        .collect();
+    assert_eq!(rules.len(), 1);
+    let rule = rules[0];
+    assert_eq!(rule["key"], "example.selected");
+    assert_eq!(rule["use"], "unknown");
+    assert_eq!(rule["catalog"], q["rules_trace"]["source"]);
+    assert_eq!(rule["selection"], q["rules_trace"]["selection"]);
+    assert_eq!(rule["guide"], q["rules_trace"]["guide"]);
+    for (index, source) in [(6, 2), (7, 8)] {
+        let edge = &out["edges"][index];
+        assert_eq!(edge["from"], out["edges"][source]["to"]);
+        assert_eq!(
+            edge["to"],
+            format!(
+                "site@{}:rule:registration:{}:example.selected",
+                "a".repeat(40),
+                "d".repeat(64)
+            )
+        );
+        assert_eq!(edge["source"], format!("links.json#/{index}"));
+        assert_eq!(edge["relation"], "consumes");
+    }
+    assert_eq!(out["edges"][0]["relation"], "references");
+    q["rules_trace"]["source"]["url"] = json!("embedded:rules.en.json");
+    let offline = chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap();
+    assert_eq!(offline["edges"], out["edges"]);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn rule_bindings_reject_wrong_authority_stale_and_incomplete_evidence() {
+    let reject = |q: &Value, reason: &str| {
+        let err =
+            chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap_err();
+        for part in ["links.json#/6", "example.selected", reason] {
+            assert!(err.contains(part), "{err}");
+        }
+    };
+    for (pointer, value, reason) in [
+        (
+            "/documents/links.json/6/repository",
+            json!("other/instructions"),
+            "repository",
+        ),
+        (
+            "/rules_trace/source/url",
+            json!("https://example.org/rules.en.json"),
+            "source",
+        ),
+        ("/rules_trace/source/locale", json!("zh-CN"), "source"),
+        (
+            "/rules_trace/source/url",
+            json!("embedded:rules.json"),
+            "source",
+        ),
+        ("/rules_trace/guide/sha256", Value::Null, "guide"),
+        ("/rules_trace/guide/state", json!("stale"), "guide"),
+        ("/rules_trace/selection/path", json!("missing"), "selection"),
+        (
+            "/rules_trace/rules/0/sha256",
+            json!("e".repeat(64)),
+            "sha256",
+        ),
+        ("/rules_trace/rules/0/selected", json!(false), "selected"),
+        ("/rules_trace/rules", json!([]), "missing"),
+        ("/rules_trace", Value::Null, "rules_trace"),
+    ] {
+        let mut q = rule_query();
+        *q.pointer_mut(pointer).unwrap() = value;
+        reject(&q, reason);
+    }
+    let mut q = rule_query();
+    let rules = q["rules_trace"]["rules"].as_array_mut().unwrap();
+    rules.push(rules[0].clone());
+    reject(&q, "ambiguous");
+    let mut q = rule_query();
+    let rows = q["documents"]["links.json"].as_array_mut().unwrap();
+    for row in &mut rows[2..6] {
+        row["requirement"] = json!("site/other");
+    }
+    reject(&q, "missing file");
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn invalid_bindings_report_registration_locations() {
     let check = |q: Value, expected: &[&str]| {
