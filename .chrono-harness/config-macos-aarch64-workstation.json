@@ -1402,7 +1402,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-test-git 0.1.8"
+      "expected_version": "git version fixture"
     },
     {
       "id": "cargo",
