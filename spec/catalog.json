@@ -420,6 +420,17 @@
   ],
   "deliveries": [
     {
+      "requirement": "judge-registration/criterion-bindings",
+      "tag": "v0.1.45",
+      "change": "added",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/pull/305",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/actions/runs/49000288373",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/309"
+      ]
+    },
+    {
       "requirement": "judge-registration/linux-arm64-release",
       "tag": "v0.1.19",
       "change": "added",
