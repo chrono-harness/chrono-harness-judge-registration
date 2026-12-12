@@ -208,6 +208,27 @@
       }
     },
     {
+      "path": "crates/judge-registration-tests/examples/release_observation.rs",
+      "owner": "judge-registration-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration-tests/tests/ci_installer.rs",
+            "operation": "verify.registration-ci-installer"
+          }
+        ]
+      }
+    },
+    {
       "path": ".chrono-harness/ci/units.json",
       "owner": "host",
       "surface": "product",
@@ -758,10 +779,20 @@
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": [],
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ],
       "verification": {
-        "role": "data",
-        "roots": []
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-registration-tests/tests/ci_installer.rs",
+            "operation": "verify.registration-ci-installer"
+          }
+        ]
       }
     },
     {

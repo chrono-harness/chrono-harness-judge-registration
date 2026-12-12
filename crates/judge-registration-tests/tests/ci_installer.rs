@@ -1,5 +1,8 @@
 //! The Runner checks execute the installer reviewed for this host.
 #![allow(unexpected_cfgs)]
+
+#[path = "../examples/release_observation.rs"]
+mod release_observation;
 use vstd::prelude::*;
 
 mod roadmap_lock {
