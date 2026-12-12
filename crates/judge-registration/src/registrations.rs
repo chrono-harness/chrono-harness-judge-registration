@@ -964,9 +964,9 @@ fn reconcile(
             if let Some(previous) = before.get(key) {
                 if old.endpoints.get(previous) != current.endpoints.get(id) {
                     changed.push(id);
-                    for (kind, _, path) in old.endpoints.get(previous).into_iter().flatten() {
+                    for (kind, _, path, _) in old.endpoints.get(previous).into_iter().flatten() {
                         let retained = current.endpoints.get(id).is_some_and(|rows| {
-                            rows.iter().any(|(role, _, key)| {
+                            rows.iter().any(|(role, _, key, _)| {
                                 role == kind && (role != "rule" || key == path)
                             })
                         });
