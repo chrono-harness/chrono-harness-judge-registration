@@ -28,13 +28,17 @@ use roadmap_lock::{RoadmapAction, roadmap_action};
 
 verus! {
 fn deployed_installer() -> &'static str {
-    include_str!("../../../.chrono-harness/ci/install.sh")
+    concat!(
+        include_str!("../../../.chrono-harness/ci/install.sh"),
+        "\0",
+        include_str!("../../../.chrono-harness/ci/component.json")
+    )
 }
 
 fn accepts_installer(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "dde83b4b520668ab4dc0ef53862f56a91410f66ab60457ef9a76aaf42c466a7d"@),
+    ensures accepted == (digest@ == "0c2d87b8ef7f4677b7063c02c10b7e71cd6e9d75e4f5a909c4aba6ca29c0964d"@),
 {
-    *digest == "dde83b4b520668ab4dc0ef53862f56a91410f66ab60457ef9a76aaf42c466a7d".to_string()
+    *digest == "0c2d87b8ef7f4677b7063c02c10b7e71cd6e9d75e4f5a909c4aba6ca29c0964d".to_string()
 }
 fn deployed_setup() -> (&'static str, &'static str) {
     (
