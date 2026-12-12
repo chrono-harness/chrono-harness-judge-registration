@@ -331,12 +331,16 @@
     {
       "id": "judge-registration/typed-reference-endpoints",
       "title": "验证节点种类与边端点",
-      "behavior": "以同源 Verus 校验八种 NodeKind 的身份以及五种 FILEMAP 边的合法起点与终点。",
+      "behavior": "登记器用同源 Verus 校验八种 NodeKind 的身份，FILEMAP 判官用登记器提供的类型校验五种边的合法起点与终点。",
       "acceptance": [
         "独立预期覆盖全部 320 种组合。Script 可作 build、runtime、test 输入起点，不能作 judge-trigger 起点。",
         "生产根和独立预期根均由实际计划核验，已验证范围注明 JSON 取值及外围组合的边界。"
       ],
-      "requires": []
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/blob/52a0a43b73b480c3f89afa9a737cd1d5d23fc62f/crates/judge-filemap/src/verified_graph.rs#L451",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/blob/52a0a43b73b480c3f89afa9a737cd1d5d23fc62f/crates/judge-filemap-tests/tests/verified_graph.rs#L1754"
+      ]
     },
     {
       "id": "judge-registration/unknown-consumer-endpoint",
