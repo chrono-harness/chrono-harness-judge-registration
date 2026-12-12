@@ -44,7 +44,7 @@
 
 | operation | 输入 | 输出 |
 | --- | --- | --- |
-| snapshot | entry 和按路径索引的固定 documents | 完整登记检查后的 effective_config 路径及该配置选定的 filemap |
+| snapshot | entry 和按路径索引的固定 documents。FILEMAP 有 reserved_files 时，tree 按路径提供同一固定提交的 Git 模式 | 完整登记检查后的 effective_config 路径及该配置选定的 filemap |
 | custody-config | config | 通过宿主配置校验的 filemap_path |
 | custody-filemap | filemap | FILEMAP 格式通过时返回 valid 为 true |
 | nonartifact-paths | config 和 paths | 通过已安装 runner 验证产物目录，按原顺序返回其余路径 |
@@ -127,7 +127,7 @@ projects v2 的专属测试可以用 `assertion_helpers` 将自己负责的某�
 
 FILEMAP 的计划和逐操作 `timeout_seconds` 可直接读取正 u64 整数。大于 9007199254740991 的值也可登记为无前导零的十进制字符串，用于需要 JCS 登记摘要的本地 worktree。更换文件中的表示后，请从固定源重新生成计划和回执。
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list judge-registration` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list judge-registration` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
 ## FILEMAP 分片 / FILEMAP fragments
 

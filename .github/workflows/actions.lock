@@ -3,6 +3,11 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/check-landed-dependency.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'chrono-harness/chrono-harness-ci@component-actions/stable'
+        - 'jdx/mise-action@v5.5.0'
     '.github/workflows/check.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
@@ -31,6 +36,11 @@ dependencies:
     'chrono-harness/chrono-harness-ci@128c831810620d9cdd4f1cb725c83c62c3d8003d':
         ref: 'component-actions/stable'
         commit: 'sha1-128c831810620d9cdd4f1cb725c83c62c3d8003d'
+        owner_id: 359866493
+        repo_id: 1467653019
+    'chrono-harness/chrono-harness-ci@component-actions/stable':
+        ref: 'component-actions/stable'
+        commit: 'sha1-38b37174636824fdffefedcb9b1953176ea67740'
         owner_id: 359866493
         repo_id: 1467653019
     'chrono-harness/chrono-harness-diagnostics@d4e99ea00dc68209104bf9bebbcd4d59a396554a':
@@ -83,3 +93,8 @@ dependencies:
         commit: 'sha1-0253f6cdc6a260112b7eb9bff2ca21bbcbf7f784'
         owner_id: 359866493
         repo_id: 1467653678
+    'jdx/mise-action@v5.5.0':
+        ref: 'v5.5.0'
+        commit: 'sha1-7e2b3c3d1450331892809a84e22e30e3f52c1e92'
+        owner_id: 216188
+        repo_id: 738284564

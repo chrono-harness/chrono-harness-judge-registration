@@ -1,0 +1,81 @@
+{
+  "components": [
+    {
+      "repository": "chrono-harness/chrono-harness-runner",
+      "program": "chrono-harness",
+      "environment": "CHRONO_CI_HARNESS_EXECUTABLE",
+      "repo_id": 1467619463,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-worktree",
+      "program": "chrono-worktree",
+      "environment": "CHRONO_CI_WORKTREE_EXECUTABLE",
+      "repo_id": 1467653678,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-diagnostics",
+      "program": "chrono-diagnostics",
+      "environment": "CHRONO_CI_DIAGNOSTICS_EXECUTABLE",
+      "repo_id": 1467606905,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-ci",
+      "program": "chrono-ci",
+      "environment": "CHRONO_CI_EXECUTABLE",
+      "repo_id": 1467653019,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-judge-ci",
+      "program": "chrono-judge-ci",
+      "environment": "CHRONO_CI_JUDGE_CI_EXECUTABLE",
+      "repo_id": 1467652676,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-judge-routes",
+      "program": "chrono-judge-routes",
+      "environment": "CHRONO_CI_JUDGE_ROUTES_EXECUTABLE",
+      "repo_id": 1467651283,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-judge-registration",
+      "program": "chrono-judge-registration",
+      "environment": "CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE",
+      "repo_id": 1467646570,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-judge-projects",
+      "program": "chrono-judge-projects",
+      "environment": "CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE",
+      "repo_id": 1467651752,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-judge-filemap",
+      "program": "chrono-judge-filemap",
+      "environment": "CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE",
+      "repo_id": 1467650282,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-host-bootstrap",
+      "program": "chrono-host-bootstrap",
+      "environment": "CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
+      "repo_id": 1467654234,
+      "owner_id": 359866493
+    },
+    {
+      "repository": "chrono-harness/chrono-harness-test-git",
+      "program": "chrono-test-git",
+      "environment": "CHRONO_CI_TEST_GIT_EXECUTABLE",
+      "repo_id": 1467636669,
+      "owner_id": 359866493
+    }
+  ]
+}
