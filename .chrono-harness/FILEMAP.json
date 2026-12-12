@@ -802,6 +802,22 @@
       }
     },
     {
+      "path": ".chrono-harness/ci/native-check.json",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-registration-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": "check.sh",
       "owner": "host",
       "surface": "product",
@@ -2613,11 +2629,6 @@
     },
     {
       "kind": "runtime-input",
-      "from": "tool:jq",
-      "to": "project:judge-registration-tests"
-    },
-    {
-      "kind": "runtime-input",
       "from": "tool:chrono-host-bootstrap",
       "to": "project:judge-registration-tests"
     },
@@ -2939,11 +2950,6 @@
           {
             "kind": "runtime-input",
             "from": "input:native-usr-bin-bash",
-            "to": "project:judge-registration-tests"
-          },
-          {
-            "kind": "runtime-input",
-            "from": "input:native-usr-bin-jq",
             "to": "project:judge-registration-tests"
           },
           {
@@ -3449,11 +3455,6 @@
           {
             "kind": "runtime-input",
             "from": "input:native-applications-xcode-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-ld",
-            "to": "project:judge-registration-tests"
-          },
-          {
-            "kind": "runtime-input",
-            "from": "input:native-usr-bin-jq",
             "to": "project:judge-registration-tests"
           }
         ]

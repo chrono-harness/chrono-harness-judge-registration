@@ -23,6 +23,10 @@ verus! {
 pub fn native_check_script() -> &'static str {
     include_str!("../../../check.sh")
 }
+
+pub fn native_recipe() -> &'static str {
+    include_str!("../../../.chrono-harness/ci/native-check.json")
+}
 struct OnePrefix;
 impl execution::OutputPaths for OnePrefix {
     closed spec fn prefix(&self, path: &String, ancestor: &String) -> bool {
@@ -301,4 +305,9 @@ fn native_check_matches_the_compiled_host_input() {
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", deployed.display())),
         native_check_script().as_bytes()
     );
+    let recipe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.chrono-harness/ci/native-check.json");
+    assert_eq!(std::fs::read(recipe).unwrap(), native_recipe().as_bytes());
+    let plan: serde_json::Value = serde_json::from_str(native_recipe()).unwrap();
+    assert_eq!(plan["managed"]["target"], "test:judge-registration-tests");
 }

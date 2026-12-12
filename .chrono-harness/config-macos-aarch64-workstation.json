@@ -950,12 +950,6 @@
         "sha256": "afc3903988afaa5be7a19d595e66a95ead29cbb5102ff4dd2e4522089871f64a"
       },
       {
-        "id": "native-usr-bin-jq",
-        "location": "/usr/bin/jq",
-        "presence": "present",
-        "sha256": "6de4a915497277d6787ce09beaeb0e2f66b2ca04125752a219d12a302491c660"
-      },
-      {
         "id": "native-usr-bin-tee",
         "location": "/usr/bin/tee",
         "presence": "present",
@@ -1144,7 +1138,6 @@
         "kind": "native-build-and-test",
         "inputs": [
           "tool:bash",
-          "tool:jq",
           "tool:chrono-host-bootstrap",
           "input:chrono-host-bootstrap",
           "tool:chrono-judge-filemap",
@@ -1232,7 +1225,6 @@
           "input:native-usr-bin-ar",
           "input:native-usr-bin-cc",
           "input:native-usr-bin-grep",
-          "input:native-usr-bin-jq",
           "input:native-usr-bin-tee",
           "environment:PATH",
           "environment:HOME",
@@ -1393,15 +1385,6 @@
         "--version"
       ],
       "expected_version": "GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)\nCopyright (C) 2007 Free Software Foundation, Inc."
-    },
-    {
-      "id": "jq",
-      "program": "jq",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": "jq-1.7.1-apple"
     },
     {
       "id": "chrono-host-bootstrap",

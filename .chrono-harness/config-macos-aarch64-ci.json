@@ -1132,7 +1132,6 @@
         "kind": "native-build-and-test",
         "inputs": [
           "tool:bash",
-          "tool:jq",
           "tool:chrono-host-bootstrap",
           "input:chrono-host-bootstrap",
           "tool:chrono-judge-filemap",
@@ -1379,15 +1378,6 @@
         "--version"
       ],
       "expected_version": "GNU bash, version 3.2.57(1)-release (arm64-apple-darwin24)\nCopyright (C) 2007 Free Software Foundation, Inc."
-    },
-    {
-      "id": "jq",
-      "program": "jq",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": "jq-1.8.2"
     },
     {
       "id": "chrono-host-bootstrap",

@@ -746,12 +746,6 @@
         "sha256": "20a35a4c18f2fe9e6305c1cbf866b9c0fcc3f957132ae66028c99ec353bb0a80"
       },
       {
-        "id": "native-usr-bin-jq",
-        "location": "/usr/bin/jq",
-        "presence": "present",
-        "sha256": "59cfd58d7e470b103aede0e7589cfea929e45ee27f5471f08aa9676ac7bfc566"
-      },
-      {
         "id": "native-usr-bin-ld",
         "location": "/usr/bin/ld",
         "presence": "present",
@@ -1003,7 +997,6 @@
         "kind": "native-build-and-test",
         "inputs": [
           "tool:bash",
-          "tool:jq",
           "tool:chrono-host-bootstrap",
           "input:chrono-host-bootstrap",
           "tool:chrono-judge-filemap",
@@ -1051,7 +1044,6 @@
           "input:native-usr-bin-bash",
           "input:native-usr-bin-cc",
           "input:native-usr-bin-grep",
-          "input:native-usr-bin-jq",
           "input:native-usr-bin-ld",
           "input:native-usr-bin-tee",
           "input:native-usr-lib-gcc-x86-64-linux-gnu-13-crtbegins-o",
@@ -1220,15 +1212,6 @@
         "--version"
       ],
       "expected_version": "GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)\nCopyright (C) 2022 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>\n\nThis is free software; you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law."
-    },
-    {
-      "id": "jq",
-      "program": "jq",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": "jq-1.7"
     },
     {
       "id": "chrono-host-bootstrap",
