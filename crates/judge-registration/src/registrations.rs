@@ -864,26 +864,187 @@ fn check_rule(
     Ok(())
 }
 
-/// Join a host's explicit criterion links to its fixed FILEMAP. Catalog identity
-/// and endpoint membership are finally checked by chrono-spec graph.
+/// The catalog reader supplies fixed identities and the original documents.
+#[cfg(not(verus_keep_ghost))]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindingQuery {
+    repository: String,
+    commit: String,
+    path: String,
+    bindings_path: String,
+    #[serde(default, deserialize_with = "crate::wire::strict_value")]
+    rules_trace: Value,
+    #[serde(deserialize_with = "crate::wire::strict_value")]
+    documents: BTreeMap<String, Value>,
+    #[serde(deserialize_with = "crate::wire::strict_value")]
+    tree: BTreeMap<String, TreeMode>,
+    criteria: Option<Vec<String>>,
+    base: Option<Box<BindingQuery>>,
+    #[serde(default)]
+    successors: Vec<Successor>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Successor {
+    from: String,
+    to: Vec<String>,
+    reason: String,
+}
+
+/// Match unchanged obligations by owner, requirement and content, never array position.
+#[cfg(not(verus_keep_ghost))]
+fn criterion_scope(query: &BindingQuery) -> Result<BTreeMap<String, String>> {
+    let mut scope = BTreeMap::new();
+    let owner = query
+        .repository
+        .strip_prefix("chrono-harness/chrono-harness-")
+        .ok_or("invalid repository")?;
+    let version = format!("@{}:criterion:", query.commit);
+    for id in query.criteria.as_ref().ok_or("expected fixed criteria")? {
+        let (req, label) = id
+            .split_once(&version)
+            .ok_or_else(|| format!("criteria: wrong version for {id}"))?;
+        if !req.split_once('/').is_some_and(|(product, name)| {
+            product == owner
+                && !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) || label.len() != 40
+            || facts::full_oid(label).is_err()
+        {
+            return Err(format!("criteria: invalid endpoint {id}"));
+        }
+        if scope.insert(format!("{req}:{label}"), id.clone()).is_some() {
+            return Err(format!("criteria: duplicate endpoint {id}"));
+        }
+    }
+    Ok(scope)
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Default)]
+struct BoundGraph {
+    nodes: Vec<Value>,
+    edges: Vec<Value>,
+    gaps: BTreeMap<String, Vec<String>>,
+    // A file or rule endpoint excludes its commit so unrelated commits do not change obligations.
+    endpoints: BTreeMap<String, BTreeSet<(String, String, String)>>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl BoundGraph {
+    fn missing(&mut self, id: &str, reason: String) {
+        self.gaps.entry(id.to_owned()).or_default().push(reason);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn reconcile(
+    query: &BindingQuery,
+    now: &BTreeMap<String, String>,
+    current: &mut BoundGraph,
+) -> Result<Value> {
+    let mut added = Vec::new();
+    let mut removed = BTreeSet::new();
+    let mut changed = Vec::new();
+    let mut prior_gaps = BTreeMap::new();
+    if let Some(base) = query.base.as_deref() {
+        if base.repository != query.repository || base.base.is_some() || !base.successors.is_empty()
+        {
+            return Err("expected a single base for the same repository".into());
+        }
+        let before = criterion_scope(base)?;
+        let old = binding_graph(base, Some(&before))?;
+        prior_gaps = old.gaps;
+        for (key, id) in now {
+            if let Some(previous) = before.get(key) {
+                if old.endpoints.get(previous) != current.endpoints.get(id) {
+                    changed.push(id);
+                    for (kind, _, path) in old.endpoints.get(previous).into_iter().flatten() {
+                        let retained = current.endpoints.get(id).is_some_and(|rows| {
+                            rows.iter().any(|(role, _, key)| {
+                                role == kind && (role != "rule" || key == path)
+                            })
+                        });
+                        if !retained {
+                            current
+                                .missing(id, format!("lost {kind} binding {path} from {previous}"));
+                        }
+                    }
+                }
+            } else {
+                added.push(id);
+            }
+        }
+        for (key, id) in &before {
+            if !now.contains_key(key) {
+                removed.insert(id.clone());
+            }
+        }
+    }
+    let targets: BTreeSet<_> = now.values().collect();
+    let mut mapped = BTreeSet::new();
+    for mapping in &query.successors {
+        if !removed.contains(&mapping.from)
+            || !mapped.insert(mapping.from.clone())
+            || mapping.reason.trim().is_empty()
+            || mapping.to.iter().collect::<BTreeSet<_>>().len() != mapping.to.len()
+        {
+            return Err(format!(
+                "invalid or duplicate disposition for {}",
+                mapping.from
+            ));
+        }
+        for id in &mapping.to {
+            if !targets.contains(id) {
+                return Err(format!("unknown successor {id} for {}", mapping.from));
+            }
+            if current.gaps.contains_key(id) {
+                current.missing(
+                    &mapping.from,
+                    format!("successor {id} has unresolved bindings"),
+                );
+            }
+        }
+    }
+    for id in removed.difference(&mapped) {
+        current.missing(id, "missing retirement or successor".into());
+    }
+    Ok(
+        serde_json::json!({"added":added, "removed":removed, "changed":changed,
+        "successors":query.successors, "base_gaps":prior_gaps, "gaps":current.gaps}),
+    )
+}
+
 #[cfg(not(verus_keep_ghost))]
 pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
+    let query: BindingQuery = serde_json::from_reader(input).map_err(|e| e.to_string())?;
+    let scope = if query.criteria.is_some() || query.base.is_some() || !query.successors.is_empty()
+    {
+        Some(criterion_scope(&query)?)
+    } else {
+        None
+    };
+    let mut graph = binding_graph(&query, scope.as_ref())?;
+    let mut fragment = serde_json::json!({"schema":"chrono-concepts/v1","repository":query.repository,
+        "commit":query.commit,"nodes":graph.nodes,"edges":graph.edges});
+    if let Some(scope) = scope {
+        fragment["coverage"] = reconcile(&query, &scope, &mut graph)?;
+    }
+    Ok(fragment)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn binding_graph(
+    query: &BindingQuery,
+    scope: Option<&BTreeMap<String, String>>,
+) -> Result<BoundGraph> {
     use serde::Deserialize;
     use serde_json::json;
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Query {
-        repository: String,
-        commit: String,
-        path: String,
-        bindings_path: String,
-        #[serde(default, deserialize_with = "crate::wire::strict_value")]
-        rules_trace: Value,
-        #[serde(deserialize_with = "crate::wire::strict_value")]
-        documents: BTreeMap<String, Value>,
-        #[serde(deserialize_with = "crate::wire::strict_value")]
-        tree: BTreeMap<String, TreeMode>,
-    }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Binding<'a> {
@@ -903,7 +1064,6 @@ pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
         repository: &'a str,
         sha256: &'a str,
     }
-    let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     facts::full_oid(&query.commit)?;
     let valid_id = |s: &str| {
         !s.is_empty()
@@ -967,110 +1127,157 @@ pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
     let mut seen = BTreeMap::new();
     let mut rules = Vec::new();
     let mut consumers = BTreeSet::new();
+    let mut graph = BoundGraph::default();
     for (i, row) in bindings.iter().enumerate() {
         let locator = format!("{links}#/{i}");
-        let (requirement, criterion, kind, key, owner, rule_digest) = if row["kind"] == "rule" {
-            let Rule {
-                requirement,
-                criterion,
-                kind,
-                rule,
-                repository,
-                sha256,
-            } = Rule::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
-            (requirement, criterion, kind, rule, repository, Some(sha256))
-        } else {
-            let Binding {
-                requirement,
-                criterion,
-                kind,
-                path,
-                owner,
-            } = Binding::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
-            (requirement, criterion, kind, path, owner, None)
-        };
-        if !requirement
-            .split_once('/')
-            .is_some_and(|(p, id)| p == product && valid_id(id))
-        {
-            return Err(format!(
-                "{locator}: invalid local requirement {requirement}"
-            ));
-        }
-        if criterion.len() != 40 || facts::full_oid(criterion).is_err() {
-            return Err(format!("{locator}: invalid criterion label {criterion}"));
-        }
-        let condition = format!("{requirement}@{}:criterion:{criterion}", query.commit);
-        let relation =
-            binding_relation(kind).ok_or_else(|| format!("{locator}: unsupported kind {kind}"))?;
-        if let Some(previous) = seen.insert((requirement, criterion, key, kind), i) {
-            return Err(format!(
-                "{locator}: duplicate binding for {condition} {key} with {links}#/{previous}"
-            ));
-        }
-        if let Some(sha256) = rule_digest {
-            let (rule, repository) = (key, owner);
-            let trace = &query.rules_trace;
-            let context = format!("{locator}: {condition} rule {rule}");
-            if !rule.split('.').all(valid_id) {
-                return Err(format!("{context}: invalid rule ID"));
+        let current = format!(
+            "{}@{}:criterion:{}",
+            row["requirement"].as_str().unwrap_or("?"),
+            query.commit,
+            row["criterion"].as_str().unwrap_or("?")
+        );
+        let result = (|| -> Result<()> {
+            let (requirement, criterion, kind, key, owner, rule_digest) = if row["kind"] == "rule" {
+                let Rule {
+                    requirement,
+                    criterion,
+                    kind,
+                    rule,
+                    repository,
+                    sha256,
+                } = Rule::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
+                (requirement, criterion, kind, rule, repository, Some(sha256))
+            } else {
+                let Binding {
+                    requirement,
+                    criterion,
+                    kind,
+                    path,
+                    owner,
+                } = Binding::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
+                (requirement, criterion, kind, path, owner, None)
+            };
+            if !requirement
+                .split_once('/')
+                .is_some_and(|(p, id)| p == product && valid_id(id))
+            {
+                return Err(format!(
+                    "{locator}: invalid local requirement {requirement}"
+                ));
             }
-            check_rule(trace, repository, rule, sha256, |p| {
-                regular(p) && rows.contains_key(p)
-            })
-            .map_err(|e| format!("{context}: {e}"))?;
-            let id = nodes.entry((kind, rule)).or_insert_with(|| {
-                let id = format!(
-                    "{product}@{}:rule:registration:{sha256}:{rule}",
-                    query.commit
-                );
-                (
-                    id,
-                    json!({"kind":kind,"stage":"registration","instance":sha256,"key":rule,
+            if criterion.len() != 40 || facts::full_oid(criterion).is_err() {
+                return Err(format!("{locator}: invalid criterion label {criterion}"));
+            }
+            let condition = format!("{requirement}@{}:criterion:{criterion}", query.commit);
+            if scope
+                .as_ref()
+                .is_some_and(|entries| !entries.contains_key(&format!("{requirement}:{criterion}")))
+            {
+                return Err(format!("{locator}: stale binding {condition}"));
+            }
+            let relation = binding_relation(kind)
+                .ok_or_else(|| format!("{locator}: unsupported kind {kind}"))?;
+            if let Some(previous) = seen.insert((requirement, criterion, key, kind), i) {
+                return Err(format!(
+                    "{locator}: duplicate binding for {condition} {key} with {links}#/{previous}"
+                ));
+            }
+            if let Some(sha256) = rule_digest {
+                let (rule, repository) = (key, owner);
+                let trace = &query.rules_trace;
+                let context = format!("{locator}: {condition} rule {rule}");
+                if !rule.split('.').all(valid_id) {
+                    return Err(format!("{context}: invalid rule ID"));
+                }
+                check_rule(trace, repository, rule, sha256, |p| {
+                    regular(p) && rows.contains_key(p)
+                })
+                .map_err(|e| format!("{context}: {e}"))?;
+                let id = nodes.entry((kind, rule)).or_insert_with(|| {
+                    let id = format!(
+                        "{product}@{}:rule:registration:{sha256}:{rule}",
+                        query.commit
+                    );
+                    (
+                        id,
+                        json!({"kind":kind,"stage":"registration","instance":sha256,"key":rule,
                         "source":locator,"repository":repository,"catalog":trace["source"],
                         "selection":trace["selection"],"guide":trace["guide"],"use":"unknown"}),
+                    )
+                });
+                rules.push(((requirement, criterion), context));
+                graph
+                    .endpoints
+                    .entry(condition.clone())
+                    .or_default()
+                    .insert((kind.into(), sha256.into(), rule.into()));
+                edges
+                    .push(json!({"from":condition,"to":id.0,"relation":relation,"source":locator}));
+                return Ok(());
+            }
+            let path = key;
+            let origin = view.file_origins.get(path).ok_or_else(|| {
+                format!(
+                    "{locator}: {}#/files has no registration for {path}",
+                    query.path
                 )
+            })?;
+            let source = format!("{}#{}", origin.path, origin.pointer);
+            if !regular(path) {
+                return Err(format!("{locator}: {source} missing regular file {path}"));
+            }
+            if owner.is_empty() || owner.contains(':') || rows[path]["owner"] != owner {
+                return Err(format!(
+                    "{locator}: owner {owner} disagrees with {source}/owner for {path}"
+                ));
+            }
+            let id = nodes.entry((kind, path)).or_insert_with(|| {
+                let id = format!("{product}@{}:{kind}:registration:{owner}:{path}",query.commit);
+                (id, json!({"kind":kind,"stage":"registration","instance":owner,"key":path,"source":source}))
             });
-            rules.push(((requirement, criterion), context));
-            edges.push(json!({"from":condition,"to":id.0,"relation":relation,"source":locator}));
-            continue;
-        }
-        let path = key;
-        let origin = view.file_origins.get(path).ok_or_else(|| {
-            format!(
-                "{locator}: {}#/files has no registration for {path}",
-                query.path
-            )
-        })?;
-        let source = format!("{}#{}", origin.path, origin.pointer);
-        if !regular(path) {
-            return Err(format!("{locator}: {source} missing regular file {path}"));
-        }
-        if owner.is_empty() || owner.contains(':') || rows[path]["owner"] != owner {
-            return Err(format!(
-                "{locator}: owner {owner} disagrees with {source}/owner for {path}"
-            ));
-        }
-        let id = nodes.entry((kind,path)).or_insert_with(|| {
-            let id = format!("{product}@{}:{kind}:registration:{owner}:{path}",query.commit);
-            (id,json!({"kind":kind,"stage":"registration","instance":owner,"key":path,"source":source}))
-        });
-        if kind != "document" {
-            consumers.insert((requirement, criterion));
-        }
-        edges.push(json!({"from":id.0,"to":condition,"relation":relation,"source":locator}));
-    }
-    for (key, context) in rules {
-        if !consumers.contains(&key) {
-            return Err(format!(
-                "{context}: missing file binding beyond documentation"
-            ));
+            if kind != "document" {
+                consumers.insert((requirement, criterion));
+                graph
+                    .endpoints
+                    .entry(condition.clone())
+                    .or_default()
+                    .insert((kind.into(), owner.into(), path.into()));
+            }
+            edges.push(json!({"from":id.0,"to":condition,"relation":relation,"source":locator}));
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            if scope.is_none() {
+                return Err(reason);
+            }
+            graph.missing(&current, reason);
         }
     }
-    let nodes: Vec<_> = nodes.into_values().map(|(_, node)| node).collect();
-    Ok(
-        json!({"schema":"chrono-concepts/v1","repository":query.repository,"commit":query.commit,"nodes":nodes,"edges":edges}),
-    )
+    if let Some(scope) = scope {
+        for id in scope.values() {
+            if !graph
+                .endpoints
+                .get(id)
+                .is_some_and(|items| items.iter().any(|(kind, _, _)| kind != "rule"))
+            {
+                graph.missing(
+                    id,
+                    format!("{links}: missing file binding beyond documentation"),
+                );
+            }
+        }
+    } else {
+        for (key, context) in rules {
+            if !consumers.contains(&key) {
+                return Err(format!(
+                    "{context}: missing file binding beyond documentation"
+                ));
+            }
+        }
+    }
+    graph.nodes = nodes.into_values().map(|(_, node)| node).collect();
+    graph.edges = edges;
+    Ok(graph)
 }
 
 #[cfg(not(verus_keep_ghost))]

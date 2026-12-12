@@ -2833,6 +2833,135 @@ fn rule_bindings_reject_wrong_authority_stale_and_incomplete_evidence() {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn scoped_query(version: char) -> Value {
+    let mut q = binding_query();
+    let rev = version.to_string().repeat(40);
+    let write = support::file("out.txt", json!([]));
+    q["tree"]["out.txt"] = json!("100644");
+    q["documents"]["links.json"][1]["kind"] = json!("source");
+    q["documents"]["links.json"][1]["path"] = json!("out.txt");
+    q["documents"]["links.json"][1]["owner"] = write["owner"].clone();
+    q["documents"][support::FM]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(write);
+    q["commit"] = json!(rev);
+    q["criteria"] =
+        json!(["read", "write"].map(|k| format!("site/{k}@{rev}:criterion:{}", "b".repeat(40))));
+    q
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn binding_delta_isolates_omissions_and_preserves_independent_paths() {
+    let mut q = scoped_query('c');
+    q["base"] = scoped_query('a');
+    let run = |q: &Value| {
+        chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap()
+    };
+    let initial = run(&q);
+    assert_eq!(initial["coverage"]["gaps"], json!({}));
+    q["documents"]["links.json"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let docs = run(&q);
+    assert_eq!(docs["coverage"]["changed"], json!([]));
+    let missing = format!("site/other@{}:criterion:{}", "c".repeat(40), "e".repeat(40));
+    q["criteria"].as_array_mut().unwrap().push(json!(missing));
+    q["tree"].as_object_mut().unwrap().remove("out.txt");
+    let delta = run(&q);
+    let gaps = delta["coverage"]["gaps"].as_object().unwrap();
+    assert_eq!(gaps.len(), 2);
+    assert!(gaps[&missing].to_string().contains("missing"));
+    assert!(
+        gaps[q["criteria"][1].as_str().unwrap()]
+            .to_string()
+            .contains("out.txt")
+    );
+    assert_eq!(delta["edges"].as_array().unwrap().len(), 4);
+    assert_eq!(delta["coverage"]["added"], json!([missing]));
+    q["criteria"][0] = q["base"]["criteria"][0].clone();
+    let err = chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap_err();
+    assert!(err.contains("criteria") && err.contains("version"), "{err}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn binding_delta_accepts_renamed_sources_but_exposes_missing_test_role() {
+    let mut q = scoped_query('c');
+    q["base"] = scoped_query('a');
+    q["tree"].as_object_mut().unwrap().remove("out.txt");
+    q["tree"]["renamed.txt"] = json!("100644");
+    q["documents"][support::FM]["files"][1]["path"] = json!("renamed.txt");
+    q["documents"]["links.json"][1]["path"] = json!("renamed.txt");
+    let run = |q: &Value| {
+        chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap()
+    };
+    let comparison = run(&q);
+    assert_eq!(comparison["coverage"]["gaps"], json!({}));
+    assert_eq!(comparison["coverage"]["changed"], json!([q["criteria"][1]]));
+    q["documents"]["links.json"]
+        .as_array_mut()
+        .unwrap()
+        .remove(3);
+    let incomplete = run(&q);
+    let gaps = incomplete["coverage"]["gaps"].as_object().unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert!(
+        gaps[q["criteria"][0].as_str().unwrap()]
+            .to_string()
+            .contains("lost test")
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn binding_delta_requires_explicit_split_merge_and_rename_destinations() {
+    let mut q = scoped_query('c');
+    q["base"] = scoped_query('a');
+    let old = q["base"]["criteria"][0].clone();
+    let ids = ["left", "right"].map(|name| {
+        format!(
+            "site/{name}@{}:criterion:{}",
+            "c".repeat(40),
+            "b".repeat(40)
+        )
+    });
+    q["criteria"][0] = json!(ids[0]);
+    q["criteria"].as_array_mut().unwrap().push(json!(ids[1]));
+    let rows = q["documents"]["links.json"].as_array_mut().unwrap();
+    for row in rows.iter_mut().filter(|r| r["requirement"] == "site/read") {
+        row["requirement"] = json!("site/left");
+    }
+    let mut right = rows[2].clone();
+    right["requirement"] = json!("site/right");
+    rows.push(right);
+    let run = |q: &Value| {
+        chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap()
+    };
+    let observed = run(&q);
+    assert_eq!(observed["coverage"]["removed"], json!([old]));
+    assert!(!observed["coverage"]["gaps"][old.as_str().unwrap()].is_null());
+    q["successors"] = json!([{"from":old,"to":ids,"reason":"split the old obligation"}]);
+    let migrated = run(&q);
+    assert_eq!(migrated["coverage"]["gaps"], json!({}));
+    let mut rollback = q["base"].clone();
+    let mut prior = q.clone();
+    prior.as_object_mut().unwrap().remove("base");
+    prior.as_object_mut().unwrap().remove("successors");
+    rollback["base"] = prior;
+    rollback["successors"] = json!(
+        ids.iter()
+            .map(|id| json!({"from":id,"to":[old],"reason":"restore prior version"}))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(run(&rollback)["coverage"]["gaps"], json!({}));
+    q["successors"][0]["to"][0] = old;
+    assert!(chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn invalid_bindings_report_registration_locations() {
     let check = |q: Value, expected: &[&str]| {
