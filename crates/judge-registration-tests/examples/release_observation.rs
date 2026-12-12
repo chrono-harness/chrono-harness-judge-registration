@@ -114,7 +114,10 @@ mod native {
         fs::copy(binary, &image)?;
         let executable = ".chrono-harness/bin/chrono-judge-registration";
         symlink(&image, host.join(executable))?;
-        let digest = format!("{:x}", Sha256::digest(fs::read(binary)?));
+        let digest: String = Sha256::digest(fs::read(binary)?)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let version = query(run, Command::new(binary).arg("--version"), Value::Null)?;
         let version = std::str::from_utf8(&version)?
             .trim_end_matches('\n')
