@@ -103,4 +103,4 @@ strict_host_adapters: {}
 tool_install_channels: pinned
 tool_versions:
     chrono-ci: v0.1.40
-    chrono-judge-registration: v0.1.49
+    chrono-judge-registration: v0.1.50
