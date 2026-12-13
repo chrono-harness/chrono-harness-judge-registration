@@ -2242,6 +2242,7 @@ fn freeze_requires_a_unique_registered_target_and_explicit_thaw_details() {
     for invalid in [
         json!(null),
         json!([file, file]),
+        json!([{"path":FM}]),
         json!([{"path":"missing"}]),
         json!([{"path":"src.bin","requirement":""}]),
         json!([{"path":"src.bin","thaw":null}]),

@@ -1139,7 +1139,6 @@ pub fn filemap(v: &Value) -> Result {
     }
     let mut declared_sources = Vec::new();
     unique(&v["files"], Some("path"))?;
-    crate::freeze::validate(v)?;
     for f in array(&v["files"])? {
         object(
             f,

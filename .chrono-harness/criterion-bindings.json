@@ -1,4 +1,12 @@
 [
+  {"requirement":"judge-registration/contract-freeze","criterion":"be0818a6c118eff80c3bd9e9820dfae7cc0b41f5","kind":"source","path":"crates/judge-registration/src/freeze.rs","owner":"judge-registration"},
+  {"requirement":"judge-registration/contract-freeze","criterion":"be0818a6c118eff80c3bd9e9820dfae7cc0b41f5","kind":"source","path":"crates/judge-registration/src/transition.rs","owner":"judge-registration"},
+  {"requirement":"judge-registration/contract-freeze","criterion":"be0818a6c118eff80c3bd9e9820dfae7cc0b41f5","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
+  {"requirement":"judge-registration/contract-freeze","criterion":"be0818a6c118eff80c3bd9e9820dfae7cc0b41f5","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"judge-registration/contract-freeze","criterion":"37c77151a88ac53136a34205bda1c99b7f55550e","kind":"source","path":"crates/judge-registration/src/freeze.rs","owner":"judge-registration"},
+  {"requirement":"judge-registration/contract-freeze","criterion":"37c77151a88ac53136a34205bda1c99b7f55550e","kind":"source","path":"crates/judge-registration/src/transition.rs","owner":"judge-registration"},
+  {"requirement":"judge-registration/contract-freeze","criterion":"37c77151a88ac53136a34205bda1c99b7f55550e","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
+  {"requirement":"judge-registration/contract-freeze","criterion":"37c77151a88ac53136a34205bda1c99b7f55550e","kind":"document","path":"README.md","owner":"host"},
   {"requirement":"judge-registration/criterion-bindings","criterion":"e26de6c32aabd286455b6dde30bda6cae960b76e","kind":"source","path":"crates/judge-registration/src/registrations.rs","owner":"judge-registration"},
   {"requirement":"judge-registration/criterion-bindings","criterion":"e26de6c32aabd286455b6dde30bda6cae960b76e","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
   {"requirement":"judge-registration/criterion-bindings","criterion":"e26de6c32aabd286455b6dde30bda6cae960b76e","kind":"host","path":"crates/judge-registration/src/main.rs","owner":"judge-registration"},

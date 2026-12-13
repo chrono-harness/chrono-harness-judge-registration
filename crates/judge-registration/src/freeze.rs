@@ -40,7 +40,7 @@ fn targets(map: &Value) -> Result<Targets<'_>> {
     Ok(targets)
 }
 
-pub(crate) fn validate(map: &Value) -> Result<()> {
+pub(crate) fn validate(map: &Value, source: &str) -> Result<()> {
     if map.get("contract_freeze").is_none() {
         return Ok(());
     }
@@ -49,6 +49,11 @@ pub(crate) fn validate(map: &Value) -> Result<()> {
         .filter_map(|f| f["path"].as_str())
         .collect();
     for (path, _) in targets(map)?.keys() {
+        if *path == source {
+            return Err(format!(
+                "contract_freeze: {source} must remain editable for thaw"
+            ));
+        }
         if !files.contains(path) {
             return Err(format!("contract_freeze: unregistered file {path}"));
         }
