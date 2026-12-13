@@ -77,6 +77,7 @@
       "GITHUB_RUN_ID",
       "HOME",
       "PATH",
+      "RUNNER_TEMP",
       "RUSTFLAGS",
       "RUSTUP_HOME",
       "RUSTUP_TOOLCHAIN",

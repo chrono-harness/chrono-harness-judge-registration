@@ -95,7 +95,18 @@
         "main": "dev"
       },
       "retained_inputs": ".chrono-harness/state/inputs/retained.json",
-      "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml"
+      "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml",
+      "baseline_unit_originals": {
+        "registration": {
+          "commit": "22a2f9fb0aad54f4d3db446b86dda19b23329e52",
+          "branch": "dev",
+          "run": 49083829228,
+          "attempt": 1,
+          "artifact_id": 16663876844,
+          "archive_sha256": "3fae8c3e257b67b10cc8057ee02e15a66328f7bc7a6dd2a17a48fc754776042c",
+          "download_action": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+        }
+      }
     }
   }
 }
