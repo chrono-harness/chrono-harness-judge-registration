@@ -248,33 +248,39 @@ fn compiler_sysroot(
         .iter()
         .find(|row| row["id"] == tool)
         .ok_or("missing registered compiler")?;
-    let expected_version = schema::string(&declaration["expected_version"])?;
+    let expected_version = declaration["expected_version"].as_str();
     let program = schema::installed_member_program(cfg, tool)?;
     let native = program == ".chrono-harness/bin/rustc";
     let compiler = if native { "rustc" } else { "Verus" };
     if declaration["version_argv"] != json!(["--version"]) {
         return Err(format!("{compiler} requires a registered --version probe"));
     }
-    if native {
-        let release = toolchain.strip_suffix(&format!("-{target}")).unwrap_or("");
-        let mut fields = expected_version.split_ascii_whitespace();
-        if fields.next() != Some("rustc") || fields.next() != Some(release) {
-            return Err(format!("registered rustc version differs from {toolchain}"));
+    let check_toolchain = |version: &str, source: &str| -> Result<(), String> {
+        if native {
+            let release = toolchain.strip_suffix(&format!("-{target}")).unwrap_or("");
+            let mut fields = version.split_ascii_whitespace();
+            if fields.next() != Some("rustc") || fields.next() != Some(release) {
+                return Err(format!("{source} rustc version differs from {toolchain}"));
+            }
+        } else {
+            let platform_line = format!("  Platform: {}", platform.replace('-', "_"));
+            let toolchain_line = format!("  Toolchain: {toolchain}");
+            if !version.lines().any(|line| line == platform_line)
+                || !version.lines().any(|line| {
+                    line.strip_suffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
+                        .unwrap_or(line)
+                        == toolchain_line
+                })
+            {
+                return Err(format!(
+                    "{source} Verus platform or toolchain differs: {platform}, {toolchain}"
+                ));
+            }
         }
-    } else {
-        let platform_line = format!("  Platform: {}", platform.replace('-', "_"));
-        let toolchain_line = format!("  Toolchain: {toolchain}");
-        if !expected_version.lines().any(|line| line == platform_line)
-            || !expected_version.lines().any(|line| {
-                line.strip_suffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
-                    .unwrap_or(line)
-                    == toolchain_line
-            })
-        {
-            return Err(format!(
-                "registered Verus platform or toolchain differs: {platform}, {toolchain}"
-            ));
-        }
+        Ok(())
+    };
+    if let Some(expected) = expected_version {
+        check_toolchain(expected, "registered")?;
     }
     let pinned = |name: &str| {
         cfg["environment"]["inputs"]
@@ -356,11 +362,15 @@ fn compiler_sysroot(
         String::from_utf8(record.stdout_bytes).map_err(|e| e.to_string())
     };
     let version = probe(&["--version"])?;
-    if version.trim_end() != expected_version {
-        return Err(format!(
-            "{compiler} version differs: {}",
-            version.trim_end()
-        ));
+    if let Some(expected) = expected_version {
+        if version.trim_end() != expected {
+            return Err(format!(
+                "{compiler} version differs: {}",
+                version.trim_end()
+            ));
+        }
+    } else {
+        check_toolchain(version.trim_end(), "observed")?;
     }
     let observation = probe(&["--print", "sysroot", "--print", "target-libdir"])?;
     let lines: Vec<_> = observation.lines().collect();
