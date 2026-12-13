@@ -3957,6 +3957,70 @@ fn v4_observed_versions_still_require_the_request_bound_git() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn migration_uses_the_observed_tool_for_the_selected_script() {
+    let mut host = Host::new();
+    fs::write(host.root().join("s.sh"), "fixture").unwrap();
+    host.candidate = commit(host.root());
+    let _ = request_fixture::sealed(&host, host.context(), false);
+    let state = host.root().join(".chrono-harness/state");
+    let raw = support::values();
+    let mut docs = raw.clone();
+    support::script_pair(&mut docs, "st");
+    let workflow = docs.get_mut(support::WORKFLOW).unwrap();
+    workflow["schema_version"] = json!(3);
+    workflow["historical_profiles"] = json!([{
+        "id":"test","script":"s","test":"st","mappings":[],"legacy_records":[],"ambiguities":[],
+        "from_versions":{"config":1,"projects":1,"workflow":1,"filemap":1,"judges":1},
+        "to_versions":{"config":4,"projects":1,"workflow":3,"filemap":1,"judges":1}
+    }]);
+    let cfg = docs.get_mut(support::CONFIG).unwrap();
+    cfg["schema_version"] = json!(4);
+    cfg["facts_git"] = json!({"tool":"git"});
+    cfg["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    cfg["tools"][0]["expected_version"] = Value::Null;
+    cfg["canonical_check"]["profile"] = json!(".chrono-harness/check.json");
+    cfg["canonical_check"]["inputs"] = json!({
+        "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
+        "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
+    });
+    write(
+        host.root(),
+        ".chrono-harness/state/selector-plan.json",
+        &json!({"mappings":[],"historical":{},"values":raw}),
+    );
+    for (constrained, probe, error) in [
+        (false, "sh 3.5.1\n", None),
+        (true, "sh 4.2.1\n", None),
+        (true, "sh 3.5.1\n", Some("script.s requires mapfile 4.0.0")),
+        (false, "", Some("probe failed")),
+    ] {
+        fs::write(state.join("migration-probe"), probe).unwrap();
+        let mut candidate = docs.clone();
+        if constrained {
+            candidate.get_mut(support::CONFIG).unwrap()["tools"][0]["version_requirements"] =
+                json!([{"consumer":"script.s","feature":"mapfile","minimum":"4.0.0"}]);
+        }
+        let result = chrono_judge_registration::interpret(
+            host.root(),
+            &host.base,
+            &host.candidate,
+            support::CONFIG,
+            raw.clone(),
+            candidate,
+            &Default::default(),
+        );
+        if let Some(expected) = error {
+            let reason = result.err().unwrap();
+            assert!(reason.contains(expected), "{reason}");
+        } else {
+            let (_, _, view) = result.unwrap();
+            assert_eq!(view["conversion"]["tool"]["version"]["stdout"], probe);
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn v4_tool_requirements_name_a_feature_and_a_consumer_of_that_tool() {
     use chrono_judge_registration::Registrations;
     let mut docs = support::values();

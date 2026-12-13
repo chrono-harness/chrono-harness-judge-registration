@@ -565,13 +565,21 @@ pub fn config(v: &Value) -> Result {
     strings(&v["canonical_check"]["argv"])?;
     unique(&v["tools"], Some("id"))?;
     for t in array(&v["tools"])? {
-        let common = ["id", "program", "resolution", "version_argv"];
+        let required = [
+            "id",
+            "program",
+            "resolution",
+            "version_argv",
+            "expected_version",
+        ];
         if v["schema_version"] == 4 {
-            object(t, &common, &["expected_version", "version_requirements"])?;
+            object(
+                t,
+                &required[..4],
+                &["expected_version", "version_requirements"],
+            )?;
         } else {
-            let mut fields = common.to_vec();
-            fields.push("expected_version");
-            object(t, &fields, &[])?;
+            object(t, &required, &[])?;
         }
         string(&t["program"])?;
         choice(&t["resolution"], &["PATH-once"])?;

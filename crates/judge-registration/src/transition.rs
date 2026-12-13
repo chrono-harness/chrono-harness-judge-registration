@@ -926,6 +926,9 @@ fn interpret_mode<'a>(
         .iter()
         .find(|t| t["id"] == method.tool)
         .ok_or("migration tool missing")?;
+    if new.config()["schema_version"] != 4 && t["expected_version"].is_null() {
+        return Err("E_TOOL_BINDING: migration tool requires a declared version".into());
+    }
     let argv: Vec<String> =
         serde_json::from_value(t["version_argv"].clone()).map_err(|e| e.to_string())?;
     let reader = get_reader()?;
