@@ -281,6 +281,7 @@ pub fn select_retained<'a, B>(observed: RetainedObservation<'a, B>)
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn retained_decoding<S, B, D>(
     state: S, selected: Result<Retained<B>, RetainedError>, decode: D,
     out: (S, Result<Retained, RetainedError>),
