@@ -2229,6 +2229,31 @@ fn filemap_projection_preserves_declared_cost_data_and_test_group_identities() {
 }
 
 #[test]
+fn freeze_requires_a_unique_registered_target_and_explicit_thaw_details() {
+    use chrono_judge_registration::Registrations;
+    use chrono_registration_fixture::{CONFIG, FM, values};
+    let mut docs = values();
+    let mut load = |rows: Value| {
+        docs.get_mut(FM).unwrap()["contract_freeze"] = rows;
+        Registrations::load(&docs, CONFIG).map(|_| ())
+    };
+    let file = json!({"path":"src.bin"});
+    load(json!([file])).unwrap();
+    for invalid in [
+        json!(null),
+        json!([file, file]),
+        json!([{"path":"missing"}]),
+        json!([{"path":"src.bin","requirement":""}]),
+        json!([{"path":"src.bin","thaw":null}]),
+        json!([{"path":"src.bin","thaw":{"reason":" ","impact":"users"}}]),
+        json!([{"path":"src.bin","thaw":{"reason":"bug"}}]),
+        json!([{"path":"src.bin","ignore":true}]),
+    ] {
+        assert!(load(invalid.clone()).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
     use chrono_registration_fixture::{FM, values};
     let base = values();
