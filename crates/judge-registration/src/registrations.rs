@@ -624,6 +624,7 @@ fn compose_filemap(
     } else {
         schema::require_concrete_filemap(&view.filemap).map_err(|e| format!("{path}: {e}"))?;
     }
+    crate::freeze::validate(&view.filemap, path)?;
     Ok(view)
 }
 

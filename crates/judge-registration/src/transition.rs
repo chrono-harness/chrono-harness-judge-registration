@@ -378,6 +378,26 @@ fn load_selected_view<'a>(
     let current = Registrations::load_selected(&b, config, selections.candidate, || {
         get_reader()?.tree_modes("candidate")
     })?;
+    // A decoder's in-progress view has no binding. interpret_mode already
+    // checked its original documents before starting that conversion.
+    if let Some(binding) = view.get("binding") {
+        let previous = match view["conversion"]["input"].get("original") {
+            Some(raw) => {
+                &raw[old.config()["registries"]["filemap"]
+                    .as_str()
+                    .ok_or("historical filemap path")?]
+            }
+            None => old.filemap(),
+        };
+        crate::freeze::check(
+            previous,
+            current.filemap(),
+            crate::schema::string(&binding["base"])?,
+            crate::schema::string(&binding["candidate"])?,
+            |op| get_reader()?.query(op),
+        )
+        .map_err(|e| format!("E_CONTRACT_FREEZE: {e}"))?;
+    }
     old.validate_reservation_delta(&current, || get_reader()?.query(value!({"op":"delta"})))?;
     validate_fragment_retirements(&old, &current)?;
     Ok((old, current))
@@ -825,6 +845,10 @@ fn interpret_mode<'a>(
     let filemap = raw[&raw_config]["registries"]["filemap"]
         .as_str()
         .ok_or("historical filemap path")?;
+    crate::freeze::check(&raw[filemap], new.filemap(), base, candidate_oid, |op| {
+        get_reader()?.query(op)
+    })
+    .map_err(|e| format!("E_CONTRACT_FREEZE: {e}"))?;
     let mut view = value!({"base":raw,"candidate":candidate,"historical":{},"conversion":null});
     let bindings = config_binding_selected(&raw, &candidate, config, selections)?;
     let selected =

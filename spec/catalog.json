@@ -53,6 +53,18 @@
       ]
     },
     {
+      "id": "judge-registration/contract-freeze",
+      "title": "冻结文件或选定的 SPEC 条款",
+      "behavior": "宿主在 FILEMAP 根表按路径选择整个文件，或按路径与条款 ID 选择行为、验收与前置依赖。登记判官按固定基线保护目标，解冻记录落地后才允许改动。",
+      "acceptance": [
+        "改写、改名、删除冻结文件或移除声明时拒绝。原内容不变且写明解冻原因和影响后，下一基线允许修改。",
+        "选中条款的行为、验收、前置依赖或身份变化时拒绝。允许更新其他条款和证据，未选择冻结时不额外读取 Git。"
+      ],
+      "requires": [
+        "judge-registration/fixed-endpoint-registration"
+      ]
+    },
+    {
       "id": "judge-registration/coordinated-retirement",
       "title": "同时退役生产单元及测试",
       "behavior": "按明确的 retirement 同步移除已取消的生产项目与专属测试，检查剩余使用方和边。",

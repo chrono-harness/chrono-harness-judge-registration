@@ -1026,7 +1026,22 @@ pub(crate) fn filemap_header(v: &Value) -> Result {
                 "configuration_edges",
                 "require_new_file_classification",
                 "reference_syntax",
+                "contract_freeze",
             ],
+        )?;
+        choice(&v["status"], &["active", "proposed"])
+    } else if v["schema_version"] == 1 && v.get("contract_freeze").is_some() {
+        object(
+            v,
+            &[
+                "schema_version",
+                "status",
+                "cost_models",
+                "files",
+                "project_edges",
+                "test_costs",
+            ],
+            &["contract_freeze"],
         )?;
         choice(&v["status"], &["active", "proposed"])
     } else {

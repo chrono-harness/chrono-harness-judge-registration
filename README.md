@@ -175,6 +175,25 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 
 清单与仓库或版本不符、处置目标不存在、同一旧条件重复制定处置时退出 2。输入可解读时退出 0，调用方必须检查 `coverage.gaps` 中各完整条件 ID 的诊断。缺文件、失效绑定和缺处置等只影响相关项。独立路径仍可读。历史缺口在 `base_gaps`，新增和删除在 `added` 与 `removed`。有效端点改名或职责变化在 `changed`。文档引用单独变化不新增执行义务。重新切换版本时按实际方向提交两端。
 
+## 冻结契约
+
+宿主可以在 FILEMAP v1 或 v2 根表增加可选的 `contract_freeze` 数组。每行选择一个已登记的普通文件，或该文件中一个 SPEC v2 条款。路径相对宿主根目录。目标可以登记在分片里。下面展示根表中的一个字段。
+
+```json
+{
+  "contract_freeze": [
+    {"path": "spec/catalog.json", "requirement": "judge-registration/registry-evolution"},
+    {"path": "crates/judge-registration-tests/tests/reference_syntax.rs"}
+  ]
+}
+```
+
+在使用支持该字段的登记判官和固定两端登记的宿主运行原有检查。首次加入时，判官核对候选中的目标存在且唯一。声明进入基线后，普通文件按 Git 模式和对象 ID 比较。指定条款时检查文件模式、目录归属、条款 ID、`behavior`、`acceptance` 和 `requires`。数组顺序计入比较。改其他条款、补证据或调整 JSON 缩进不影响选定条款。删除、改名、移走声明和同次解冻并改写均会失败。按路径和条款 ID 查看 `E_CONTRACT_FREEZE` 诊断。登记格式错误在读取 FILEMAP 时报告。
+
+需要演进时，给同一行加上 `"thaw": {"reason": "拆分返回值", "impact": "读取方需改取两个字段"}`，保留契约原文。原因和影响均须为非空文本。等这次变更单独合入，确认下一次检查以含有解冻记录的提交为基线，再迁移实现、使用方和测试。删除 `thaw` 即可在本次迁移中重新冻结，退役时移除整行。保留原样的 `thaw` 表示继续解冻。两个提交放进同一个 PR 时，判官仍按 PR 的两个端点判断。
+
+完整登记转换和调用 `ci-transition-v1` 的检查由当前判官读取固定 Git 输入。未声明冻结时不为此读取 Git。仅查看 FILEMAP 或查询 SPEC 无法执行两端比较。该检查约束登记的内容，无法鉴别解冻理由是否属实，也无法证明实现符合预期，仍须运行行为测试。登记判官拒绝冻结根表自身，以便写入解冻声明。
+
 ## Rust 生产函数的契约
 
 在采用逐函数检查的项目中，将 `chrono-judge-registration rust-contracts .chrono-harness/config.json` 登记到首次启用和登记变更的测试计划。在命令末尾加上生产项目或脚本 ID，供该单元的日常测试计划使用。两种调用均从仓库根读取候选源码。生产源码的测试边须能选到本单元的证明计划和契约检查操作。

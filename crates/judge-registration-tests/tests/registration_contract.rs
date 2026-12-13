@@ -2229,6 +2229,142 @@ fn filemap_projection_preserves_declared_cost_data_and_test_group_identities() {
 }
 
 #[test]
+fn freeze_requires_a_unique_registered_target_and_explicit_thaw_details() {
+    use chrono_judge_registration::Registrations;
+    use chrono_registration_fixture::{CONFIG, FM, values};
+    let mut docs = values();
+    let mut load = |rows: Value| {
+        docs.get_mut(FM).unwrap()["contract_freeze"] = rows;
+        Registrations::load(&docs, CONFIG).map(|_| ())
+    };
+    let file = json!({"path":"src.bin"});
+    load(json!([file])).unwrap();
+    for invalid in [
+        json!(null),
+        json!([file, file]),
+        json!([{"path":FM}]),
+        json!([{"path":"missing"}]),
+        json!([{"path":"src.bin","requirement":""}]),
+        json!([{"path":"src.bin","thaw":null}]),
+        json!([{"path":"src.bin","thaw":{"reason":" ","impact":"users"}}]),
+        json!([{"path":"src.bin","thaw":{"reason":"bug"}}]),
+        json!([{"path":"src.bin","ignore":true}]),
+    ] {
+        assert!(load(invalid.clone()).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn freeze_covers_removal_retargeting_thaw_and_refreeze() {
+    use chrono_judge_registration::freeze::check;
+    let none = json!({});
+    let frozen = json!({"contract_freeze":[{"path":"api"}]});
+    let thaw = json!({"contract_freeze":[{"path":"api","thaw":{"reason":"v2","impact":"client"}}]});
+    let moved = json!({"contract_freeze":[{"path":"api-v2"}]});
+    let tree = json!({"api":{"kind":"blob","mode":"100644","oid":"a".repeat(40)}});
+    let mut changed = tree.clone();
+    changed["api"]["oid"] = json!("b".repeat(40));
+    let run = |old: &Value, new: &Value, after: &Value| {
+        check(old, new, "old", "new", |op| {
+            assert_eq!(op["op"], "tree-entries");
+            match op["endpoint"].as_str().unwrap() {
+                "base" => Ok(tree.clone()),
+                "candidate" => Ok(after.clone()),
+                _ => panic!("{op}"),
+            }
+        })
+    };
+    check(&none, &none, "old", "new", |_| panic!("no frozen inputs")).unwrap();
+    run(&none, &frozen, &tree).unwrap();
+    run(&frozen, &frozen, &tree).unwrap();
+    for new in [&none, &moved] {
+        assert!(run(&frozen, new, &tree).unwrap_err().contains("removed"));
+    }
+    for new in [&frozen, &thaw] {
+        assert!(run(&frozen, new, &changed).unwrap_err().contains("content"));
+        assert!(
+            run(&frozen, new, &json!({}))
+                .unwrap_err()
+                .contains("missing")
+        );
+    }
+    assert!(run(&none, &thaw, &tree).is_err());
+    run(&frozen, &thaw, &tree).unwrap();
+    run(&thaw, &none, &changed).unwrap();
+    run(&thaw, &frozen, &changed).unwrap();
+    for mode in ["120000", "100755"] {
+        let mut replaced = tree.clone();
+        replaced["api"]["mode"] = json!(mode);
+        assert!(run(&frozen, &frozen, &replaced).is_err());
+    }
+}
+
+#[test]
+fn freeze_compares_the_selected_spec_contract_by_identity() {
+    use chrono_judge_registration::freeze::check;
+    let policy = json!({"contract_freeze":[{"path":"spec/catalog.json","requirement":"p/read"}]});
+    let original = json!({"schema":2,"repository":"org/p","requirements":[
+        {"id":"p/read","behavior":"read","acceptance":["returns data"],"requires":[]},
+        {"id":"p/write","behavior":"write","acceptance":["stores data"],"requires":[]}
+    ]});
+    let run = |catalog: &Value| {
+        check(&policy, &policy, "old", "new", |op| {
+            match op["op"].as_str().unwrap() {
+                "tree-entries" => {
+                    let oid = if op["endpoint"] == "base" { "a" } else { "b" };
+                    Ok(
+                        json!({"spec/catalog.json":{"mode":"100644","kind":"blob","oid":oid.repeat(40)}}),
+                    )
+                }
+                "blob-bytes" => {
+                    assert_eq!(op["path"], "spec/catalog.json");
+                    let doc = match op["commit"].as_str().unwrap() {
+                        "old" => &original,
+                        "new" => catalog,
+                        _ => panic!("{op}"),
+                    };
+                    Ok(json!(serde_json::to_vec(doc).unwrap()))
+                }
+                _ => panic!("{op}"),
+            }
+        })
+    };
+    let mut next = original.clone();
+    next["requirements"][0]["evidence"] = json!(["link"]);
+    next["requirements"][1]["behavior"] = json!("new write");
+    next["requirements"].as_array_mut().unwrap().reverse();
+    run(&next).unwrap();
+    for (field, value) in [
+        ("behavior", json!("drift")),
+        ("acceptance", json!(["weaker"])),
+        ("requires", json!(["p/write"])),
+    ] {
+        let mut drift = next.clone();
+        drift["requirements"][1][field] = value;
+        let message = run(&drift).unwrap_err();
+        assert!(
+            message.contains("p/read") && message.contains(field),
+            "{message}"
+        );
+    }
+    next["requirements"][0]["id"] = json!("p/read");
+    assert!(run(&next).unwrap_err().contains("duplicate"));
+    next["requirements"] = json!([]);
+    assert!(run(&next).unwrap_err().contains("missing"));
+    assert!(
+        check(
+            &policy,
+            &policy,
+            "old",
+            "new",
+            |_| Err("unavailable".into())
+        )
+        .unwrap_err()
+        .contains("unavailable")
+    );
+}
+
+#[test]
 fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
     use chrono_registration_fixture::{FM, values};
     let base = values();
