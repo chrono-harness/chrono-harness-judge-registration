@@ -1,12 +1,42 @@
 //! The previous FILEMAP fixes the protected targets for this entire transition.
+#[cfg(not(verus_keep_ghost))]
+use vstd::prelude::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+pub enum Action { Compare, Freeze, Thawed, Reject }
+
+/// Even a new thaw request must preserve a frozen baseline.
+pub fn transition(frozen: bool, thaw: bool, same_thaw: bool) -> (action: Action)
+    ensures
+        (action is Compare) == frozen,
+        (action is Freeze) == (!frozen && !thaw),
+        (action is Thawed) == (!frozen && thaw && same_thaw),
+        (action is Reject) == (!frozen && thaw && !same_thaw),
+{
+    if frozen { Action::Compare }
+    else if !thaw { Action::Freeze }
+    else if same_thaw { Action::Thawed }
+    else { Action::Reject }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use crate::{facts, schema, wire};
+#[cfg(not(verus_keep_ghost))]
 use serde::Deserialize;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(not(verus_keep_ghost))]
 type Result<T> = std::result::Result<T, String>;
+#[cfg(not(verus_keep_ghost))]
 type Targets<'a> = BTreeMap<(&'a str, Option<&'a str>), Option<&'a Value>>;
 
+#[cfg(not(verus_keep_ghost))]
 fn text(value: &Value) -> Result<&str> {
     let s = schema::string(value)?;
     if s.trim().is_empty() {
@@ -15,6 +45,7 @@ fn text(value: &Value) -> Result<&str> {
     Ok(s)
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn targets(map: &Value) -> Result<Targets<'_>> {
     let mut targets = Targets::new();
     if let Some(rows) = map.get("contract_freeze") {
@@ -40,6 +71,7 @@ fn targets(map: &Value) -> Result<Targets<'_>> {
     Ok(targets)
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub(crate) fn validate(map: &Value, source: &str) -> Result<()> {
     if map.get("contract_freeze").is_none() {
         return Ok(());
@@ -61,6 +93,7 @@ pub(crate) fn validate(map: &Value, source: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 #[derive(Deserialize)]
 struct Entry {
     mode: String,
@@ -68,6 +101,7 @@ struct Entry {
     oid: String,
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn entry<'a>(tree: &'a BTreeMap<String, Entry>, path: &str) -> Result<&'a Entry> {
     let file = tree
         .get(path)
@@ -77,6 +111,7 @@ fn entry<'a>(tree: &'a BTreeMap<String, Entry>, path: &str) -> Result<&'a Entry>
     Ok(file)
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn requirement<'a>(catalog: &'a Value, id: &str) -> Result<&'a Value> {
     if catalog["schema"] != 2 {
         return Err("expected a schema 2 SPEC catalog".into());
@@ -104,6 +139,7 @@ fn requirement<'a>(catalog: &'a Value, id: &str) -> Result<&'a Value> {
 
 /// Read only fixed tree identities and selected catalogs via the input reader.
 /// FILEMAP declarations come from the original endpoints, before any decoder.
+#[cfg(not(verus_keep_ghost))]
 pub fn check(
     previous: &Value,
     current: &Value,
@@ -124,14 +160,15 @@ pub fn check(
     let mut trees = BTreeMap::new();
     let mut catalogs = BTreeMap::new();
     for (&(path, id), thaw) in &new {
-        let key = (path, id);
-        let enforce = old.get(&key) == Some(&None);
-        if thaw.is_some() && !enforce {
-            if old.get(&key) != Some(thaw) {
+        let prior = old.get(&(path, id));
+        let enforce = match transition(prior == Some(&None), thaw.is_some(), prior == Some(thaw)) {
+            Action::Compare => true,
+            Action::Freeze => false,
+            Action::Thawed => continue,
+            Action::Reject => {
                 return Err(format!("{path} {id:?}: thaw needs a frozen baseline"));
             }
-            continue;
-        }
+        };
         let mut compare = || -> Result<()> {
             for side in ["candidate", "base"]
                 .into_iter()

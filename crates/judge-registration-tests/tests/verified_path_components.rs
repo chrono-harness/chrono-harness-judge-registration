@@ -102,6 +102,16 @@ fn registration_reports_the_most_severe_finding_and_its_protocol_exit() {
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn a_frozen_baseline_requires_comparison_even_during_thaw() {
+    use registration::freeze::{Action, transition};
+    expect(matches!(transition(true, false, true), Action::Compare));
+    expect(matches!(transition(true, true, false), Action::Compare));
+    expect(matches!(transition(false, false, false), Action::Freeze));
+    expect(matches!(transition(false, true, true), Action::Thawed));
+    expect(matches!(transition(false, true, false), Action::Reject));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn transition_reader_and_full_planning_preserve_bound_reader_and_retirement_order() {
     use registration::ci_transition::{TransitionReader, transition_reader, full_planning};
     expect(matches!(transition_reader(Some(4u8), false), TransitionReader::Observed(4)));

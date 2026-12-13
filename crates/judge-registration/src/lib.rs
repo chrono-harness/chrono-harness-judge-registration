@@ -16,7 +16,6 @@ pub(crate) mod entry;
 #[cfg(not(verus_keep_ghost))]
 pub mod execution;
 pub mod facts;
-#[cfg(not(verus_keep_ghost))]
 pub mod freeze;
 pub(crate) mod historical_git;
 pub mod impact_views;
