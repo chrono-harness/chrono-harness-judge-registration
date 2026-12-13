@@ -3605,10 +3605,10 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
     let collect = |q: &Value| {
         chrono_judge_registration::inputs::capture_plan_at(q.to_string().as_bytes(), host.path())
     };
+    let missing_environment = collect(&request).unwrap_err();
     assert!(
-        collect(&request)
-            .unwrap_err()
-            .contains("requires inherited_environment")
+        missing_environment.contains("requires inherited_environment"),
+        "{missing_environment}"
     );
     let receipt = |kind: &str, stdout: &str, exit: i32, failure: Value, stderr: &str| {
         fs::write(state.join(format!("{kind}-receipt.json")), json!({
@@ -3649,6 +3649,43 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
     // The same host also builds with a native compiler from a different Rustup toolchain.
     let native_version = "rustc 1.99.1 (fixture)";
     let native_toolchain = format!("1.99.1-{target}");
+    let data_root = install.join("rust-b/toolchains");
+    let release = |q: &Value| {
+        chrono_judge_registration::inputs::baseline_capture_plan_at(
+            q.to_string().as_bytes(),
+            host.path(),
+        )
+    };
+    let baseline = json!({"capture":request,"release_toolchains":data_root});
+    let observed = state.join("sysroot-observed.json");
+    fs::remove_file(&observed).unwrap();
+    assert!(collect(&baseline).is_err());
+    assert_eq!(
+        release(&baseline).unwrap()["installed_paths"]["std"],
+        json!(roots[1].1)
+    );
+    assert!(
+        !observed.exists(),
+        "release data must not invoke the historical compiler"
+    );
+    for attribute in ["sha256", "length"] {
+        let mut mismatch = baseline.clone();
+        mismatch["capture"]["documents"][support::CONFIG]["environment"]["inputs"][2][attribute] =
+            if attribute == "length" {
+                json!(0)
+            } else {
+                json!(sha256(b"different"))
+            };
+        assert!(release(&mismatch).unwrap_err().contains("differs"));
+    }
+    let mut absent = baseline.clone();
+    absent["release_toolchains"] = json!(install.join("missing"));
+    assert!(release(&absent).is_err());
+    let mut wrong_target = baseline.clone();
+    wrong_target["capture"]["documents"][support::CONFIG]["environment"]["inputs"][2]["relative_to_sysroot"]
+        ["target"] = json!(other_target);
+    assert!(release(&wrong_target).is_err());
+    assert!(!observed.exists());
     let rustup_home = install.join("rust-b");
     let native_root = rustup_home.join("toolchains").join(&native_toolchain);
     let native_compiler = native_root.join("bin/rustc");

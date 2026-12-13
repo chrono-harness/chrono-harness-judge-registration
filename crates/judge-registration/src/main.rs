@@ -232,6 +232,7 @@ fn main() -> std::process::ExitCode {
             Some(
                 "worktree-inputs-v1"
                     | "capture-plan-v1"
+                    | "baseline-capture-plan-v1"
                     | "input-profile-v1"
                     | "collection-inputs-v1"
                     | "project-views-v1"
@@ -317,6 +318,11 @@ fn main() -> std::process::ExitCode {
                     }),
                 Some("input-profile-v1") => chrono_judge_registration::inputs::input_profile(input),
                 Some("capture-plan-v1") => chrono_judge_registration::inputs::capture_plan(input),
+                Some("baseline-capture-plan-v1") => std::env::current_dir()
+                    .map_err(|e| e.to_string())
+                    .and_then(|root| {
+                        chrono_judge_registration::inputs::baseline_capture_plan_at(input, &root)
+                    }),
                 Some("collection-inputs-v1") => {
                     chrono_judge_registration::snapshot_queries::composition(input)
                 }
