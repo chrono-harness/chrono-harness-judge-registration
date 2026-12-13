@@ -121,6 +121,10 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> Re
         return Err("initial registry selection binding mismatch".into());
     }
     let r = Registrations::load(&values, &req.config_path)?;
+    crate::freeze::check(&Value::Null, r.filemap(), "", &req.candidate.commit, |op| {
+        reader.query(op)
+    })
+    .map_err(|e| format!("E_CONTRACT_FREEZE: {e}"))?;
     // The selector entry is metadata, not one of the five status-bearing
     // registry documents.  Check the documents owned by the loaded view so a
     // selected initial profile is judged by the same proposed-state contract
