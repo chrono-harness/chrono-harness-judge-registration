@@ -503,6 +503,59 @@ fn record_cli_events(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn migration_tool() -> Result<(), Box<dyn std::error::Error>> {
+    let request: Value = serde_json::from_reader(std::io::stdin().lock())?;
+    let root = std::env::current_dir()?;
+    if request
+        != json!({"root":root,"program":"/bin/sh","version_argv":["--version"],
+        "environment":{},"timeout_seconds":30,"output_limit_bytes":1048576})
+    {
+        return Err("unexpected migration probe".into());
+    }
+    let probe = fs::read_to_string(".chrono-harness/state/migration-probe")?;
+    let digest = "a".repeat(64);
+    let tool = json!({"program":"/bin/sh","path":"/bin/sh","basename":"sh","sha256":digest,
+        "version":{"executable":"/bin/sh","sha256":digest,"cwd":root,"argv":["/bin/sh","--version"],
+        "environment":{},"stdin_sha256":wire::sha256(&[]),"stdout":probe,"stdout_bytes":probe.as_bytes(),
+        "stdout_sha256":wire::sha256(probe.as_bytes()),"exit_code":if probe.is_empty(){7}else{0},
+        "failure":null,"stderr":if probe.is_empty(){"probe failed"}else{""}}});
+    serde_json::to_writer(std::io::stdout().lock(), &tool)?;
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn version_contract() -> Result<(), Box<dyn std::error::Error>> {
+    let request: Value = serde_json::from_reader(std::io::stdin().lock())?;
+    let requirements = &request["requirements"];
+    if request
+        == json!({"requirements":[{"consumer":"script.s","feature":"mapfile","minimum":"4.0.0"}],
+        "consumers":["script.s"],"stdout":"sh 3.5.1\n"})
+    {
+        return Err("script.s requires mapfile 4.0.0".into());
+    }
+    if request != json!({"requirements":requirements,"consumers":[],"stdout":""})
+        && request
+            != json!({"requirements":requirements,"consumers":["script.s"],"stdout":"sh 4.2.1\n"})
+    {
+        return Err("unexpected tool-version-v1 request".into());
+    }
+    for row in requirements
+        .as_array()
+        .ok_or("expected version requirements")?
+    {
+        let consumer = field(row, "consumer")?;
+        if row != &json!({"consumer":consumer,"feature":"switch","minimum":"2.23.0"})
+            && row != &json!({"consumer":consumer,"feature":"pipefail","minimum":"3.0.0"})
+            && row != &json!({"consumer":consumer,"feature":"mapfile","minimum":"4.0.0"})
+        {
+            return Err("version requirement rejected by fixture".into());
+        }
+    }
+    serde_json::to_writer(std::io::stdout().lock(), &json!({"ok":true}))?;
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
@@ -519,6 +572,8 @@ fn main() -> ExitCode {
             }
         }
         [op] if op == "record-command-v1" => record_classification(),
+        [op] if op == "tool-version-v1" => version_contract(),
+        [op] if op == "observed-tool-v1" => migration_tool(),
         [op] if op == "compiler-output-v1" => compiler_fixture(),
         [op] if op == "git-facts-v1" => facts_session(),
         [op] if op == "judge-evidence-v1" => evidence_session(),

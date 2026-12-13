@@ -1471,6 +1471,7 @@ impl Registrations {
         ] {
             check(v).map_err(|e| format!("{name}: {e}"))?;
         }
+        schema::version_consumers(s.config(), s.projects())?;
         s.filemap = crate::select_filemap(&s.filemap, Some(&s.effective_path))?;
         crate::execution::scheduling(s.filemap(), s.projects(), &s.config()["artifacts"])?;
         Ok(s)

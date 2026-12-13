@@ -457,6 +457,62 @@ pub(crate) fn installed_member_program<'a>(config: &'a Value, id: &str) -> Resul
 }
 
 #[cfg(not(verus_keep_ghost))]
+pub(crate) fn validate_tool_version(
+    requirements: &Value,
+    consumers: &[&str],
+    stdout: &str,
+) -> Result {
+    let result: Value = crate::runner_session::query(
+        "chrono-harness",
+        "tool-version-v1",
+        None,
+        &serde_json::json!({"requirements":requirements,"consumers":consumers,"stdout":stdout}),
+    )?;
+    if result != serde_json::json!({"ok":true}) {
+        return Err("tool-version-v1 did not confirm the version contract".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn version_consumers(config: &Value, projects: &Value) -> Result {
+    let check = &config["canonical_check"];
+    let inputs = &check["inputs"];
+    let mut methods = None;
+    for tool in array(&config["tools"])? {
+        let Some(requirements) = tool.get("version_requirements") else {
+            continue;
+        };
+        for requirement in array(requirements)? {
+            let consumer = string(&requirement["consumer"])?;
+            let bound = if consumer == "facts_git" {
+                config["facts_git"]["tool"] == tool["id"]
+            } else if let Some(input) = [&inputs["local"], &inputs["ci"], &check["participation"]]
+                .into_iter()
+                .find(|input| input["operation"] == consumer)
+            {
+                input["tool"] == tool["id"]
+            } else {
+                if methods.is_none() {
+                    methods = Some(crate::execution::methods(projects)?);
+                }
+                methods
+                    .as_ref()
+                    .and_then(|m| m.get(consumer))
+                    .is_some_and(|actions| actions.len() == 1 && tool["id"] == actions[0].tool)
+            };
+            if !bound {
+                return Err(format!(
+                    "E_REFERENCE: version consumer {consumer} does not name a unique action using tool {}",
+                    tool["id"]
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub fn config(v: &Value) -> Result {
     let mut fields = vec![
         "enforcement",
@@ -509,22 +565,36 @@ pub fn config(v: &Value) -> Result {
     strings(&v["canonical_check"]["argv"])?;
     unique(&v["tools"], Some("id"))?;
     for t in array(&v["tools"])? {
-        object(
-            t,
-            &[
-                "id",
-                "program",
-                "resolution",
-                "version_argv",
-                "expected_version",
-            ],
-            &[],
-        )?;
+        let required = [
+            "id",
+            "program",
+            "resolution",
+            "version_argv",
+            "expected_version",
+        ];
+        if v["schema_version"] == 4 {
+            object(
+                t,
+                &required[..4],
+                &["expected_version", "version_requirements"],
+            )?;
+        } else {
+            object(t, &required, &[])?;
+        }
         string(&t["program"])?;
         choice(&t["resolution"], &["PATH-once"])?;
         strings(&t["version_argv"])?;
         if !t["expected_version"].is_null() {
             string(&t["expected_version"])?;
+        }
+        if let Some(requirements) = t.get("version_requirements") {
+            if !t["expected_version"].is_null() || array(requirements)?.is_empty() {
+                return Err(format!(
+                    "tool {} needs nonempty version_requirements without an exact pin",
+                    t["id"]
+                ));
+            }
+            validate_tool_version(requirements, &[], "")?;
         }
     }
     object(

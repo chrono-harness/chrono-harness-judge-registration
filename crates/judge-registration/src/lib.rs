@@ -827,10 +827,9 @@ fn readiness(
     // when the session closes, including for v4 hosts without a version pin.
     let git_binding = &req.observations["git_facts"]["binding"];
     for t in n.config["tools"].as_array().unwrap() {
-        let observed_git = n.config["schema_version"] == 4
-            && n.config["facts_git"]["tool"] == t["id"]
-            && git_binding["tool"] == t["id"];
-        if t["expected_version"].is_null() && !observed_git {
+        let can_observe = n.config["schema_version"] == 4
+            && (n.config["facts_git"]["tool"] != t["id"] || git_binding["tool"] == t["id"]);
+        if t["expected_version"].is_null() && !can_observe {
             issue(
                 r,
                 "E_INPUT_UNDECLARED",

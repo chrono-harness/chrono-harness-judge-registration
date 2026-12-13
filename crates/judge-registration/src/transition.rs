@@ -91,6 +91,31 @@ pub struct Tool {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn migration_version(declaration: &Value, operation: &str, tool: &Tool) -> Result<(), String> {
+    let probe = &tool.version;
+    let reject = |reason: &str| {
+        format!(
+            "E_TOOL_BINDING: migration {reason}; observation={}",
+            value!({"tool_id":declaration["id"],"expected_version":declaration["expected_version"],"tool":tool})
+        )
+    };
+    if probe.exit_code != 0 || probe.failure.is_some() {
+        return Err(reject("version probe failed"));
+    }
+    if declaration["expected_version"]
+        .as_str()
+        .is_some_and(|expected| expected != probe.stdout.trim_end())
+    {
+        return Err(reject("version mismatch"));
+    }
+    if let Some(requirements) = declaration.get("version_requirements") {
+        crate::schema::validate_tool_version(requirements, &[operation], &probe.stdout)
+            .map_err(|reason| reject(&reason))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
 enum Conversion<'a> {
     Original(&'a Value),
     Acquire(&'a dyn Fn(&Registrations, &Value) -> Result<Option<Value>, String>),
@@ -901,6 +926,9 @@ fn interpret_mode<'a>(
         .iter()
         .find(|t| t["id"] == method.tool)
         .ok_or("migration tool missing")?;
+    if new.config()["schema_version"] != 4 && t["expected_version"].is_null() {
+        return Err("E_TOOL_BINDING: migration tool requires a declared version".into());
+    }
     let argv: Vec<String> =
         serde_json::from_value(t["version_argv"].clone()).map_err(|e| e.to_string())?;
     let reader = get_reader()?;
@@ -969,7 +997,8 @@ fn interpret_mode<'a>(
             || tool.version.cwd != receipt.cwd
             || tool.version.environment != *env
             || tool.version.stdin_sha256 != sha256(&[])
-            || t["expected_version"].as_str() != Some(tool.version.stdout.trim_end())
+            || receipt.exit_code != 0
+            || receipt.failure.is_some()
             || receipt.executable != tool.path
             || receipt.sha256 != tool.sha256
             || receipt.argv != invocation
@@ -982,6 +1011,7 @@ fn interpret_mode<'a>(
                 "E_MIGRATION: retained conversion differs from declared original contract".into(),
             );
         }
+        migration_version(t, op, &tool)?;
         (tool, receipt)
     } else {
         let artifacts = facts::artifact_directories(new.config())?;
@@ -993,15 +1023,7 @@ fn interpret_mode<'a>(
             &value!({"root":root,"program":t["program"],"version_argv":argv,"environment":env,
                 "timeout_seconds":30,"output_limit_bytes":1048576}),
         )?;
-        if tool.version.exit_code != 0
-            || tool.version.failure.is_some()
-            || t["expected_version"].as_str() != Some(tool.version.stdout.trim_end())
-        {
-            return Err(format!(
-                "E_TOOL_BINDING: migration version mismatch; observation={}",
-                value!({"tool_id":method.tool,"expected_version":t["expected_version"],"tool":tool})
-            ));
-        }
+        migration_version(t, op, &tool)?;
         if fs::read(root.join(script_path)).map_err(|e| e.to_string())? != script_bytes {
             return Err("E_MIGRATION: decoder differs from fixed candidate".into());
         }
