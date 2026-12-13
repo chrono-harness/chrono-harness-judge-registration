@@ -161,6 +161,13 @@ fn installed_input(
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Copy)]
+enum SysrootOrigin<'a> {
+    Compiler(&'a BTreeMap<String, String>),
+    Release(&'a Path),
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[derive(Default)]
 struct Sysroots<'a>(BTreeMap<(&'a str, &'a str, &'a str), PathBuf>);
 
@@ -171,7 +178,7 @@ impl<'a> Sysroots<'a> {
         root: &Path,
         registry: &'a Registrations,
         input: &'a Value,
-        environment: &BTreeMap<String, String>,
+        origin: SysrootOrigin<'_>,
     ) -> Result<(PathBuf, (String, u64)), String> {
         let location = schema::string(&input["location"])?;
         let selector = &input["relative_to_sysroot"];
@@ -182,7 +189,7 @@ impl<'a> Sysroots<'a> {
             let sysroot = match self.0.entry((tool, toolchain, target)) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                    compiler_sysroot(root, registry, tool, toolchain, target, environment)?,
+                    compiler_sysroot(root, registry, tool, toolchain, target, origin)?,
                 ),
             };
             let member = checked_path(sysroot, location)?;
@@ -209,7 +216,7 @@ fn compiler_sysroot(
     tool: &str,
     toolchain: &str,
     target: &str,
-    environment: &BTreeMap<String, String>,
+    origin: SysrootOrigin<'_>,
 ) -> Result<PathBuf, String> {
     let (platform, native_target) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => ("macos-aarch64", "aarch64-apple-darwin"),
@@ -292,6 +299,12 @@ fn compiler_sysroot(
             .map_err(|error| format!("{error}: {}", backend.display()))
     };
     check_backend()?;
+    let environment = match origin {
+        SysrootOrigin::Compiler(environment) => environment,
+        SysrootOrigin::Release(directory) => {
+            return checked_path(directory, toolchain);
+        }
+    };
     let rustup_home = environment
         .get("RUSTUP_HOME")
         .map(PathBuf::from)
@@ -406,18 +419,53 @@ pub fn capture_plan(input: impl std::io::Read) -> Result<Value, String> {
 
 #[cfg(not(verus_keep_ghost))]
 pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, String> {
+    resolve_capture(
+        serde_json::from_reader(input).map_err(|e| e.to_string())?,
+        root,
+        None,
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureQuery {
+    config: String,
+    #[serde(deserialize_with = "crate::wire::strict_value")]
+    documents: BTreeMap<String, Value>,
+    unit: Option<String>,
+    required: Option<std::collections::BTreeSet<String>>,
+    #[serde(default, deserialize_with = "crate::wire::strict_value")]
+    inherited_environment: Value,
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub fn baseline_capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Query {
-        config: String,
-        #[serde(deserialize_with = "crate::wire::strict_value")]
-        documents: BTreeMap<String, Value>,
-        unit: Option<String>,
-        required: Option<std::collections::BTreeSet<String>>,
-        #[serde(default, deserialize_with = "crate::wire::strict_value")]
-        inherited_environment: Value,
+    struct ReleaseCapture {
+        capture: CaptureQuery,
+        release_toolchains: PathBuf,
     }
-    let query: Query = serde_json::from_reader(input).map_err(|error| error.to_string())?;
+    let request: ReleaseCapture = serde_json::from_reader(input).map_err(|e| e.to_string())?;
+    let directory = request.release_toolchains;
+    if !directory.is_absolute()
+        || !directory.is_dir()
+        || std::fs::canonicalize(&directory).map_err(|e| e.to_string())? != directory
+    {
+        return Err(
+            "E_INPUT_SYSROOT: expected a physical absolute release toolchains directory".into(),
+        );
+    }
+    resolve_capture(request.capture, root, Some(&directory))
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn resolve_capture(
+    query: CaptureQuery,
+    root: &Path,
+    release_toolchains: Option<&Path>,
+) -> Result<Value, String> {
     let endpoint = Registrations::load(&query.documents, &query.config)?;
     let scope = query.unit.map(|unit| crate::wire::Scope::Unit { unit });
     let required = match query.required {
@@ -448,7 +496,9 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
             let sysroot = declaration.get("relative_to_sysroot").is_some();
             let sdk_alias = declaration.get("sdk_alias").is_some();
             let xcrun_tool = declaration.get("xcrun_tool").is_some();
-            if (sysroot || sdk_alias || xcrun_tool) && effective.is_none() {
+            if ((sysroot && release_toolchains.is_none()) || sdk_alias || xcrun_tool)
+                && effective.is_none()
+            {
                 if !query.inherited_environment.is_object() {
                     let code = if sysroot {
                         "E_INPUT_SYSROOT"
@@ -466,8 +516,11 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
                 )?);
             }
             if sysroot {
-                let (path, _) =
-                    sysroots.member(root, &endpoint, declaration, effective.as_ref().unwrap())?;
+                let origin = match release_toolchains {
+                    Some(directory) => SysrootOrigin::Release(directory),
+                    None => SysrootOrigin::Compiler(effective.as_ref().unwrap()),
+                };
+                let (path, _) = sysroots.member(root, &endpoint, declaration, origin)?;
                 installed_paths.insert(id, path);
             } else if xcrun_tool {
                 let (path, _) = crate::sdk_alias::selected_tool(
@@ -1386,7 +1439,12 @@ fn validate_endpoints(
                         .as_ref()
                         .map_err(|e| format!("candidate input {label}: {e}"))?;
                     sysroots
-                        .member(&req.candidate.root, r, input, environment)
+                        .member(
+                            &req.candidate.root,
+                            r,
+                            input,
+                            SysrootOrigin::Compiler(environment),
+                        )
                         .map(|(_, image)| Some(image))
                 } else if let Some((_, image)) = installed_input(&req.candidate.root, cfg, input)? {
                     Ok(Some(image))
