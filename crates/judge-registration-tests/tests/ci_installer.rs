@@ -59,11 +59,11 @@ fn deployed_setup() -> (&'static str, &'static str) {
 }
 
 fn accepts_setup(installer: &String, manifest: &String) -> (accepted: bool)
-    ensures accepted == (installer@ == "40d09f045f94a14644f8c8a87c4202631d85540ddbceb864dcfd9557b1ebb7c7"@
-        && manifest@ == "09bb11cb62c1c6ed9311eb96623a4e99ac3fe30a1dedf35fbb83877c46ec9784"@),
+    ensures accepted == (installer@ == "ff5ca77ddf7e5715032924dfc132125c3aaed017d34f8c2d3498260d3f6ee3bd"@
+        && manifest@ == "8c2693aa1355a70c62f71742e88c3c4724ea593b97b5d0504087e4e962012004"@),
 {
-    *installer == "40d09f045f94a14644f8c8a87c4202631d85540ddbceb864dcfd9557b1ebb7c7".to_string()
-        && *manifest == "09bb11cb62c1c6ed9311eb96623a4e99ac3fe30a1dedf35fbb83877c46ec9784".to_string()
+    *installer == "ff5ca77ddf7e5715032924dfc132125c3aaed017d34f8c2d3498260d3f6ee3bd".to_string()
+        && *manifest == "8c2693aa1355a70c62f71742e88c3c4724ea593b97b5d0504087e4e962012004".to_string()
 }
 
 pub fn deployed_roadmap() -> (&'static str, &'static str) {
