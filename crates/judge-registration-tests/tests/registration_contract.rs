@@ -3659,13 +3659,36 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
     let baseline = json!({"capture":request,"release_toolchains":data_root});
     let observed = state.join("sysroot-observed.json");
     fs::remove_file(&observed).unwrap();
+    let version_observed = state.join("version-observed.json");
+    fs::remove_file(&version_observed).unwrap();
+    let unpinned = |q: &Value, index: usize, omit: bool| {
+        let mut q = q.clone();
+        let tool = &mut q["documents"][support::CONFIG]["tools"][index];
+        if omit {
+            tool.as_object_mut().unwrap().remove("expected_version");
+        } else {
+            tool["expected_version"] = Value::Null;
+        }
+        q
+    };
+    for omit in [true, false] {
+        let mut archive = baseline.clone();
+        archive["capture"] = unpinned(&request, 0, omit);
+        assert_eq!(
+            release(&archive).unwrap()["installed_paths"]["std"],
+            json!(roots[1].1)
+        );
+        archive["capture"]["documents"][support::CONFIG]["environment"]["inputs"][2]["sha256"] =
+            json!(sha256(b"wrong release member"));
+        assert!(release(&archive).unwrap_err().contains("differs"));
+    }
     assert!(collect(&baseline).is_err());
     assert_eq!(
         release(&baseline).unwrap()["installed_paths"]["std"],
         json!(roots[1].1)
     );
     assert!(
-        !observed.exists(),
+        !observed.exists() && !version_observed.exists(),
         "release data must not invoke the historical compiler"
     );
     for attribute in ["sha256", "length"] {
@@ -3729,6 +3752,22 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         serde_json::from_slice(&fs::read(state.join("sysroot-observed.json")).unwrap()).unwrap();
     assert_eq!(observed["program"], json!(native_compiler));
     assert_eq!(observed["expected_sha256"], sha256(b"rustc"));
+    for omit in [true, false] {
+        let q = unpinned(&native_request, 1, omit);
+        native_receipt("version", "rustc 1.99.1 (other build)\n");
+        assert_eq!(
+            collect(&q).unwrap()["installed_paths"]["std"],
+            json!(native_member)
+        );
+        assert!(
+            collect(&native_request)
+                .unwrap_err()
+                .contains("rustc version differs")
+        );
+        native_receipt("version", "rustc 1.95.0 (fixture)");
+        assert!(collect(&q).unwrap_err().contains("rustc version differs"));
+    }
+    native_receipt("version", native_version);
     native_receipt("sysroot", &roots[1].2);
     assert!(
         collect(&native_request)
@@ -3785,6 +3824,24 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         json!(annotated_version);
     receipt("version", &annotated_version, 0, Value::Null, "");
     collect(&annotated).unwrap();
+    for omit in [true, false] {
+        let q = unpinned(&request, 0, omit);
+        receipt("version", &annotated_version, 0, Value::Null, "");
+        assert_eq!(
+            collect(&q).unwrap()["installed_paths"]["std"],
+            json!(member)
+        );
+        for wrong in [
+            version.replace(platform, "other"),
+            version.replace(&toolchain, "other"),
+        ] {
+            receipt("version", &wrong, 0, Value::Null, "");
+            rejects(&q, "Verus platform or toolchain differs");
+        }
+        receipt("version", "", 7, Value::Null, "version unavailable");
+        rejects(&q, "version unavailable");
+    }
+    receipt("version", &annotated_version, 0, Value::Null, "");
     let mut different_toolchain = annotated.clone();
     different_toolchain["documents"][support::CONFIG]["environment"]["inputs"][2]["relative_to_sysroot"]
         ["toolchain"] = json!(format!("1.96.0-{target}"));
