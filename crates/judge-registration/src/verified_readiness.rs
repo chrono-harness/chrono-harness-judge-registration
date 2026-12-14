@@ -156,4 +156,12 @@ pub fn endpoint_snapshot_matches(
     }
 }
 
+/// A machine fingerprint can be retired only after its declaration has left
+/// the candidate. Repository and release inputs remain subject to custody.
+pub fn retired_machine_input(machine: bool, still_declared: bool) -> (retired: bool)
+    ensures retired == (machine && !still_declared),
+{
+    machine && !still_declared
+}
+
 }

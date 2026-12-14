@@ -630,6 +630,105 @@ fn retained_snapshot_binds_the_config_before_unit_test_projection() {
 }
 
 #[test]
+fn retired_machine_input_does_not_require_matching_the_old_host() {
+    use chrono_judge_registration::inputs;
+
+    let host = Host::new();
+    let mut request: wire::Request =
+        serde_json::from_value(request_fixture::sealed(&host, host.context(), false)).unwrap();
+    let mut base_docs = support::values();
+    let config = base_docs.get_mut(support::CONFIG).unwrap();
+    config["schema_version"] = json!(2);
+    let old_bytes = b"old host";
+    let retained = json!({"bytes":old_bytes});
+    let live = host.root().join("candidate.env");
+    fs::write(&live, b"current host").unwrap();
+    config["environment"] = json!({"inherit":[], "values":{}, "inputs":[
+        {"id":"retired","location":"/retired/host/input","presence":"present","sha256":sha256(old_bytes)},
+        {"id":"shared","location":"candidate.env","presence":"present","sha256":sha256(b"current host")}
+    ]});
+    let base = support::load(&base_docs);
+    let mut candidate_docs = base_docs.clone();
+    candidate_docs.get_mut(support::CONFIG).unwrap()["environment"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let candidate = support::load(&candidate_docs);
+    let snapshot = |commit: &str, docs: &support::Values| {
+        json!({
+            "schema":inputs::SNAPSHOT_SCHEMA_V2,"commit":commit,"config_path":support::CONFIG,
+            "config_digest":wire::digest(&docs[support::CONFIG]).unwrap(),"environment":{},
+            "files":{"shared":{"bytes":b"current host"}}
+        })
+    };
+    request.observations["retained"] = json!({
+        "base":snapshot(&request.base.commit, &base_docs),
+        "candidate":snapshot(&request.candidate.commit, &candidate_docs)
+    });
+    request.observations["environment"] = json!({"inherited":{},"effective":{}});
+    let validate = |request: &wire::Request| inputs::validate(request, &base, &candidate);
+
+    let files = |evidence: &Value| evidence["endpoints"]["base"]["files"].clone();
+    let missing = validate(&request).unwrap();
+    assert!(files(&missing).get("retired").is_none());
+    for observed in [json!({"absent":true}), json!({"bytes":b"another host"})] {
+        request.observations["retained"]["base"]["files"]["retired"] = observed.clone();
+        assert_eq!(validate(&request).unwrap(), missing);
+        assert_eq!(
+            request.observations["retained"]["base"]["files"]["retired"],
+            observed
+        );
+    }
+    request.observations["retained"]["base"]["files"]["retired"] = retained;
+    let matching = validate(&request).unwrap();
+    assert_eq!(files(&matching)["retired"]["sha256"], sha256(old_bytes));
+    assert_eq!(
+        inputs::project_effective(&matching, &base, &candidate, None).unwrap(),
+        matching
+    );
+    assert_eq!(
+        inputs::project_effective(&missing, &base, &candidate, None).unwrap(),
+        missing
+    );
+
+    let mut bad = request.clone();
+    bad.observations["retained"]["base"]["files"]
+        .as_object_mut()
+        .unwrap()
+        .remove("shared");
+    assert_eq!(
+        validate(&bad).unwrap_err(),
+        "base: missing retained input shared"
+    );
+    let mut bad = request.clone();
+    bad.observations["retained"]["base"]["config_digest"] = json!("0".repeat(64));
+    assert_eq!(
+        validate(&bad).unwrap_err(),
+        "base: snapshot configuration binding mismatch"
+    );
+    let mut bad = request.clone();
+    bad.observations["retained"]["base"]["files"]["retired"] = json!({
+        "blob":".chrono-harness/state/absent-blob","sha256":sha256(old_bytes),"length":old_bytes.len()
+    });
+    assert!(
+        inputs::validate_retained_at(&bad, &base, &candidate, &json!({}), host.root(), None)
+            .unwrap_err()
+            .contains("missing original artifact")
+    );
+    let mut bad = request.clone();
+    bad.observations["retained"]["candidate"]["files"]["shared"] = json!({"absent":true});
+    assert_eq!(
+        validate(&bad).unwrap_err(),
+        "candidate: retained input digest/presence mismatch: shared"
+    );
+    fs::write(live, b"changed during the check").unwrap();
+    assert_eq!(
+        validate(&request).unwrap_err(),
+        "candidate input changed: shared"
+    );
+}
+
+#[test]
 fn retained_input_duplicates_check_each_descriptor_and_refresh_on_each_validation() {
     use chrono_judge_registration::{Registrations, inputs};
     let h = Host::new();
@@ -4650,6 +4749,29 @@ fn collection_query_projects_requested_units_through_both_fixed_endpoints() {
         json!({"base":["book","sdk"],"candidate":["book","sdk"]})
     );
     query["selected"] = json!([]);
+    assert_eq!(
+        run(&query),
+        json!({"base":["book","sdk"],"candidate":["sdk"]})
+    );
+    query["base"][support::CONFIG]["environment"]["inputs"][0]["location"] =
+        json!("/retired/book.env");
+    query["candidate"][support::CONFIG]["environment"]["inputs"] = json!([
+        {"id":"sdk","location":"sdk.env","presence":"present","sha256":"b".repeat(64)}
+    ]);
+    query["candidate"][support::FM]["project_edges"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|edge| edge["from"] != "input:book");
+    assert_eq!(run(&query), json!({"base":["sdk"],"candidate":["sdk"]}));
+    query["candidate"][support::CONFIG]["environment"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"renamed","location":"/retired/book.env","presence":"present","sha256":"a".repeat(64)}));
+    assert_eq!(
+        run(&query),
+        json!({"base":["book","sdk"],"candidate":["sdk"]})
+    );
+    query["base"][support::CONFIG]["environment"]["inputs"][0]["location"] = json!("book.env");
     assert_eq!(
         run(&query),
         json!({"base":["book","sdk"],"candidate":["sdk"]})
