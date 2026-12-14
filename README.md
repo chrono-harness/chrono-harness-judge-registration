@@ -65,6 +65,8 @@ A selected Linux x86_64 v4 profile can declare a `present` input with `system_al
 
 `collection-inputs-v1` 从标准输入读取 `config`、`base`、`candidate` 和 `selected`。两端的登记文档用路径到 JSON 对象的映射表示。命令按选中的测试返回两端收集所需的输入 ID，可选的 `unit` 将显式请求的候选单元加入所选单元，并将原分配和现分配投影到固定两端。省略或传 null 表示普通收集，未知单元退出 2。成功写出 `base` 和 `candidate` 数组，错误写入 stderr 并退出 2。
 
+候选按 ID 和位置均已移除的旧基线本机指纹可省去现场采集。适用对象是绝对路径文件、SDK 别名和 Xcode 工具。已提供的快照仍核对端点和原件，符合旧声明的观测继续作为历史事实。其余观测留在原快照。仓内文件、安装工具成员和固定 sysroot 成员仍按登记核对。
+
 v4 宿主未依赖特定版本的功能时，工具可省略 `expected_version` 或填 null。执行方仍用已绑定的程序运行 `version_argv` 并保留实际输出。Git 事实工具须与请求绑定一致。迁移脚本执行和回放都核对版本查询和脚本进程，失败不能当成兼容。上文明确要求的 sysroot 工具链身份仍须核实。旧版配置继续要求精确版本。
 
 只为实际使用的功能声明最低版本。例如，脚本的操作 ID 为 `book.switch` 且调用 Git switch，可在它使用的工具上登记 `"version_requirements": [{"consumer":"book.switch","feature":"git switch","minimum":"2.23.0"}]`。数组非空，`consumer` 须是使用该工具的项目、脚本或准备输入操作 ID，Git 事实读取器用 `facts_git`。同一操作的同一功能只登记一次。使用支持 `tool-version-v1` 的 Runner 校验三段数字下限，执行时仅检查选中操作。若填了精确版本字符串，则继续匹配完整输出，不能同时声明功能下限。

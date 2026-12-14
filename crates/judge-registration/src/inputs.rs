@@ -1048,7 +1048,38 @@ pub fn collection_required_files(
         let existing = crate::execution::plans(old.filemap())?;
         plans.retain(|p| existing.contains_key(p));
     }
-    required_plan_files(r, Some(&plans))
+    let mut files = required_plan_files(r, Some(&plans))?;
+    if endpoint == "base" {
+        let retired = retired_machine_inputs(old, new);
+        files.retain(|id| !retired.contains(id.as_str()));
+    }
+    Ok(files)
+}
+
+/// Fixed candidate declarations decide whether a local machine fingerprint is
+/// still needed. Repository and release inputs have their own retained source.
+#[cfg(not(verus_keep_ghost))]
+fn retired_machine_inputs<'a>(
+    old: &'a Registrations,
+    new: &Registrations,
+) -> std::collections::BTreeSet<&'a str> {
+    let candidate = new.config()["environment"]["inputs"].as_array().unwrap();
+    old.config()["environment"]["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|input| {
+            let location = input["location"].as_str().unwrap();
+            let machine = Path::new(location).is_absolute()
+                || input.get("sdk_alias").is_some()
+                || input.get("xcrun_tool").is_some();
+            let still_declared = candidate.iter().any(|current| {
+                current["id"] == input["id"] || current["location"] == input["location"]
+            });
+            crate::verified_readiness::retired_machine_input(machine, still_declared)
+        })
+        .map(|input| input["id"].as_str().unwrap())
+        .collect()
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1184,13 +1215,14 @@ pub fn project_effective(
     }
     check_effective_identity(evidence)?;
     let mut projected = evidence.clone();
+    let retired = retired_machine_inputs(old, new);
     for endpoint in ["base", "candidate"] {
         let required = endpoint_required_files(endpoint, old, new, scope)?;
         let files = projected["endpoints"][endpoint]["files"]
             .as_object_mut()
             .ok_or("effective input files missing")?;
         for id in &required {
-            if !files.contains_key(id) {
+            if !files.contains_key(id) && !(endpoint == "base" && retired.contains(id.as_str())) {
                 return Err(format!("missing effective input {endpoint}: {id}"));
             }
         }
@@ -1295,6 +1327,7 @@ fn validate_endpoints(
         return Ok(Value::Null);
     }
     let mut endpoints = serde_json::Map::new();
+    let retired = retired_machine_inputs(old, new);
     for (name, endpoint, r) in [("base", &req.base, old), ("candidate", &req.candidate, new)] {
         let cfg = r.config();
         let required = endpoint_required_files(name, old, new, req.scope.as_ref())?;
@@ -1374,7 +1407,8 @@ fn validate_endpoints(
             } else {
                 id.to_owned()
             };
-            if !required.contains(id) && retained["files"].get(id).is_none() {
+            let retired_machine = name == "base" && retired.contains(id);
+            if (!required.contains(id) || retired_machine) && retained["files"].get(id).is_none() {
                 continue;
             }
             let value = retained["files"]
@@ -1412,6 +1446,9 @@ fn validate_endpoints(
                         && input["sha256"].as_str() == Some(digest)
                         && (!(sysroot || input.get("system_alias").is_some())
                             || input["length"].as_u64() == Some(*length)) => {}
+                // Keep the retained observation and verify its original bytes.
+                // An observation of different bytes proves no historical fact.
+                _ if retired_machine => continue,
                 _ => {
                     return Err(format!(
                         "{name}: retained input digest/presence mismatch: {label}{}",

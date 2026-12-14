@@ -315,6 +315,7 @@
         "macOS 宿主可在两个安装前缀按相同的 SDK 名称、相对成员和链接采集输入，并按名称采集所选 Xcode 的 clang、ld。重放可核对原件的实际位置与摘要，所选文件或链接漂移时失败。",
         "普通平台单元视图可引用两端固定登记快照。读取器复核原单元的平台、文档摘要与候选配置、项目、判官文档；变更或原件缺失必须报错。历史转换和先前完整视图从各自原件复核。",
         "两端查询可在 DELTA 选中单元中加入显式请求的候选单元，按各端的执行分配核对输入；未知单元被拒绝。",
+        "候选已移除旧基线的本机文件登记时，两端采集规划省去该输入。已有观测仍绑定原快照和原件，只有符合旧声明的观测可作为有效历史事实。候选或仍需的基线输入缺少有效证据时报错。",
         "v4 允许省略工具的精确版本或填 null。Git 必须有一致的事实绑定。版本依赖指明实际调用方、功能和最低版本。迁移在执行和回放时按同一操作核对版本收据，拒绝失败进程、错误绑定或未满足的约束。旧版登记继续核对精确版本。"
       ],
       "requires": [
@@ -326,7 +327,8 @@
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/225",
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/227",
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/346",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/349"
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/349",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/374"
       ]
     },
     {
@@ -440,6 +442,16 @@
     }
   ],
   "deliveries": [
+    {
+      "requirement": "judge-registration/snapshot-input-drift",
+      "tag": "v0.1.52",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/374",
+        "https://github.com/chrono-harness/chrono-harness-copier/actions/runs/49324598281/job/151777687378"
+      ]
+    },
     {
       "requirement": "judge-registration/rust-function-contracts",
       "tag": "v0.1.51",
