@@ -230,6 +230,19 @@ pub fn admitted_registration<T>(passed: bool, completed: bool, output: T)
 }
 }
 
+#[cfg(not(verus_keep_ghost))]
+fn validate_context_time(value: &Value) -> Result<()> {
+    let dt = time::OffsetDateTime::parse(
+        schema::string(value)?,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|e| e.to_string())?;
+    if dt.offset() != time::UtcOffset::UTC {
+        return Err("context time must be UTC RFC3339".into());
+    }
+    Ok(())
+}
+
 /// Validate the published origin's wire shape. Workflow binds the evidence to the native run.
 #[cfg(not(verus_keep_ghost))]
 fn validate_github_branch_publication(context: &Value, publication: &Value) -> Result<()> {
@@ -246,8 +259,16 @@ fn validate_github_branch_publication(context: &Value, publication: &Value) -> R
             "target_activity",
             "target_commit",
         ],
-        &[],
+        &["head_publication"],
     )?;
+    if let Some(push) = publication.get("head_publication") {
+        schema::object(push, &["activity", "head", "published_at"], &[])?;
+        if push["activity"].as_u64().is_none_or(|id| id == 0) {
+            return Err("head publication activity requires a positive integer".into());
+        }
+        facts::full_oid(schema::string(&push["head"])?)?;
+        validate_context_time(&push["published_at"])?;
+    }
     for field in [
         "repository",
         "target_repository",
@@ -612,14 +633,7 @@ fn evaluate(
         value!({"op":"verify-commit","commit":schema::string(&context["fork_point"])?}),
     )?;
     for k in ["branch_started_at", "observed_at"] {
-        let dt = time::OffsetDateTime::parse(
-            schema::string(&context[k])?,
-            &time::format_description::well_known::Rfc3339,
-        )
-        .map_err(|e| e.to_string())?;
-        if dt.offset() != time::UtcOffset::UTC {
-            return Err("context time must be UTC RFC3339".into());
-        }
+        validate_context_time(&context[k])?;
     }
     if !context["integration_evidence"].is_null()
         && !context["integration_evidence"]

@@ -1684,6 +1684,35 @@ fn registration_accepts_v2_publication_and_local_origins() {
     });
     let (exit, report) = h.run_context(published.clone());
     assert_eq!(exit, 0, "{report:#}");
+    let mut fixed = published.clone();
+    fixed["github_branch_publication"]["repository"] = json!("publisher/books");
+    fixed["github_branch_publication"]["head_publication"] = json!({
+        "activity": 13, "head": "3".repeat(40), "published_at": "2026-01-01T00:59:53Z"
+    });
+    let (exit, report) = h.run_context(fixed.clone());
+    assert_eq!(exit, 0, "{report:#}");
+    for (field, invalid) in [
+        ("extra", json!(true)),
+        ("activity", json!(0)),
+        ("activity", json!("13")),
+        ("head", json!("abc")),
+        ("head", json!("0".repeat(40))),
+        ("published_at", json!("2026-01-01T00:59:53+01:00")),
+        ("published_at", json!("invalid")),
+    ] {
+        let mut bad = fixed.clone();
+        bad["github_branch_publication"]["head_publication"][field] = invalid;
+        let (exit, report) = h.run_context(bad);
+        assert_eq!(exit, 2, "{field}: {report:#}");
+        assert!(finding(&report, "E_INPUT"), "{field}: {report:#}");
+    }
+    for invalid in [Value::Null, json!({"activity":13, "head":"3".repeat(40)})] {
+        let mut bad = fixed.clone();
+        bad["github_branch_publication"]["head_publication"] = invalid;
+        let (exit, report) = h.run_context(bad);
+        assert_eq!(exit, 2, "{report:#}");
+        assert!(finding(&report, "E_INPUT"), "{report:#}");
+    }
     for (field, invalid) in [
         ("extra", json!(true)),
         ("target_activity", json!("11")),
