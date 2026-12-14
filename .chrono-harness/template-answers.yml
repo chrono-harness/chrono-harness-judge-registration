@@ -104,3 +104,4 @@ tool_install_channels: pinned
 tool_versions:
     chrono-ci: v0.1.40
     chrono-judge-registration: v0.1.51
+    chrono-judge-routes: v0.1.21
