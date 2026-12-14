@@ -16,4 +16,6 @@
 
 产品位于 [`crates/judge-registration`](../crates/judge-registration)。原生测试位于 [`crates/judge-registration-tests`](../crates/judge-registration-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。
 
+开发检查按操作所需功能准入。Git 事实读取在浅克隆补取端点时使用 Git 2.19 加入的 `fetch --filter`。本地检查的工作树准备使用 Git 2.31 加入的 `rev-parse --path-format=absolute`。CI 与开发机适用同一冻结决定，只有决策人对具体范围单独显式授权才能更改。[组织准入政策](https://github.com/chrono-harness/chrono-harness-main/pull/278)
+
 原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。 本仓现有的 `mise run harness-maintain-checks` 同时执行报告和编译目录的维护。
