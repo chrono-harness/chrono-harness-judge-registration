@@ -177,6 +177,12 @@
         "location": ".chrono-harness/bin/chrono-test-git",
         "presence": "present",
         "sha256": "6094c4d5983145685c558f990b4884185c9c7674b336d8766bf90c3bdbf10006"
+      },
+      {
+        "id": "proof-verus-launcher",
+        "location": ".chrono-harness/bin/verus",
+        "presence": "present",
+        "sha256": "e3ae645e2621ca57ad29425dbd440fde8ea6e9616b051daf8d08951849530cb8"
       }
     ]
   },
@@ -317,7 +323,8 @@
           "environment:PATH",
           "environment:RUSTUP_HOME",
           "environment:RUSTUP_TOOLCHAIN",
-          "environment:CARGO_HOME"
+          "environment:CARGO_HOME",
+          "input:proof-verus-launcher"
         ]
       },
       {
@@ -329,7 +336,8 @@
           "environment:PATH",
           "environment:RUSTUP_HOME",
           "environment:RUSTUP_TOOLCHAIN",
-          "environment:CARGO_HOME"
+          "environment:CARGO_HOME",
+          "input:proof-verus-launcher"
         ]
       },
       {

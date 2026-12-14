@@ -2657,6 +2657,16 @@
       "from": "project:judge-registration",
       "kind": "test-execution",
       "to": "test:judge-registration-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:proof-verus-launcher",
+      "to": "project:judge-registration"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:proof-verus-launcher",
+      "to": "project:judge-registration-tests"
     }
   ],
   "cost_models": {
