@@ -671,7 +671,11 @@ fn retired_machine_input_does_not_require_matching_the_old_host() {
     let files = |evidence: &Value| evidence["endpoints"]["base"]["files"].clone();
     let missing = validate(&request).unwrap();
     assert!(files(&missing).get("retired").is_none());
-    for observed in [json!({"absent":true}), json!({"bytes":b"another host"})] {
+    for observed in [
+        json!({"absent":true}),
+        json!({"bytes":b"another host"}),
+        retained,
+    ] {
         request.observations["retained"]["base"]["files"]["retired"] = observed.clone();
         assert_eq!(validate(&request).unwrap(), missing);
         assert_eq!(
@@ -679,18 +683,36 @@ fn retired_machine_input_does_not_require_matching_the_old_host() {
             observed
         );
     }
-    request.observations["retained"]["base"]["files"]["retired"] = retained;
-    let matching = validate(&request).unwrap();
-    assert_eq!(files(&matching)["retired"]["sha256"], sha256(old_bytes));
+    let mut endpoints = missing["endpoints"].clone();
+    endpoints["base"]["files"]["retired"] = json!({
+        "location":"/retired/host/input","sha256":sha256(old_bytes),
+        "length":old_bytes.len(),"presence":"present"
+    });
+    let matching =
+        inputs::effective_evidence(missing["schema"].as_str().unwrap(), endpoints).unwrap();
     assert_eq!(
         inputs::project_effective(&matching, &base, &candidate, None).unwrap(),
-        matching
+        missing
     );
     assert_eq!(
         inputs::project_effective(&missing, &base, &candidate, None).unwrap(),
         missing
     );
 
+    let mut bad = request.clone();
+    bad.observations["retained"]["base"]["files"]["shared"] = json!({"bytes":b"other"});
+    assert_eq!(
+        validate(&bad).unwrap_err(),
+        "base: retained input digest/presence mismatch: shared"
+    );
+    let mut renamed = candidate_docs.clone();
+    renamed.get_mut(support::CONFIG).unwrap()["environment"]["inputs"][0]["location"] =
+        json!("/retired/host/input");
+    let active = support::load(&renamed);
+    assert_eq!(
+        inputs::project_effective(&missing, &base, &active, None).unwrap_err(),
+        "missing effective input base: retired"
+    );
     let mut bad = request.clone();
     bad.observations["retained"]["base"]["files"]
         .as_object_mut()
