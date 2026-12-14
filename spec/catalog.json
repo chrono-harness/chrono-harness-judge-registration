@@ -441,6 +441,17 @@
   ],
   "deliveries": [
     {
+      "requirement": "judge-registration/rust-function-contracts",
+      "tag": "v0.1.51",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/pull/367",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/actions/runs/49209860516",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/368"
+      ]
+    },
+    {
       "requirement": "judge-registration/contract-freeze",
       "tag": "v0.1.50",
       "change": "added",
