@@ -438,8 +438,8 @@
       "version_requirements": [
         {
           "consumer": "facts_git",
-          "feature": "git cat-file --batch-check -z for NUL-framed immutable input paths",
-          "minimum": "2.38.0"
+          "feature": "git fetch --filter=blob:none for shallow endpoint acquisition",
+          "minimum": "2.19.0"
         }
       ]
     },
