@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           cargo build --release --locked --manifest-path crates/judge-registration/Cargo.toml
           cargo run --quiet --release --locked --manifest-path crates/judge-registration-tests/Cargo.toml --example release_observation -- build
-      - uses: jdx/mise-action@v5.6.0
+      - uses: jdx/mise-action@v5.6.1
         if: matrix.platform != 'linux-aarch64'
         with:
           version: 2026.11.12
