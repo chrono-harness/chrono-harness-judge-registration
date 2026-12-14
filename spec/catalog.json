@@ -444,6 +444,16 @@
   "deliveries": [
     {
       "requirement": "judge-registration/snapshot-input-drift",
+      "tag": "v0.1.53",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/377",
+        "https://github.com/chrono-harness/chrono-harness-copier/actions/runs/49346075693/job/151856859786"
+      ]
+    },
+    {
+      "requirement": "judge-registration/snapshot-input-drift",
       "tag": "v0.1.52",
       "change": "fixed",
       "state": "ready",

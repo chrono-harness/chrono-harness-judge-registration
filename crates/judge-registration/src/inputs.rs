@@ -1226,7 +1226,9 @@ pub fn project_effective(
                 return Err(format!("missing effective input {endpoint}: {id}"));
             }
         }
-        files.retain(|id, _| required.contains(id));
+        files.retain(|id, _| {
+            required.contains(id) && !(endpoint == "base" && retired.contains(id.as_str()))
+        });
     }
     projected["identity"] = json!(effective_identity(
         projected["schema"]
@@ -1438,6 +1440,11 @@ fn validate_endpoints(
             let identity = store
                 .identity(value, originals)
                 .map_err(|e| format!("{name}: retained input {label}: {e}"))?;
+            // Verify the retained original above. A retired machine file is no
+            // longer an effective input even if this host has the same bytes.
+            if retired_machine {
+                continue;
+            }
             match &identity {
                 None if matches!(cfg["schema_version"].as_u64(), Some(2 | 3 | 4))
                     && input["presence"] == "absent" => {}
@@ -1446,9 +1453,6 @@ fn validate_endpoints(
                         && input["sha256"].as_str() == Some(digest)
                         && (!(sysroot || input.get("system_alias").is_some())
                             || input["length"].as_u64() == Some(*length)) => {}
-                // Keep the retained observation and verify its original bytes.
-                // An observation of different bytes proves no historical fact.
-                _ if retired_machine => continue,
                 _ => {
                     return Err(format!(
                         "{name}: retained input digest/presence mismatch: {label}{}",
