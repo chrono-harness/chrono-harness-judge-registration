@@ -86,6 +86,35 @@ mod native {
     }
 
     #[test]
+    fn parses_extensional_equality_inside_verus_macro_only() {
+        let source = r#"mod rules { vstd::prelude::verus! {
+            fn same(a: &[u8], b: &[u8]) -> (r: bool)
+                ensures r == (a@ == b@),
+            { assert(a@ =~= b@); true }
+        } }"#;
+        assert_eq!(check(source, true), Ok(()));
+        assert!(
+            check(source, false)
+                .unwrap_err()
+                .contains("rules::same: register")
+        );
+
+        for malformed in [
+            source.replace("=~= b@", "=~="),
+            format!("{source} fn broken() {{ let _ = ~; }}"),
+            source.replace("vstd::prelude::verus!", "other!"),
+            source.trim_end_matches('}').to_string(),
+        ] {
+            assert!(
+                check(&malformed, true)
+                    .unwrap_err()
+                    .contains("could not parse production Rust/Verus syntax"),
+                "{malformed}"
+            );
+        }
+    }
+
+    #[test]
     fn keeps_existing_digests_and_adjacent_declarations() {
         for docs in ["", "/// outside the fingerprint\n"] {
             assert!(

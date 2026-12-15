@@ -207,8 +207,7 @@ mod native {
             .ok_or_else(|| "Rust parser stopped before producing a tree".into())
     }
 
-    fn verify_parse(tree: &Tree, path: &str, offset: usize) -> Result<(), String> {
-        let mut node = tree.root_node();
+    fn verify_parse(mut node: Node<'_>, path: &str, offset: usize) -> Result<(), String> {
         if !node.has_error() {
             return Ok(());
         }
@@ -219,6 +218,65 @@ mod native {
             "{path}:{}: could not parse production Rust/Verus syntax",
             offset + node.start_position().row + 1
         ))
+    }
+
+    fn macro_name<'s>(node: Node<'_>, source: &'s str) -> &'s str {
+        node.child_by_field_name("macro")
+            .map(|name| spelling(name, source))
+            .unwrap_or_default()
+            .rsplit("::")
+            .next()
+            .unwrap_or_default()
+    }
+
+    fn parse_verus_body(
+        body: Node<'_>,
+        source: &str,
+        path: &str,
+        offset: usize,
+    ) -> Result<(String, Tree), String> {
+        let text = spelling(body, source);
+        let inner = match (text.as_bytes().first(), text.as_bytes().last()) {
+            (Some(b'{'), Some(b'}')) | (Some(b'('), Some(b')')) | (Some(b'['), Some(b']'))
+                if body
+                    .child(body.child_count() - 1)
+                    .is_some_and(|end| !end.is_missing()) =>
+            {
+                &text[1..text.len() - 1]
+            }
+            _ => {
+                return Err(format!(
+                    "{path}:{}: could not parse production Rust/Verus syntax",
+                    offset + 1
+                ));
+            }
+        };
+        let block = format!("verus!{{{inner}}}");
+        let tree = parse(tree_sitter_verus::LANGUAGE.into(), &block)?;
+        verify_parse(tree.root_node(), path, offset)?;
+        if !named(tree.root_node()).any(|node| node.kind() == "verus_block") {
+            return Err(format!(
+                "{path}:{}: could not parse verus! items",
+                offset + 1
+            ));
+        }
+        Ok((block, tree))
+    }
+
+    fn verify_rust_parse(node: Node<'_>, source: &str, path: &str) -> Result<(), String> {
+        if node.is_error() || node.is_missing() {
+            return verify_parse(node, path, 0);
+        }
+        let verus_macro = node.kind() == "macro_invocation" && macro_name(node, source) == "verus";
+        for child in children(node).filter(|child| child.has_error()) {
+            // The Rust lexer can reject Verus-only tokens in an otherwise delimited macro body.
+            if verus_macro && child.kind() == "token_tree" {
+                parse_verus_body(child, source, path, child.start_position().row)?;
+            } else {
+                verify_rust_parse(child, source, path)?;
+            }
+        }
+        Ok(())
     }
 
     fn verus_attribute_errors(node: Node<'_>, source: &str) -> bool {
@@ -424,28 +482,13 @@ mod native {
                         self.visit(child, source, scope, &context, offset)?;
                     }
                     "macro_invocation" => {
-                        let macro_name = child
-                            .child_by_field_name("macro")
-                            .map(|n| spelling(n, source))
-                            .unwrap_or_default()
-                            .rsplit("::")
-                            .next()
-                            .unwrap_or_default();
+                        let macro_name = macro_name(child, source);
                         if macro_name == "verus" {
                             let body = named(child).last().ok_or_else(|| {
                                 format!("{}:{line}: missing verus! body", self.path)
                             })?;
-                            let text = spelling(body, source);
-                            let block = format!("verus!{{{}}}", &text[1..text.len() - 1]);
                             let start = offset + body.start_position().row;
-                            let tree = parse(tree_sitter_verus::LANGUAGE.into(), &block)?;
-                            verify_parse(&tree, self.path, start)?;
-                            if !named(tree.root_node()).any(|n| n.kind() == "verus_block") {
-                                return Err(format!(
-                                    "{}:{line}: could not parse verus! items",
-                                    self.path
-                                ));
-                            }
+                            let (block, tree) = parse_verus_body(body, source, self.path, start)?;
                             self.visit(tree.root_node(), &block, scope, &context, start)?;
                         } else {
                             let outer = if parent.kind() == "expression_statement" {
@@ -489,8 +532,10 @@ mod native {
         let mut tree = parse(tree_sitter_rust::LANGUAGE.into(), source)?;
         if tree.root_node().has_error() && verus_attribute_errors(tree.root_node(), source) {
             tree = parse(tree_sitter_verus::LANGUAGE.into(), source)?;
+            verify_parse(tree.root_node(), path, 0)?;
+        } else if tree.root_node().has_error() {
+            verify_rust_parse(tree.root_node(), source, path)?;
         }
-        verify_parse(&tree, path, 0)?;
         let mut inspector = Inspector {
             path,
             scheduled: verified,
