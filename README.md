@@ -199,6 +199,7 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 ## Rust 生产函数的契约
 
 在采用逐函数检查的项目中，将 `chrono-judge-registration rust-contracts .chrono-harness/config.json` 登记到首次启用和登记变更的测试计划。在命令末尾加上生产项目或脚本 ID，供该单元的日常测试计划使用。两种调用均从仓库根读取候选源码。生产源码的测试边须能选到本单元的证明计划和契约检查操作。
+跨库操作可在同一生产单元登记工具 `chrono-harness`、Runner 的 `verus-cross-v1 --scheduled` 参数及 Verus 输出合同。登记判官向当前 Runner 的 `compiler-output-v1` 查询该方法是否核对同一根，所属计划仍须实际调度该操作。跨库操作的安装依赖支持该查询的 Runner。
 
 在实际生产函数上用 `#[cfg_attr(verus_keep_ghost, verus_spec(...))]` 或 `verus! { ... }` 声明后置条件。仅负责外部调用或协议转发的函数可以用紧邻声明的 `// verus-boundary <sha256> <理由>` 说明边界。诊断会提供重现该声明所需的函数位置和摘要。修改函数后应先核对它仍符合所述边界。宿主通过正常的 `chrono-harness check` 执行登记的 `--no-cheating --no-external-by-default` 整根证明，由外部 I/O 行为测试核对调用结果。
 
