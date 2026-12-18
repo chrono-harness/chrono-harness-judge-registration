@@ -222,6 +222,13 @@ pub(crate) fn context_mode_matches(v2: bool, run_kind: Option<&str>) -> (accepte
     !v2 || facts::matches_text(run_kind, "integration") || facts::matches_text(run_kind, "delivery")
 }
 
+pub(crate) fn registered_push_target(branch: &str, target: &str, release: Option<&str>)
+    -> (accepted: bool)
+    ensures accepted == (branch@ == target@ || facts::same_text(release, branch)),
+{
+    branch == target || facts::matches_text(release, branch)
+}
+
 pub(crate) fn admit_push_preparation(
     scope_matches: bool,
     context_matches: bool,
@@ -258,7 +265,7 @@ fn validate_context_time(value: &Value) -> Result<()> {
 
 /// Read the two originals through the retained-artifacts protocol.
 #[cfg(not(verus_keep_ghost))]
-fn validate_native_push(req: &Request, target: &str) -> Result<()> {
+fn validate_native_push(req: &Request, workflow: &Value) -> Result<()> {
     let preparation = &req.observations["preparation"]["result"];
     let evidence = &preparation["evidence"];
     let base = req.base.commit.as_str();
@@ -288,6 +295,14 @@ fn validate_native_push(req: &Request, target: &str) -> Result<()> {
             let report = read(&value!({
                 "path":evidence["report_path"], "sha256":evidence["report_sha256"]
             }))?;
+            // CI projects the retained payload reference down to these two fields.
+            for field in ["path", "sha256"] {
+                if schema::string(&report["payload"][field])?
+                    != schema::string(&evidence["payload"][field])?
+                {
+                    return Err("native push payload differs from the CI report".into());
+                }
+            }
             Ok((report, read(&evidence["payload"])?))
         },
     )?;
@@ -306,8 +321,16 @@ fn validate_native_push(req: &Request, target: &str) -> Result<()> {
     let detection_matches =
         detection["schema"] == "chrono-ci-detection/v2" && matches_range(detection);
     let repository = schema::string(&detection["repository"])?;
+    let target = schema::string(&workflow["target_branch"])?;
+    let release = workflow
+        .get("release_branch")
+        .map(schema::string)
+        .transpose()?;
     let event_matches = payload["repository"]["full_name"] == repository
-        && payload["ref"] == format!("refs/heads/{target}")
+        && payload["ref"]
+            .as_str()
+            .and_then(|r| r.strip_prefix("refs/heads/"))
+            .is_some_and(|branch| registered_push_target(branch, target, release))
         && payload["before"] == base
         && payload["after"] == candidate
         && payload["created"] == false
@@ -728,7 +751,7 @@ fn evaluate(
         let config = &cv[&candidate_identity.effective_path];
         let workflow_path = schema::string(&config["registries"]["workflow"])?;
         let workflow = cv.get(workflow_path).ok_or("missing candidate workflow")?;
-        validate_native_push(req, schema::string(&workflow["target_branch"])?)?;
+        validate_native_push(req, workflow)?;
     } else {
         if !context_mode_matches(context_v2, context["run_kind"].as_str()) {
             return Err("context v2 requires integration/delivery run_kind".into());
