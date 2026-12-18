@@ -192,6 +192,7 @@
         "v2 上下文可携带 GitHub 分支发布来源。registration 核对字段、标识与上下文的分支和时间，workflow 核对实际 GitHub 运行与发布证据。本地来源继续使用无此字段的上下文。",
         "原生目标分支推送使用 v2、run_kind=push、固定 before/after、validate.delta 和 retained_inputs。registration 按 unit 或 collect 的本次 CI preparation 读取摘要绑定的报告及原生推送，核对仓库、目标和端点后提供登记视图。来源或绑定失配时拒绝。",
         "原生推送只从摘要绑定的 payload.ref 读取 refs/heads/ 后的字面分支名，与候选 workflow 的 target_branch 或已登记的 release_branch 精确匹配。保留 push-before-after 的完整 DELTA，不查询关联 PR。Workflow 从同一份已验证的候选登记取得目标，继续负责 PR 两父、普通来源及晋升判定。",
+        "CI 报告与准备记录引用的 payload.path 和 payload.sha256 必须非空且分别相同。后者是原件字节摘要。报告可保留附加属性。即使仓库和端点相同，也拒绝互换两个目标的推送原件。",
         "GitHub 分支发布来源可附带 head_publication。该对象必须且只能包含正整数 activity、完整非零提交标识 head 和 UTC RFC3339 时间 published_at。其他字段、缺项和无效值均返回 E_INPUT。"
       ],
       "requires": []

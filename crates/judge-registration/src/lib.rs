@@ -295,6 +295,14 @@ fn validate_native_push(req: &Request, workflow: &Value) -> Result<()> {
             let report = read(&value!({
                 "path":evidence["report_path"], "sha256":evidence["report_sha256"]
             }))?;
+            // CI projects the retained payload reference down to these two fields.
+            for field in ["path", "sha256"] {
+                if schema::string(&report["payload"][field])?
+                    != schema::string(&evidence["payload"][field])?
+                {
+                    return Err("native push payload differs from the CI report".into());
+                }
+            }
             Ok((report, read(&evidence["payload"])?))
         },
     )?;
