@@ -1663,78 +1663,175 @@ fn context_and_config_identity_mismatch() {
 }
 
 #[test]
+fn worktree_snapshot_requires_distinct_literal_workflow_branches() {
+    let mut docs = support::values();
+    let snapshot = |docs: &support::Values| {
+        let request = json!({"operation":"snapshot","entry":support::CONFIG,"documents":docs});
+        chrono_judge_registration::worktree::query(request.to_string().as_bytes())
+    };
+    for version in 1..=3 {
+        let workflow = docs.get_mut(support::WORKFLOW).unwrap();
+        workflow["schema_version"] = json!(version);
+        if version > 1 {
+            workflow["historical_profiles"] = json!([]);
+        }
+        workflow.as_object_mut().unwrap().remove("release_branch");
+        snapshot(&docs).unwrap();
+        for branch in ["main", "stable/1.2", "release/v1+fix"] {
+            docs.get_mut(support::WORKFLOW).unwrap()["release_branch"] = json!(branch);
+            snapshot(&docs).unwrap();
+        }
+    }
+    docs.get_mut(support::WORKFLOW).unwrap()["release_branch"] = json!("dev");
+    assert!(snapshot(&docs).is_err());
+    docs.get_mut(support::WORKFLOW).unwrap()["release_branch"] = json!("main");
+    for key in ["target_branch", "release_branch"] {
+        let valid = docs[support::WORKFLOW][key].clone();
+        for invalid in [
+            "", "-bad", "HEAD", "@", "@{-1}", "/a", "a/", "a//b", ".a", "a/.b", "a.lock/b",
+            "a.lock", "a.", "a..b", "a@{b", "a b", "a\tb", "a\n", "a\x7f", "a~b", "a^b", "a:b",
+            "a?b", "a*b", "a[b", "a\\b",
+        ] {
+            docs.get_mut(support::WORKFLOW).unwrap()[key] = json!(invalid);
+            assert!(snapshot(&docs).is_err(), "{key} accepted {invalid:?}");
+        }
+        for invalid in [Value::Null, json!(42), json!(["main"])] {
+            docs.get_mut(support::WORKFLOW).unwrap()[key] = invalid;
+            assert!(snapshot(&docs).is_err(), "{key} accepted a non-string");
+        }
+        docs.get_mut(support::WORKFLOW).unwrap()[key] = valid;
+    }
+    docs.get_mut(support::WORKFLOW).unwrap()["release_branches"] = json!(["prod"]);
+    assert!(snapshot(&docs).is_err());
+}
+
+#[test]
 fn registration_checks_native_push_preparation_for_unit_and_collection() {
-    let h = Host::new();
-    let inputs = ".chrono-harness/state/push-inputs.json";
-    write(h.root(), inputs, &json!(null));
-    let context = json!({"schema_version":2,"run_kind":"push","operation":"validate.delta",
+    for dual in [false, true] {
+        let mut h = Host::new();
+        if dual {
+            h.edit(support::WORKFLOW, |w| w["release_branch"] = json!("main"));
+        }
+        let inputs = ".chrono-harness/state/push-inputs.json";
+        write(h.root(), inputs, &json!(null));
+        let context = json!({"schema_version":2,"run_kind":"push","operation":"validate.delta",
         "base":h.base,"dev_tip":h.base,"candidate":h.candidate,"retained_inputs":inputs});
-    let native = request_fixture::sealed(&h, context.clone(), false);
-    let report = json!({"schema":"chrono-ci-inputs/v1","event":"push","source":"push-before-after",
+        let native = request_fixture::sealed(&h, context.clone(), false);
+        let report = json!({"schema":"chrono-ci-inputs/v1","event":"push","source":"push-before-after",
         "initial":false,"base":h.base,"candidate":h.candidate,"event_head":h.candidate,
         "full_context":{"semantic_digest":native["context"]["sha256"]},
         "detection":{"schema":"chrono-ci-detection/v2","repository":"example/project","event":"push",
             "source":"push-before-after","initial":false,"base":h.base,"candidate":h.candidate,
             "event_head":h.candidate}});
-    let payload = json!({"repository":{"full_name":"example/project"},"ref":"refs/heads/dev",
+        let payload = json!({"repository":{"full_name":"example/project"},"ref":"refs/heads/dev",
         "before":h.base,"after":h.candidate,"created":false,"deleted":false,"forced":false});
-    let original = |name: &str, value: &Value| {
-        let path = format!(".chrono-harness/state/{name}.json");
-        write(h.root(), &path, value);
-        let bytes = fs::read(h.root().join(&path)).unwrap();
-        json!({"path":path,"sha256":chrono_judge_registration::wire::sha256(&bytes)})
-    };
-    let record = original("push-report", &report);
-    let event = original("push-event", &payload);
-    let invoke = |mut req: Value| {
-        req.as_object_mut().unwrap().remove("request_id");
-        req["request_id"] = json!(chrono_judge_registration::wire::digest(&req).unwrap());
-        request_fixture::invoke_request(&h, &req)
-    };
-    for scope in [
-        json!({"kind":"unit","unit":"book"}),
-        json!({"kind":"collect","manifest":".chrono-harness/state/collection.json"}),
-    ] {
-        let mut req = native.clone();
-        req["scope"] = scope.clone();
-        let (exit, result) = invoke(req.clone());
-        assert_eq!(exit, 2, "{result:#}");
-        assert!(finding(&result, "E_INPUT"), "{result:#}");
-        req["observations"]["preparation"]["result"] = json!({
-            "schema":"chrono-check-inputs/v1","source":"ci","scope":scope,"initial":false,
-            "base":h.base,"candidate":h.candidate,"context":{"semantic_digest":req["context"]["sha256"]},
-            "evidence":{"event":"push","source":"push-before-after","report_path":record["path"],
-                "report_sha256":record["sha256"],"payload":event}
-        });
-        let (exit, result) = invoke(req.clone());
-        assert_eq!(exit, 0, "{result:#}");
-        assert!(
-            result["outputs"]["registration_view"].is_object(),
-            "{result:#}"
-        );
-        for (field, invalid) in [
-            ("/source", json!("local")),
-            ("/scope", Value::Null),
-            ("/context/semantic_digest", json!("0".repeat(64))),
-            ("/evidence/report_sha256", json!("0".repeat(64))),
-            (
-                "/evidence/payload",
-                original(
-                    "wrong-repo",
-                    &json!({
-                        "repository":{"full_name":"example/other"},"ref":"refs/heads/dev",
-                        "before":h.base,"after":h.candidate,"created":false,"deleted":false
-                    }),
-                ),
-            ),
+        let original = |name: &str, value: &Value| {
+            let path = format!(".chrono-harness/state/{name}.json");
+            write(h.root(), &path, value);
+            let bytes = fs::read(h.root().join(&path)).unwrap();
+            json!({"path":path,"sha256":chrono_judge_registration::wire::sha256(&bytes)})
+        };
+        let record = original("push-report", &report);
+        let event = original("push-event", &payload);
+        let invoke = |mut req: Value| {
+            req.as_object_mut().unwrap().remove("request_id");
+            req["request_id"] = json!(chrono_judge_registration::wire::digest(&req).unwrap());
+            request_fixture::invoke_request(&h, &req)
+        };
+        for scope in [
+            json!({"kind":"unit","unit":"book"}),
+            json!({"kind":"collect","manifest":".chrono-harness/state/collection.json"}),
         ] {
-            let mut invalid_req = req.clone();
-            *invalid_req["observations"]["preparation"]["result"]
-                .pointer_mut(field)
-                .unwrap() = invalid;
-            let (exit, result) = invoke(invalid_req);
-            assert_eq!(exit, 2, "{field}: {result:#}");
-            assert!(finding(&result, "E_INPUT"), "{field}: {result:#}");
+            let mut req = native.clone();
+            req["scope"] = scope.clone();
+            let (exit, result) = invoke(req.clone());
+            assert_eq!(exit, 2, "{result:#}");
+            assert!(finding(&result, "E_INPUT"), "{result:#}");
+            req["observations"]["preparation"]["result"] = json!({
+                "schema":"chrono-check-inputs/v1","source":"ci","scope":scope,"initial":false,
+                "base":h.base,"candidate":h.candidate,"context":{"semantic_digest":req["context"]["sha256"]},
+                "evidence":{"event":"push","source":"push-before-after","report_path":record["path"],
+                    "report_sha256":record["sha256"],"payload":event}
+            });
+            let (exit, result) = invoke(req.clone());
+            assert_eq!(exit, 0, "{result:#}");
+            assert!(
+                result["outputs"]["registration_view"].is_object(),
+                "{result:#}"
+            );
+            let facts: Value = serde_json::from_slice(
+                &fs::read(h.root().join(".chrono-harness/state/fixture-facts.json")).unwrap(),
+            )
+            .unwrap();
+            let mut workflow = req.clone();
+            workflow["judge_id"] = json!("workflow");
+            workflow["prior_results"] = json!([result]);
+            workflow.as_object_mut().unwrap().remove("request_id");
+            workflow["request_id"] =
+                json!(chrono_judge_registration::wire::digest(&workflow).unwrap());
+            let query = json!({"request":workflow,
+            "originals":[facts["before"]["originals"],facts["after"]["originals"]]});
+            let view = chrono_judge_registration::workflow_views::query(
+                h.root(),
+                query.to_string().as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(
+                view["workflow"],
+                facts["after"]["values"][support::WORKFLOW]
+            );
+            assert_eq!(view["workflow"]["target_branch"], "dev");
+            assert_eq!(
+                view["workflow"].get("release_branch"),
+                dual.then_some(&json!("main"))
+            );
+            for (key, value, accepted) in [
+                ("ref", "refs/heads/main", dual),
+                ("ref", "refs/heads/other", false),
+                ("ref", "refs/tags/main", false),
+                ("before", h.candidate.as_str(), false),
+                ("after", h.base.as_str(), false),
+            ] {
+                let mut changed = payload.clone();
+                changed[key] = json!(value);
+                let mut check = req.clone();
+                check["observations"]["preparation"]["result"]["evidence"]["payload"] =
+                    original("changed-push", &changed);
+                let (exit, result) = invoke(check);
+                assert_eq!(
+                    exit,
+                    if accepted { 0 } else { 2 },
+                    "{key}={value} {result:#}"
+                );
+                assert_eq!(result["outputs"]["registration_view"].is_object(), accepted);
+                if !accepted {
+                    assert!(finding(&result, "E_INPUT"), "{result:#}");
+                }
+            }
+            for (field, invalid) in [
+                ("/source", json!("local")),
+                ("/scope", Value::Null),
+                ("/context/semantic_digest", json!("0".repeat(64))),
+                ("/evidence/report_sha256", json!("0".repeat(64))),
+                (
+                    "/evidence/payload",
+                    original(
+                        "wrong-repo",
+                        &json!({
+                            "repository":{"full_name":"example/other"},"ref":"refs/heads/dev",
+                            "before":h.base,"after":h.candidate,"created":false,"deleted":false
+                        }),
+                    ),
+                ),
+            ] {
+                let mut invalid_req = req.clone();
+                *invalid_req["observations"]["preparation"]["result"]
+                    .pointer_mut(field)
+                    .unwrap() = invalid;
+                let (exit, result) = invoke(invalid_req);
+                assert_eq!(exit, 2, "{field}: {result:#}");
+                assert!(finding(&result, "E_INPUT"), "{field}: {result:#}");
+            }
         }
     }
 }
