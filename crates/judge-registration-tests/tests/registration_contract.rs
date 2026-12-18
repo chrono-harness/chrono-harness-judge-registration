@@ -1731,8 +1731,14 @@ fn registration_checks_native_push_preparation_for_unit_and_collection() {
             let bytes = fs::read(h.root().join(&path)).unwrap();
             json!({"path":path,"sha256":chrono_judge_registration::wire::sha256(&bytes)})
         };
-        let record = original("push-report", &report);
         let event = original("push-event", &payload);
+        let report_for = |reference: &Value, name: &str| {
+            let mut bound = report.clone();
+            bound["payload"] = reference.clone();
+            bound["payload"]["size"] = json!(payload.to_string().len());
+            original(name, &bound)
+        };
+        let record = report_for(&event, "push-report");
         let invoke = |mut req: Value| {
             req.as_object_mut().unwrap().remove("request_id");
             req["request_id"] = json!(chrono_judge_registration::wire::digest(&req).unwrap());
@@ -1787,16 +1793,45 @@ fn registration_checks_native_push_preparation_for_unit_and_collection() {
             );
             for (key, value, accepted) in [
                 ("ref", "refs/heads/main", dual),
+                ("repository", "example/other", false),
                 ("ref", "refs/heads/other", false),
                 ("ref", "refs/tags/main", false),
                 ("before", h.candidate.as_str(), false),
                 ("after", h.base.as_str(), false),
             ] {
                 let mut changed = payload.clone();
-                changed[key] = json!(value);
+                if key == "repository" {
+                    changed[key]["full_name"] = json!(value);
+                } else {
+                    changed[key] = json!(value);
+                }
                 let mut check = req.clone();
-                check["observations"]["preparation"]["result"]["evidence"]["payload"] =
-                    original("changed-push", &changed);
+                let changed_event = original("changed-push", &changed);
+                if accepted {
+                    // Same repository and range, two permitted targets, different originals.
+                    for field in ["both", "path", "sha256"] {
+                        let mut mismatched = req.clone();
+                        let mut reported = event.clone();
+                        if field != "both" {
+                            reported[field] = changed_event[field].clone();
+                        }
+                        let record = report_for(&reported, "unrelated-report");
+                        let evidence =
+                            &mut mismatched["observations"]["preparation"]["result"]["evidence"];
+                        evidence["payload"] = changed_event.clone();
+                        evidence["report_path"] = record["path"].clone();
+                        evidence["report_sha256"] = record["sha256"].clone();
+                        let (exit, result) = invoke(mismatched);
+                        assert_eq!(exit, 2, "swapped push original: {field}");
+                        assert!(finding(&result, "E_INPUT"));
+                        assert!(result["outputs"].get("registration_view").is_none());
+                    }
+                }
+                let record = report_for(&changed_event, "changed-report");
+                let evidence = &mut check["observations"]["preparation"]["result"]["evidence"];
+                evidence["payload"] = changed_event;
+                evidence["report_path"] = record["path"].clone();
+                evidence["report_sha256"] = record["sha256"].clone();
                 let (exit, result) = invoke(check);
                 assert_eq!(
                     exit,
@@ -1813,16 +1848,6 @@ fn registration_checks_native_push_preparation_for_unit_and_collection() {
                 ("/scope", Value::Null),
                 ("/context/semantic_digest", json!("0".repeat(64))),
                 ("/evidence/report_sha256", json!("0".repeat(64))),
-                (
-                    "/evidence/payload",
-                    original(
-                        "wrong-repo",
-                        &json!({
-                            "repository":{"full_name":"example/other"},"ref":"refs/heads/dev",
-                            "before":h.base,"after":h.candidate,"created":false,"deleted":false
-                        }),
-                    ),
-                ),
             ] {
                 let mut invalid_req = req.clone();
                 *invalid_req["observations"]["preparation"]["result"]
