@@ -10,7 +10,7 @@ runs:
     - id: diagnostics
       uses: chrono-harness/chrono-harness-diagnostics@8ae158300cf76402585229d8d07f8c1b46bed1f0
     - id: ci
-      uses: chrono-harness/chrono-harness-ci@f922faf67a1f987f2579579d11b09442a31d6099
+      uses: chrono-harness/chrono-harness-ci@1f4e210443392b99333cb1fa3bf4cd0f08945fcc
     - id: judge-ci
       uses: chrono-harness/chrono-harness-judge-ci@2e40592399b281d1a4a83ee34522e67c31b489d2
     - id: judge-routes
