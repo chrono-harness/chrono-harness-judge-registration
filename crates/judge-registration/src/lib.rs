@@ -222,6 +222,19 @@ pub(crate) fn context_mode_matches(v2: bool, run_kind: Option<&str>) -> (accepte
     !v2 || facts::matches_text(run_kind, "integration") || facts::matches_text(run_kind, "delivery")
 }
 
+pub(crate) fn admit_push_preparation(
+    scope_matches: bool,
+    context_matches: bool,
+    report_matches: bool,
+    detection_matches: bool,
+    event_matches: bool,
+) -> (accepted: bool)
+    ensures accepted == (scope_matches && context_matches && report_matches
+        && detection_matches && event_matches),
+{
+    scope_matches && context_matches && report_matches && detection_matches && event_matches
+}
+
 pub fn admitted_registration<T>(passed: bool, completed: bool, output: T)
     -> (admitted: Option<T>)
     ensures admitted == if passed && completed { Some(output) } else { None },
@@ -239,6 +252,74 @@ fn validate_context_time(value: &Value) -> Result<()> {
     .map_err(|e| e.to_string())?;
     if dt.offset() != time::UtcOffset::UTC {
         return Err("context time must be UTC RFC3339".into());
+    }
+    Ok(())
+}
+
+/// Read the two originals through the retained-artifacts protocol.
+#[cfg(not(verus_keep_ghost))]
+fn validate_native_push(req: &Request, target: &str) -> Result<()> {
+    let preparation = &req.observations["preparation"]["result"];
+    let evidence = &preparation["evidence"];
+    let base = req.base.commit.as_str();
+    let candidate = req.candidate.commit.as_str();
+    let scope_matches = preparation["scope"]
+        == serde_json::to_value(&req.scope).map_err(|error| error.to_string())?;
+    let context_matches = preparation["schema"] == "chrono-check-inputs/v1"
+        && preparation["source"] == "ci"
+        && preparation["initial"] == false
+        && preparation["base"] == base
+        && preparation["candidate"] == candidate
+        && preparation["context"]["semantic_digest"] == req.context.sha256
+        && evidence["event"] == "push"
+        && evidence["source"] == "push-before-after";
+    if !scope_matches || !context_matches {
+        return Err("native push context differs from its CI preparation".into());
+    }
+    let (report, payload) = runner_session::Stream::with(
+        "retained-artifacts-v1",
+        Some(&req.candidate.root),
+        |originals| {
+            let mut read = |reference: &Value| -> Result<Value> {
+                let text: String = originals
+                    .exchange(&value!({"operation":"read-original","original":reference}))?;
+                wire::decode(text.as_bytes())
+            };
+            let report = read(&value!({
+                "path":evidence["report_path"], "sha256":evidence["report_sha256"]
+            }))?;
+            Ok((report, read(&evidence["payload"])?))
+        },
+    )?;
+    let detection = &report["detection"];
+    let matches_range = |record: &Value| {
+        record["event"] == "push"
+            && record["source"] == "push-before-after"
+            && record["initial"] == false
+            && record["base"] == base
+            && record["candidate"] == candidate
+            && record["event_head"] == candidate
+    };
+    let report_matches = report["schema"] == "chrono-ci-inputs/v1"
+        && matches_range(&report)
+        && report["full_context"]["semantic_digest"] == req.context.sha256;
+    let detection_matches =
+        detection["schema"] == "chrono-ci-detection/v2" && matches_range(detection);
+    let repository = schema::string(&detection["repository"])?;
+    let event_matches = payload["repository"]["full_name"] == repository
+        && payload["ref"] == format!("refs/heads/{target}")
+        && payload["before"] == base
+        && payload["after"] == candidate
+        && payload["created"] == false
+        && payload["deleted"] == false;
+    if !admit_push_preparation(
+        scope_matches,
+        context_matches,
+        report_matches,
+        detection_matches,
+        event_matches,
+    ) {
+        return Err("native push originals differ from the CI preparation".into());
     }
     Ok(())
 }
@@ -584,26 +665,44 @@ fn evaluate(
         return Ok(());
     }
     let context_v2 = context["schema_version"] == 2;
-    schema::object(
-        &context,
-        &[
-            "schema_version",
-            "base",
-            "candidate",
-            "dev_tip",
-            "branch_ref",
-            "fork_point",
-            "branch_started_at",
-            "observed_at",
-            "operation",
-            "integration_evidence",
-        ],
-        if context_v2 {
-            &["retained_inputs", "run_kind", "github_branch_publication"]
-        } else {
-            &["retained_inputs"]
-        },
-    )?;
+    let push = context["run_kind"] == "push";
+    if push {
+        schema::object(
+            &context,
+            &[
+                "schema_version",
+                "base",
+                "candidate",
+                "dev_tip",
+                "operation",
+                "run_kind",
+                "retained_inputs",
+            ],
+            &[],
+        )?;
+        schema::string(&context["retained_inputs"])?;
+    } else {
+        schema::object(
+            &context,
+            &[
+                "schema_version",
+                "base",
+                "candidate",
+                "dev_tip",
+                "branch_ref",
+                "fork_point",
+                "branch_started_at",
+                "observed_at",
+                "operation",
+                "integration_evidence",
+            ],
+            if context_v2 {
+                &["retained_inputs", "run_kind", "github_branch_publication"]
+            } else {
+                &["retained_inputs"]
+            },
+        )?;
+    }
     if !context_identity_matches(
         context["schema_version"] == 1 || context_v2,
         context["base"].as_str(),
@@ -622,25 +721,35 @@ fn evaluate(
         );
         return Ok(());
     }
-    if !context_mode_matches(context_v2, context["run_kind"].as_str()) {
-        return Err("context v2 requires integration/delivery run_kind".into());
-    }
-    if let Some(publication) = context.get("github_branch_publication") {
-        validate_github_branch_publication(&context, publication)?;
-    }
-    schema::string(&context["branch_ref"])?;
-    reader.query::<String>(
-        value!({"op":"verify-commit","commit":schema::string(&context["fork_point"])?}),
-    )?;
-    for k in ["branch_started_at", "observed_at"] {
-        validate_context_time(&context[k])?;
-    }
-    if !context["integration_evidence"].is_null()
-        && !context["integration_evidence"]
-            .as_str()
-            .is_some_and(wire::is_digest)
-    {
-        return Err("invalid integration evidence digest".into());
+    if push {
+        if !context_v2 {
+            return Err("native push requires context v2".into());
+        }
+        let config = &cv[&candidate_identity.effective_path];
+        let workflow_path = schema::string(&config["registries"]["workflow"])?;
+        let workflow = cv.get(workflow_path).ok_or("missing candidate workflow")?;
+        validate_native_push(req, schema::string(&workflow["target_branch"])?)?;
+    } else {
+        if !context_mode_matches(context_v2, context["run_kind"].as_str()) {
+            return Err("context v2 requires integration/delivery run_kind".into());
+        }
+        if let Some(publication) = context.get("github_branch_publication") {
+            validate_github_branch_publication(&context, publication)?;
+        }
+        schema::string(&context["branch_ref"])?;
+        reader.query::<String>(
+            value!({"op":"verify-commit","commit":schema::string(&context["fork_point"])?}),
+        )?;
+        for k in ["branch_started_at", "observed_at"] {
+            validate_context_time(&context[k])?;
+        }
+        if !context["integration_evidence"].is_null()
+            && !context["integration_evidence"]
+                .as_str()
+                .is_some_and(wire::is_digest)
+        {
+            return Err("invalid integration evidence digest".into());
+        }
     }
     let views = transition::views_from_snapshots(
         req,
