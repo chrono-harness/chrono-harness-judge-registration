@@ -433,7 +433,6 @@
       "acceptance": [
         "普通 Rust 属性和 verus! 中执行函数的后置条件均绑定到当前函数。漏写契约、无法归属、条件编译排除证明或根未调度时给出可定位诊断。",
         "外部边界的理由和 token 摘要与紧邻的生产函数绑定。仅修改注释或格式可保留摘要，函数实质变化会使原摘要失效。",
-        "跨库调度由 Runner 核对完整命令及指定根。所属单元必须有唯一对应操作，测试计划须调度该操作，并声明 Verus 输出合同。缺少调度、错根或缺少合同均拒绝。单库仍须同时启用两项严格检查，拒绝局部验证。",
         "全量检查覆盖已登记的 Rust 生产项目、脚本及混合语言单元。指定单元时仅解析其登记的生产源码。真实编译证据由宿主已有 Verus 操作产生。"
       ],
       "requires": [
@@ -445,17 +444,6 @@
     }
   ],
   "deliveries": [
-    {
-      "requirement": "judge-registration/rust-function-contracts",
-      "tag": "v0.1.56",
-      "change": "fixed",
-      "state": "ready",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/pull/387",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/actions/runs/50288359909/attempts/1",
-        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/386"
-      ]
-    },
     {
       "requirement": "judge-registration/fixed-endpoint-registration",
       "tag": "v0.1.55",

@@ -113,63 +113,32 @@ mod host {
         op: &str,
         path: &str,
         test: &str,
-    ) -> Result<Option<String>, String> {
+    ) -> Option<String> {
         let argv = action.map_or(&[][..], |m| m.argv.as_slice());
         let scheduled = plan.is_some_and(|p| p.operations.iter().any(|item| item == op));
-        let cross = action.filter(|method| is_cross_crate(method));
-        let strict = cross.is_some_and(|method| method.output_contract.is_some())
-            || cross.is_none()
-                && ["--no-cheating", "--no-external-by-default"]
-                    .iter()
-                    .all(|flag| argv.iter().any(|a| a == flag));
+        let strict = ["--no-cheating", "--no-external-by-default"]
+            .iter()
+            .all(|flag| argv.iter().any(|a| a == flag));
         let partial = argv.iter().find(|a| is_partial(a));
-        let same = if cross.is_some() {
-            scheduled
-                && strict
-                && partial.is_none()
-                && crate::runner_session::query::<bool>(
-                    "chrono-harness",
-                    "compiler-output-v1",
-                    None,
-                    &serde_json::json!({"operation":"cross-root","argv":argv,"root":path}),
-                )?
-        } else {
-            argv.iter()
-                .filter(|s| s.ends_with(".rs"))
-                .map(String::as_str)
-                .eq([path])
-        };
-        Ok(
-            admit_root(action.is_some(), scheduled, strict, partial.is_some(), same)
-                .err()
-                .map(|reason| match reason {
-                    RootError::MissingAction => {
-                        format!("{op} requires an unambiguous Verus action on this unit")
-                    }
-                    RootError::Unscheduled => format!("schedule {op} in {test}"),
-                    RootError::WeakFlags if cross.is_some() => {
-                        format!("{op} requires a Verus output contract")
-                    }
-                    RootError::WeakFlags => format!("{op} must use both strict Verus flags"),
-                    RootError::Partial => format!(
-                        "{op}: {} restricts production verification",
-                        partial.unwrap()
-                    ),
-                    RootError::WrongRoot => format!("{op} must compile its declared root {path}"),
-                }),
-        )
-    }
-
-    fn is_cross_crate(method: &Method) -> bool {
-        method.tool == "chrono-harness"
-            && method
-                .argv
-                .first()
-                .is_some_and(|argument| argument == "verus-cross-v1")
-    }
-
-    fn proof_method(method: &Method) -> bool {
-        method.tool == "verus" || is_cross_crate(method)
+        let same = argv
+            .iter()
+            .filter(|s| s.ends_with(".rs"))
+            .map(String::as_str)
+            .eq([path]);
+        admit_root(action.is_some(), scheduled, strict, partial.is_some(), same)
+            .err()
+            .map(|reason| match reason {
+                RootError::MissingAction => {
+                    format!("{op} requires an unambiguous Verus action on this unit")
+                }
+                RootError::Unscheduled => format!("schedule {op} in {test}"),
+                RootError::WeakFlags => format!("{op} must use both strict Verus flags"),
+                RootError::Partial => format!(
+                    "{op}: {} restricts production verification",
+                    partial.unwrap()
+                ),
+                RootError::WrongRoot => format!("{op} must compile its declared root {path}"),
+            })
     }
 
     fn selects_contracts(method: &Method, config: &str, unit: &str) -> bool {
@@ -200,7 +169,7 @@ mod host {
                 .methods
                 .values()
                 .flatten()
-                .filter(|m| m.owner == owner && proof_method(m));
+                .filter(|m| m.owner == owner && m.tool == "verus");
             let operations: BTreeSet<_> = proofs.map(|m| m.operation.as_str()).collect();
             let policy_tests: BTreeSet<_> = self.plans.iter()
                 .filter(|(_, plan)| plan.operations.iter().any(|op| self.methods.get(op)
@@ -245,11 +214,11 @@ mod host {
                         self.methods
                             .get(op)
                             .and_then(|methods| match methods.as_slice() {
-                                [m] if m.owner == owner && proof_method(m) => Some(m),
+                                [m] if m.owner == owner && m.tool == "verus" => Some(m),
                                 _ => None,
                             });
                     if let Some(message) =
-                        root_diagnostic(action, self.plans.get(&target), op, root_path, &target)?
+                        root_diagnostic(action, self.plans.get(&target), op, root_path, &target)
                     {
                         errors.push(format!("{location}: {message}"));
                     }
@@ -315,7 +284,7 @@ mod host {
                         .methods
                         .values()
                         .flatten()
-                        .any(|method| method.owner == owner && proof_method(method));
+                        .any(|method| method.owner == owner && method.tool == "verus");
                 let mut files = Vec::new();
                 for &file in &sources {
                     let edges = schema::array(&file["edges"])?;
