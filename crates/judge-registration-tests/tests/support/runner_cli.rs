@@ -226,6 +226,19 @@ fn retained_session() -> Result<(), Box<dyn std::error::Error>> {
 fn compiler_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let query: Value = serde_json::from_reader(std::io::stdin().lock())?;
     let reply = match query["operation"].as_str() {
+        Some("cross-root") if query["root"] == "lib.rs" => {
+            let argv = &query["argv"];
+            json!(
+                *argv
+                    == json!([
+                        "verus-cross-v1",
+                        "--scheduled",
+                        "proof.json",
+                        "a".repeat(64),
+                        "lib.rs"
+                    ])
+            )
+        }
         Some("source-declarations")
             if query["files"] == json!([]) && query["operations"] == json!([]) =>
         {
