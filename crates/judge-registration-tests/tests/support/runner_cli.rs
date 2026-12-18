@@ -165,6 +165,17 @@ fn retained_session() -> Result<(), Box<dyn std::error::Error>> {
         let result = (|| {
             let path = || field(&query, "path");
             match field(&query, "operation")? {
+                "read-original" => {
+                    let original = &query["original"];
+                    let bytes = std::fs::read(checked(&root, field(original, "path")?)?)
+                        .map_err(|e| e.to_string())?;
+                    if wire::sha256(&bytes) != field(original, "sha256")? {
+                        return Err("fixture original digest mismatch".into());
+                    }
+                    Ok(Value::String(
+                        String::from_utf8(bytes).map_err(|e| e.to_string())?,
+                    ))
+                }
                 "read-bounded-text" => {
                     let limit = query["limit"]
                         .as_u64()

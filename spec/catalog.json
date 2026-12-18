@@ -190,6 +190,7 @@
         "平台选择登记在没有历史转换时可以按同一路径引用两端相同的文档；恢复的基线、完整候选与登记摘要必须相符。原始单元的历史转换、提交与平台绑定也依原件核对。",
         "同平台 Projects 汇总可从经过核对的原单元两端登记和有效环境取得 Filemap 视图，重新计算完整库存摘要。单元、提交或候选环境不符时返回错误。",
         "v2 上下文可携带 GitHub 分支发布来源。registration 核对字段、标识与上下文的分支和时间，workflow 核对实际 GitHub 运行与发布证据。本地来源继续使用无此字段的上下文。",
+        "原生目标分支推送使用 v2、run_kind=push、固定 before/after、validate.delta 和 retained_inputs。registration 按 unit 或 collect 的本次 CI preparation 读取摘要绑定的报告及原生推送，核对仓库、目标和端点后提供登记视图。来源或绑定失配时拒绝。",
         "GitHub 分支发布来源可附带 head_publication。该对象必须且只能包含正整数 activity、完整非零提交标识 head 和 UTC RFC3339 时间 published_at。其他字段、缺项和无效值均返回 E_INPUT。"
       ],
       "requires": []

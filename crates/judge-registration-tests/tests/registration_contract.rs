@@ -1663,6 +1663,83 @@ fn context_and_config_identity_mismatch() {
 }
 
 #[test]
+fn registration_checks_native_push_preparation_for_unit_and_collection() {
+    let h = Host::new();
+    let inputs = ".chrono-harness/state/push-inputs.json";
+    write(h.root(), inputs, &json!(null));
+    let context = json!({"schema_version":2,"run_kind":"push","operation":"validate.delta",
+        "base":h.base,"dev_tip":h.base,"candidate":h.candidate,"retained_inputs":inputs});
+    let native = request_fixture::sealed(&h, context.clone(), false);
+    let report = json!({"schema":"chrono-ci-inputs/v1","event":"push","source":"push-before-after",
+        "initial":false,"base":h.base,"candidate":h.candidate,"event_head":h.candidate,
+        "full_context":{"semantic_digest":native["context"]["sha256"]},
+        "detection":{"schema":"chrono-ci-detection/v2","repository":"example/project","event":"push",
+            "source":"push-before-after","initial":false,"base":h.base,"candidate":h.candidate,
+            "event_head":h.candidate}});
+    let payload = json!({"repository":{"full_name":"example/project"},"ref":"refs/heads/dev",
+        "before":h.base,"after":h.candidate,"created":false,"deleted":false,"forced":false});
+    let original = |name: &str, value: &Value| {
+        let path = format!(".chrono-harness/state/{name}.json");
+        write(h.root(), &path, value);
+        let bytes = fs::read(h.root().join(&path)).unwrap();
+        json!({"path":path,"sha256":chrono_judge_registration::wire::sha256(&bytes)})
+    };
+    let record = original("push-report", &report);
+    let event = original("push-event", &payload);
+    let invoke = |mut req: Value| {
+        req.as_object_mut().unwrap().remove("request_id");
+        req["request_id"] = json!(chrono_judge_registration::wire::digest(&req).unwrap());
+        request_fixture::invoke_request(&h, &req)
+    };
+    for scope in [
+        json!({"kind":"unit","unit":"book"}),
+        json!({"kind":"collect","manifest":".chrono-harness/state/collection.json"}),
+    ] {
+        let mut req = native.clone();
+        req["scope"] = scope.clone();
+        let (exit, result) = invoke(req.clone());
+        assert_eq!(exit, 2, "{result:#}");
+        assert!(finding(&result, "E_INPUT"), "{result:#}");
+        req["observations"]["preparation"]["result"] = json!({
+            "schema":"chrono-check-inputs/v1","source":"ci","scope":scope,"initial":false,
+            "base":h.base,"candidate":h.candidate,"context":{"semantic_digest":req["context"]["sha256"]},
+            "evidence":{"event":"push","source":"push-before-after","report_path":record["path"],
+                "report_sha256":record["sha256"],"payload":event}
+        });
+        let (exit, result) = invoke(req.clone());
+        assert_eq!(exit, 0, "{result:#}");
+        assert!(
+            result["outputs"]["registration_view"].is_object(),
+            "{result:#}"
+        );
+        for (field, invalid) in [
+            ("/source", json!("local")),
+            ("/scope", Value::Null),
+            ("/context/semantic_digest", json!("0".repeat(64))),
+            ("/evidence/report_sha256", json!("0".repeat(64))),
+            (
+                "/evidence/payload",
+                original(
+                    "wrong-repo",
+                    &json!({
+                        "repository":{"full_name":"example/other"},"ref":"refs/heads/dev",
+                        "before":h.base,"after":h.candidate,"created":false,"deleted":false
+                    }),
+                ),
+            ),
+        ] {
+            let mut invalid_req = req.clone();
+            *invalid_req["observations"]["preparation"]["result"]
+                .pointer_mut(field)
+                .unwrap() = invalid;
+            let (exit, result) = invoke(invalid_req);
+            assert_eq!(exit, 2, "{field}: {result:#}");
+            assert!(finding(&result, "E_INPUT"), "{field}: {result:#}");
+        }
+    }
+}
+
+#[test]
 fn registration_accepts_v2_publication_and_local_origins() {
     let h = Host::new();
     let mut local = h.context();
