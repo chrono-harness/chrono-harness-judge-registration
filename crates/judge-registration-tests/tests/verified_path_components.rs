@@ -236,7 +236,13 @@ fn full_registry_requires_both_roots_digest_and_exact_disk_bytes() {
 
 #[cfg(verus_keep_ghost)]
 fn full_context_requires_fixed_identities_operation_and_supported_mode() {
-    use registration::{admit_push_preparation, context_identity_matches, context_mode_matches};
+    use registration::{admit_push_preparation, context_identity_matches, context_mode_matches, registered_push_target};
+    expect(registered_push_target("dev", "dev", None));
+    expect(!registered_push_target("main", "dev", None));
+    expect(registered_push_target("dev", "dev", Some("main")));
+    expect(registered_push_target("main", "dev", Some("main")));
+    expect(!registered_push_target("main", "dev", Some("stable")));
+    expect(!registered_push_target("other", "dev", Some("main")));
     proof {
         reveal_strlit("base"); reveal_strlit("head"); reveal_strlit("validate.delta");
         reveal_strlit("check"); reveal_strlit("delivery"); reveal_strlit("integration");

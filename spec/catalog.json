@@ -191,6 +191,8 @@
         "同平台 Projects 汇总可从经过核对的原单元两端登记和有效环境取得 Filemap 视图，重新计算完整库存摘要。单元、提交或候选环境不符时返回错误。",
         "v2 上下文可携带 GitHub 分支发布来源。registration 核对字段、标识与上下文的分支和时间，workflow 核对实际 GitHub 运行与发布证据。本地来源继续使用无此字段的上下文。",
         "原生目标分支推送使用 v2、run_kind=push、固定 before/after、validate.delta 和 retained_inputs。registration 按 unit 或 collect 的本次 CI preparation 读取摘要绑定的报告及原生推送，核对仓库、目标和端点后提供登记视图。来源或绑定失配时拒绝。",
+        "原生推送只从摘要绑定的 payload.ref 读取 refs/heads/ 后的字面分支名，与候选 workflow 的 target_branch 或已登记的 release_branch 精确匹配。保留 push-before-after 的完整 DELTA，不查询关联 PR。Workflow 从同一份已验证的候选登记取得目标，继续负责 PR 两父、普通来源及晋升判定。",
+        "CI 报告与准备记录引用的 payload.path 和 payload.sha256 必须非空且分别相同。后者是原件字节摘要。报告可保留附加属性。即使仓库和端点相同，也拒绝互换两个目标的推送原件。",
         "GitHub 分支发布来源可附带 head_publication。该对象必须且只能包含正整数 activity、完整非零提交标识 head 和 UTC RFC3339 时间 published_at。其他字段、缺项和无效值均返回 E_INPUT。"
       ],
       "requires": []
@@ -200,6 +202,7 @@
       "title": "验证宿主登记、输入和调用关系",
       "behavior": "读取宿主登记的 config、projects、FILEMAP、judges 和 workflow，核对各文档版本、状态、引用、输入身份与执行方法。生产者只能按声明选择资料和工具。",
       "acceptance": [
+        "工作树快照和判官共用 workflow v1 至 v3 的校验。target_branch 必填，release_branch 可选，省略时只有主目标。两者须是互异的非空 Git 分支字面名，拒绝 HEAD、@、修订表达式、非法分支名和未知字段。",
         "在读取固定提交前核验 Git 绑定。缺失文件与空文件分别处理，目录、链接、访问失败不得冒充缺失。工具预期与实际身份不匹配时报错。",
         "受影响引用悬空、两端快照不完整、工具或环境输入缺失时给出相应错误与来源。声明的输入域覆盖各自的消费者、binding 和原件，完整登记不自动证明不存在隐含输入。"
       ],
@@ -444,6 +447,25 @@
     }
   ],
   "deliveries": [
+    {
+      "requirement": "judge-registration/host-registry-contracts",
+      "tag": "v0.1.57",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/398"
+      ]
+    },
+    {
+      "requirement": "judge-registration/fixed-endpoint-registration",
+      "tag": "v0.1.57",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/398",
+        "https://github.com/chrono-harness/chrono-harness-judge-workflow/issues/195"
+      ]
+    },
     {
       "requirement": "judge-registration/fixed-endpoint-registration",
       "tag": "v0.1.55",
