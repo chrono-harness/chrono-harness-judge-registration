@@ -1227,7 +1227,7 @@ pub fn judges(v: &Value) -> Result {
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn workflow(v: &Value) -> Result {
-    let mut fields = vec![
+    let fields = [
         "target_branch",
         "feature_prefix",
         "integration_prefix",
@@ -1239,9 +1239,6 @@ pub fn workflow(v: &Value) -> Result {
         "retirements",
         "migrations",
     ];
-    if v.get("release_branch").is_some() {
-        fields.push("release_branch");
-    }
     if v["schema_version"] == 2 || v["schema_version"] == 3 {
         let mut required = vec!["schema_version", "status", "historical_profiles"];
         required.extend(fields);
@@ -1338,33 +1335,7 @@ pub fn workflow(v: &Value) -> Result {
     } else {
         common(v, &fields)?;
     }
-    // Literal short branch names only. Never expand revision or checkout syntax.
-    let branch = |value: &Value| -> Result {
-        let name = string(value)?;
-        if matches!(name, "HEAD" | "@")
-            || name.starts_with('-')
-            || name.ends_with('.')
-            || name.contains("..")
-            || name.contains("@{")
-            || name
-                .bytes()
-                .any(|b| b <= b' ' || b == 0x7f || b"~^:?*[\\".contains(&b))
-            || name
-                .split('/')
-                .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
-        {
-            return Err("expected a literal Git branch name".into());
-        }
-        Ok(())
-    };
-    branch(&v["target_branch"])?;
-    if let Some(release) = v.get("release_branch") {
-        branch(release)?;
-        if release == &v["target_branch"] {
-            return Err("release_branch must differ from target_branch".into());
-        }
-    }
-    for k in ["feature_prefix", "integration_prefix"] {
+    for k in ["target_branch", "feature_prefix", "integration_prefix"] {
         string(&v[k])?;
     }
     object(
