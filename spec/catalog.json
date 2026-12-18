@@ -445,6 +445,17 @@
   ],
   "deliveries": [
     {
+      "requirement": "judge-registration/fixed-endpoint-registration",
+      "tag": "v0.1.55",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/pull/393",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/actions/runs/50255149035/attempts/1",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/392"
+      ]
+    },
+    {
       "requirement": "judge-registration/snapshot-input-drift",
       "tag": "v0.1.53",
       "change": "fixed",
