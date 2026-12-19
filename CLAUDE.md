@@ -1,7 +1,7 @@
 <a id="chrono-harnesschrono-harness-judge-registration-工作说明"></a>
 # Working on chrono-harness-judge-registration
 
-[中文](.chrono-harness/USAGE.zh-CN.md) · [中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [Chrono Harness component index](https://github.com/chrono-harness/chrono-harness-main)
+[中文](CLAUDE.zh-CN.md) · [中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [Chrono Harness component index](https://github.com/chrono-harness/chrono-harness-main)
 
 Validate registrations, execution methods and consumer contracts. See the [product guide](README.md) for commands and the [development guide](.chrono-harness/USAGE.md) for installation and PR queries.
 
