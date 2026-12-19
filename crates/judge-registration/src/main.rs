@@ -42,6 +42,26 @@ fn read_request() -> Result<Vec<u8>, String> {
 
 #[cfg(not(verus_keep_ghost))]
 fn run(args: &[String]) -> Result<u8, String> {
+    if args == ["--help"] {
+        let mut out = std::io::stdout().lock();
+        return out
+            .write_all(
+                "chrono-judge-registration COMMAND\n\
+                 filemap PATH                       Read a FILEMAP and its fragments.\n\
+                 execution-methods | test-owners    Read projects JSON from stdin.\n\
+                 rust-contracts CONFIG [UNIT]       Check production function contracts.\n\
+                 --protocol chrono-judge/v1         Check a sealed change request.\n\
+                 --protocol chrono-initial-judge/v1 Check an initial inventory.\n\
+                 Check the response for a rejection even when a query exits 0.\n\
+                 For E_USAGE check arguments. For E_PROTOCOL check the input document.\n\
+                 English: https://github.com/chrono-harness/chrono-harness-judge-registration/blob/dev/README.md\n\
+                 中文: https://github.com/chrono-harness/chrono-harness-judge-registration/blob/dev/README.zh-CN.md\n"
+                    .as_bytes(),
+            )
+            .and_then(|()| out.flush())
+            .map(|()| 0)
+            .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"));
+    }
     if args == ["--version"] {
         let mut out = std::io::stdout().lock();
         writeln!(
@@ -84,7 +104,7 @@ fn run(args: &[String]) -> Result<u8, String> {
             chrono_judge_registration::wire::INITIAL_PROTOCOL,
         ];
     if !initial && args != ["--protocol", "chrono-judge/v1"] {
-        return Err("E_USAGE: execution-methods, test-owners or --protocol chrono-judge/v1 or chrono-initial-judge/v1".into());
+        return Err("E_USAGE: expected a command or --protocol. See chrono-judge-registration --help (English / 中文).".into());
     }
     let bytes = read_request()?;
     let decoded = if initial {
