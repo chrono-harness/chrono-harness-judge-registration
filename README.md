@@ -1,185 +1,87 @@
 # chrono-harness-judge-registration
 
-`chrono-judge-registration input-profile-v1` 接收含 `config` 与 `inspect_execution_units` 的 JSON。返回 `credential_environment` 名称，以及需要检查时经核对的 `has_execution_units`。inputs 以此决定采集时省去哪些环境变量，以及组合快照是否需要按单元计算输入。
+[中文](README.zh-CN.md) · [Setup and checks](.chrono-harness/USAGE.md) · [Product SPEC](spec/catalog.json) · [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
-验证项目登记、执行方法与消费合同。
+Registration validates project registries, execution methods and consumer contracts. It interprets the same fixed base and candidate for the judges that select tests, schedule work and verify results.
 
-使用 `cargo build --locked --manifest-path crates/judge-registration/Cargo.toml` 构建。按根目录 AGENTS.md 安装本仓工具后，运行 `./check.sh` 按当前 Git 变更执行登记的原生检查与证明。
+## Read your first registry
 
-## 登记决策的证明范围
+[Install the pinned tools](.chrono-harness/USAGE.md). From the host root, use the installed CLI to inspect the file inventory and query test owners.
 
-本仓的 [projects.json](.chrono-harness/projects.json) 登记 11 个 Verus 操作的根、编译参数和版本， [FILEMAP.json](.chrono-harness/FILEMAP.json) 登记变更会选中哪些证明和原生用例。PR 和 dev push 的汇总读取实际执行单元的原始报告。原生检查核对产品 CLI 构建产出的 dep-info，使用独立的 registration-fixture Rust 测试数据和已发布的 Git 替身运行登记判官。下表中的操作名均以 `verify.registration-` 开头。
+```sh
+chrono-judge-registration filemap .chrono-harness/FILEMAP.json
+chrono-judge-registration test-owners < .chrono-harness/projects.json
+```
 
-| 操作 | 产品使用位置和业务条件 | 根所检查的边界 |
-| --- | --- | --- |
-| `nodes` | `Registrations::node_data` 给文件、项目、脚本、输入、测试、判官、工具及环境赋予类型，计划收集按类型选取节点 | `NodeKind` 的 clone 保持原类型，相等关系等于类型身份 |
-| `nodes-tests` | 同一批生产类型在原生测试中来自产品库 | 独立枚举八种类型，两两比较并核对副本 |
-| `readiness` | `readiness` 检查登记状态和输入闭包，端点快照校验检查 commit | 只有精确 active、满足三项输入条件、具有所需端点绑定时通过相应判断 |
-| `readiness-tests` | 登记激活和端点输入 | 提议状态、未解决输入、缺失或错误端点、允许省略绑定的旧快照分别得到约定结果 |
-| `input-coverage` | `input_coverage::shape` 检查状态与绑定数，覆盖查验区分 absent 行 | bound/absent 需要绑定，not-applicable 和允许的 unresolved 不带绑定 |
-| `input-coverage-tests` | 输入闭包消费登记的 domain 行 | 输入状态、绑定数和闭包状态逐项变化时核对精确接受条件 |
-| `scheduling` | `execution::scheduling` 在执行前检查参与操作的 claims | 计划内每个操作都有显式声明，允许计划之外另有生产操作 |
-| `scheduling-tests` | 完整和不完整的执行计划 | 包含额外声明和缺一个声明得到不同结果 |
-| `snapshot-header-tests` | `inputs::snapshot_shape`、快照生产和读取共用头与选择器判定 | v1/v2/v3、未知 schema、选择器字段和链接、absent 表示、直接版本边界；JSON 入口区分字段为 null 和字段缺省；端点缺少或版本不符时按配置选择返回首个版本诊断。 |
-| `snapshot-records-tests` | `inputs::retained_shape` 把 JSON 字段交给 `parse_retained`，解析器调用字节解码或返回原错误 | 缺失与未知字段的先后，absent、bytes、blob 分支，路径、摘要、长度和解码调用次数 |
-| `path-components`、`path-components-tests` | 宿主相对路径和外部绝对路径通过标准库枚举组件，出现精确的 ASCII 大小写混合 .git 名称即拒绝 | 名称的四个原始字节、全部大小写、相近名称与非 ASCII 字节，及 SDK 目录跳转只允许选中 SDK 根的同级 SDK；原生登记入口另核完整路径错误与调用顺序 |
-| `reference-syntax-tests` | `schema::validate_reference_syntax` 解码声明，向 runner 查询路径判定，再调用前后缀与 base 检查 | 独立前后缀、base、空串及路径判定组合；原生适配器检查输入路径和 250/251 条边界 |
+The first command reads the root table and sibling fragments. The second maps owners to test IDs, including explicit groups. Release previews use the map to select affected units. For a local build use `cargo build --locked --manifest-path crates/judge-registration/Cargo.toml`. The build, tests and proofs use repository sources and locked third-party dependencies.
 
-机器证明作用于表内根的 Verus 模型。原生测试另行检查 JSON 适配、实际调用和错误传播。Git 及 runner 的进程接口在这些测试中使用协议替身。调用正确性还依赖 Cargo/rustc 与 Verus 的真实输出、所选二进制、文件系统对该临时目录的隔离，以及摘要比较。检查完成后清理临时构建目录，GitHub 原件保留一天。
+For the query commands below use JSON on stdin unless a path argument is shown. Read JSON from stdout and diagnostics from stderr. Direct queries normally exit 0 on success and 2 on input, decoding or transport failure. Some queries return a business rejection in JSON even on exit 0. Inspect the documented result before using it.
 
+### Recover from a rejection
 
-登记判官的构建、测试和证明只读取本仓源码与锁定的第三方依赖。安装本仓发行后，`execution-methods` 和 `test-owners` 可直接处理 stdin。宿主执行完整登记检查时，通过 PATH 提供 mise 清单固定的 runner 与 routes。runner 通过 `record-command-v1` 返回解码器和分类选择器的原始进程记录，routes 通过 `check-unit-assignments-v1` 校验执行单元。启用滚动日志的宿主同时安装 diagnostics。
+For `E_USAGE` run `chrono-judge-registration --help` and check the command and positional arguments. For `E_PROTOCOL` check the request shape, encoding and size. Preserve both endpoints and original files. Use the reported path and JSON pointer to correct the owning registry. Check pinned tool identities if a lookup changed, then repeat the original query on the corrected candidate. For `E_CONTRACT_FREEZE` use the [thaw procedure](#freeze-a-contract).
 
-`chrono-judge-registration execution-methods` 从标准输入读取一份项目和脚本登记 JSON，沿用判官的 64 MiB 输入上限。成功时输出从操作 ID 到全部方法的 JSON 映射，包含 owner、operation、tool、argv 和已登记的 output_contract。相同操作 ID 的不同声明分别保留，供发布配方检查歧义。成功退出 0，读取、解析、登记或写出失败退出 2，错误发往标准错误。
+<a id="filemap-分片--filemap-fragments"></a>
+## Register FILEMAP fragments
 
-`chrono-judge-registration test-owners` 接受同一输入，按测试绑定规则验证登记，输出每个所有者对应的测试 ID 列表，包括显式测试组。宿主的发布预览读取这个映射以选择受影响单元。这些查询只读标准输入。
+Place `filemap.template.json` and `filemap.project.json` beside the root in `.chrono-harness/`. Give each a `files` array. Rerun the filemap command after saving. Root rows come first, followed by sibling `filemap.*.json` files in filename order. Duplicates identify both locations.
 
-`test-bindings-v1` 读取同一份项目登记，按测试 ID 输出全部绑定。每条绑定包含 owner、action 和 operation。CI 用它按登记的终止操作执行测试，并把受影响的测试关联到所有者。
+A derived repository can maintain verification in its own fragment. Use root FILEMAP syntax for optional `execution_plans`, `project_edges` and `test_costs`. Connect local scripts to dedicated tests with project_edges. Duplicate source, kind and destination triples identify both sources. Use project registry arrays for owners, projects and scripts. Include actions with each project or script. Each file row's verification.roots names operations and paths. Corresponding actions supply argv and output_contract. Runner executes the operations and checks the inputs the compiler actually read.
 
-`scoped-test-bindings-v1` 用于 scoped CI，输入和输出与上面的绑定查询相同。项目登记 v2 先通过完整 schema 校验，再返回绑定。v1 沿用 scoped CI 读取旧登记时的绑定规则。错误写入 stderr 并退出 2。
+Use `"unit_tests":{"book":["test:chair44-tests"]}` to append locally owned plans to the existing book unit. Full hosts register execution_units.units in the selected platform configuration. Standalone hosts register policy.units in the chrono-ci-check/v3 recipe selected by canonical_check.profile. Supply the original recipe at the same fixed endpoint. Assign each test once. Conflicts between plans, test costs, owners, projects, scripts, operations, test bindings or unit assignments name both files and JSON pointers.
 
-`chrono-judge-registration filemap-views` 接受一个封存的 chrono-judge/v1 请求。在两个固定端点上按判官协议核对登记，保留历史转换和已有视图的绑定检查。成功时输出 request_id、base、candidate，每端包含 FILEMAP 登记路径、解释后的文档和节点 ID。登记拒绝时输出相同 request_id 和原始 error。启用 Git 观察时两种结果都带 git_facts。读取、解码或写出失败时退出 2。成本判官据此读取两端的成本声明。
+For external inputs, add test_input_closure to the fragment defining the test's execution_plans. Use platform syntax for bindings and coverage. List each test's domains in coverage.required and one coverage.rows entry per domain. Bind to registered tool:, input: or environment: nodes with explicit project_edges to that test. Manuscripts, scripts and data files still use FILEMAP file edges. Tool versions establish tool identity only. Register runtime libraries and downloads using their own evidence. For unknown inputs declare `state: "unresolved"`, empty bindings and a specific reason. The endpoint records that gap and fails if the test is selected.
 
-`chrono-judge-registration worktree-inputs-v1` 从 stdin 读取一个 JSON 对象。成功时 stdout 返回 JSON 并退出 0，拒绝输入时在 stderr 给出原因并退出 2。工作树提供已读取的宿主数据，保留自己的 Git 读取收据。
+Use v4 selected-tests. Each endpoint reads its own Git originals. If existing plans lack coverage, add actual declarations to the base configuration supported by the old entry, verify and merge first. When installing the fragment-capable version move those declarations into the fragment. Each plan, binding ID and coverage consumer has one source.
 
-| operation | 输入 | 输出 |
-| --- | --- | --- |
-| snapshot | entry 和按路径索引的固定 documents。FILEMAP 有 reserved_files 时，tree 按路径提供同一固定提交的 Git 模式 | 完整登记检查后的 effective_config 路径及该配置选定的 filemap |
-| custody-config | config | 通过宿主配置校验的 filemap_path |
-| custody-filemap | filemap | FILEMAP 格式通过时返回 valid 为 true |
-| nonartifact-paths | config 和 paths | 通过已安装 runner 验证产物目录，按原顺序返回其余路径 |
+When removing a producer with its paired test, add retirements to the original fragment. Use workflow fields kind, id, replacement and reason. Use script or project for the producer and test for the other row, both with null replacement. Registration checks the original fragment definitions, pairing and remaining candidate references against the fixed base. Collection preserves unresolved domains in input_selection.joint_retirements. Check both environments for active and replacement tests.
 
-`chrono-judge-registration classification-views-v1` 从 stdin 读取封存的 chrono-judge/v1 请求。它校验请求身份，按相同固定端点和历史转换规则解释登记，返回 request_id、base、candidate。每端的 endpoint 给出 workflow 路径、变更路径在 FILEMAP 的 surfaces 和 semantic_fields；documents 包含此次变更涉及的已解释登记文档，warning_code 取自本端工作流。mixed 可据此选择所需文档，外部文档仍从指定提交读取。登记拒绝返回原始 error，绑定 Git 的请求同时返回 git_facts。解码或传输失败退出 2。
+<a id="固定-git-树的-filemap-保留登记"></a>
+### Reserve files in a fixed Git tree
 
-`chrono-judge-registration capture-plan-v1` 接受 config（配置入口路径）、documents（调用方从固定提交读取的登记文档）。指定 unit 可捕获一个单元。对固定端点调用 collection-inputs-v1 后，可将该端点返回的输入 ID 数组传入 required。登记判官核对每个 ID，并只解析所选安装文件。unit 和 required 同时出现会退出 2。它执行登记校验并返回 effective_config、selection、schema 及该次捕获所需的输入 ID 集合 required。成功退出 0，未知单元或无效登记退出 2 并写出原错误。实际环境、文件和输出快照由 inputs 负责。 对已声明存在、固定 SHA-256 且同路径登记为工具的输入，若 `.chrono-harness/bin/` 下最后一级是树外普通发行文件的链接，返回 `installed_paths`，按输入 ID 给出本机通过摘要核对的文件地址。采集器用此地址读原件，输入登记和快照继续引用宿主内的逻辑位置。普通输入仍按原路径核对。
+FILEMAP v1 and v2 roots may declare `reserved_files`. Each row supplies selector, owner, surface, cost and edges, with optional verification as for ordinary files. Select one canonical repository-relative literal path such as `{"path":"dir/Solution.lean"}` or recursively match a literal suffix using `{"directory":"dir/Modules","suffix":".lean"}`.
 
-配置 v4 的 `present` 文件可设 `relative_to_sysroot`，包含 `tool`、`toolchain` 和 `target`，并登记 sysroot 相对 `location`、字节数 `length` 与 `sha256`。`tool` 指向宿主登记的 Verus，`verus` 和 `rust_verify` 须有同一工具的 `relative_to_tool` 摘要登记。独立的原生工具链可使用 `.chrono-harness/bin/rustc`，登记同一工具的 `rustc` 文件摘要。两个工具均登记 `--version`，可省略 `expected_version` 或设为 null。实测版本须与工具链一致，rustc 报告的发行号与工具链前缀相同，Verus 报告的本机平台和工具链与登记相同。声明精确版本时，实际输出去掉尾部空白后还须与声明一致。采集时核对安装文件属于所选 Rustup 工具链，并核对编译器实际报告的 sysroot 与目标库目录。采集者在请求中传入快照所用的 `inherited_environment`，包括以 `null` 表示的缺失值及凭据，然后按现有 `installed_paths` 读取成员并复核快照的长度与摘要。需要该成员时，登记判官以同一有效环境复核现役候选的 Verus 版本、sysroot 和目标库目录。路径必须位于该环境选定的 `$RUSTUP_HOME/toolchains/<toolchain>` 下，未设置 `RUSTUP_HOME` 时用 `$HOME/.rustup`。当前接纳 macOS ARM64 和 Linux x86-64 的本机 Rust 目标。历史快照仍使用原件的长度和摘要。
+Send `filemap-tree-view-v1` a JSON object containing the root path in path, fixed endpoint documents indexed by path in documents and Git mode strings indexed by path in tree. Success returns filemap and file_origins with exit 0. Replace reservations with concrete rows for matching regular blobs (100644 or 100755), preserving verification. Each generated row names the root and /reserved_files/<index> pointer. Consumers apply ordinary verification classification to each path. Missing files create no rows. Ordinary inventory checks cover unmatched paths.
 
-历史基线采集可调用 `baseline-capture-plan-v1`。调用方在 `capture` 中传入固定基线的采集请求，在 `release_toolchains` 中传入已核验发行归档的物理绝对目录。目录下按完整 Rust 工具链名存放文件。登记器从基线配置核对本机平台、编译器声明、启动文件和后端摘要，再逐项核对所选 sysroot 成员的长度与 SHA-256。候选端继续使用 `capture-plan-v1` 实测编译器。
+Reject selector overlaps with one another or literal root or fragment rows even when no file matches. Also reject matched symlinks (120000) and gitlinks (160000). Input or registration errors exit 2 on stderr. Reservations require explicit fixed trees. Hosts without reservations may use `filemap-view-v1`. For proof-only PRs the caller verifies a protected base and identical reservations on both sides. Normal owner maintenance can add declarations.
 
-使用平台选择器的 v4 macOS 配置可在 `present` 文件上登记 `sdk_alias`。登记平台与 SDK 名称（如 `MacOSX15.5.sdk`），`location`、`resolved` 和有序 `links[].path` 均相对于所选 SDK 的父目录，包含 SDK 名称。每个链接的 `target` 是同级名称。完整绝对路径的既有声明仍按其指定位置核验。`capture-plan-v1` 依据同一份 `inherited_environment`，用系统 `xcrun` 查找实际的 macOS SDK，核对选择结果及每级路径，只在 SDK 根和文件终点接纳登记的同级跳转。把相对路径展开到本轮所选的实际安装后，在 `sdk_aliases` 按输入 ID 返回 `{alias, sha256, length}`。登记核对 v3 blob 的别名与固定配置、平台一致，并重读 blob 验证摘要和长度。现役必需输入还重新核对 SDK 查找、路径链和最终文件字节。
+Both view commands also accept projects_path and config_path. Include the project root, selected platform configuration or standalone check recipe, root FILEMAP and all its fragments in documents from one Git endpoint. Receive merged projects and config for the requested paths alongside filemap and file_origins. Full registration uses each endpoint's configured paths. Project endpoints independently before comparison.
 
-同一 macOS 配置的 `present` 输入可用 `xcrun_tool: true`、`location: "clang"` 或 `"ld"` 和 `sha256` 登记 Xcode 工具。`capture-plan-v1` 以该次有效的 `DEVELOPER_DIR`、`SDKROOT` 运行系统 xcrun 的 `--no-cache --sdk macosx --find` 查询，核对返回文件的摘要，并在 `installed_paths` 返回实际路径。
+<a id="从条件定位登记文件"></a>
+### Trace criteria to registered files
 
-A selected Linux x86_64 v4 profile can declare a `present` input with `system_alias`, its original absolute `location`, `sha256` and byte `length`. The alias contains `platform: linux-x86_64`, the absolute regular-file endpoint `resolved` and the ordered `links`. Each link records its absolute `path` and literal `target`, which may be absolute or relative. Registration compares each directory and link with the actual lookup and returns `{alias, sha256, length}` by input ID in `system_aliases`. The v3 blob keeps that origin and live validation repeats the lookup.
+Send `criterion-bindings-v1` the same path, documents and tree plus repository (owner/name), commit (full lowercase OID) and bindings_path. Include that binding array and all root-directory fragments in documents. The caller verifies commit and original bytes.
 
-`collection-inputs-v1` 从标准输入读取 `config`、`base`、`candidate` 和 `selected`。两端的登记文档用路径到 JSON 对象的映射表示。命令按选中的测试返回两端收集所需的输入 ID，可选的 `unit` 将显式请求的候选单元加入所选单元，并将原分配和现分配投影到固定两端。省略或传 null 表示普通收集，未知单元退出 2。成功写出 `base` 和 `candidate` 数组，错误写入 stderr 并退出 2。
+In [criterion-bindings.json](.chrono-harness/criterion-bindings.json) use the product requirement ID and the content label after `:criterion:` in the corresponding English `chrono-spec graph` node. The query adds the commit. Copy path and owner from FILEMAP. Each row binds one file. Several criteria may share it.
 
-候选按 ID 和位置均已移除的旧基线本机指纹可省去现场采集。适用对象是绝对路径文件、SDK 别名和 Xcode 工具。已提供的快照仍核对端点和原件，符合旧声明的观测在原快照中保留为历史事实。单元和汇总的有效输入均排除这些退役项，即使本机仍恰好安装了旧文件。仓内文件、安装工具成员和固定 sysroot 成员仍按登记核对。
+| kind | Relation |
+| --- | --- |
+| document | references |
+| source | implements |
+| test or proof | checks |
+| host (consumer) | consumes |
 
-v4 宿主未依赖特定版本的功能时，工具可省略 `expected_version` 或填 null。执行方仍用已绑定的程序运行 `version_argv` 并保留实际输出。Git 事实工具须与请求绑定一致。迁移脚本执行和回放都核对版本查询和脚本进程，失败不能当成兼容。上文明确要求的 sysroot 工具链身份仍须核实。旧版配置继续要求精确版本。
+For effective rules use kind rule, requirement, criterion, rule ID in rule, source repository in repository and the chosen language's body digest in sha256. Also bind a file other than documentation for that criterion. Pass the same host's original `chrono-instructions rules --host-root . --trace` result as rules_trace. The caller verifies the originals and actual selection and guide digests.
 
-只为实际使用的功能声明最低版本。例如，脚本的操作 ID 为 `book.switch` 且调用 Git switch，可在它使用的工具上登记 `"version_requirements": [{"consumer":"book.switch","feature":"git switch","minimum":"2.23.0"}]`。数组非空，`consumer` 须是使用该工具的项目、脚本或准备输入操作 ID，Git 事实读取器用 `facts_git`。同一操作的同一功能只登记一次。使用支持 `tool-version-v1` 的 Runner 校验三段数字下限，执行时仅检查选中操作。若填了精确版本字符串，则继续匹配完整输出，不能同时声明功能下限。
+Registration checks source, language, selection and guide registrations, managed block currency, unique selected ID and digest. Each criterion consumes the host rule instance, which may be shared. Nodes retain catalog, selection and output information. Execution remains unknown. Check necessity against the guide and actual agent decisions. For Linux ARM64 release criteria read the workflow, received bytes and checksums. Filemap checks cross-repository edge type combinations with Registration's node types. Find external results in catalog evidence.
 
-`impact-views-v1` 供 FILEMAP 解释两个固定端点的登记。stdin 中的 `originals` 按基线、候选顺序给出两个按仓内路径索引的 UTF-8 原文表，保留换行和空白。`operation.mode` 为 `endpoints` 时提供 `base`、`candidate`、`config` 和可选的 `scheduling`。为 `request` 或 `collection` 时提供已封存的 `request`，收集时还可提供按原单元绑定的 `migration` 原件。
+Success returns chrono-concepts/v1 and exits 0. Pass the result file to `chrono-spec graph --fragment` with the same catalog revision to verify criteria. Use full criterion or rule IDs with --reverse to locate files, or a file node ID to locate criteria. Nodes refer to FILEMAP rows and edges to binding rows. Missing files, ownership mismatches and duplicates give locations on stderr and exit 2. The query reads no working tree, leaves test selection untouched and cannot establish test success.
 
-成功响应包含两个端点的配置、登记文档、原始 schema、节点定义、现役测试别名和调度冲突，以及已修复的基线歧义。执行请求还携带输入环境的判定和请求身份。FILEMAP 负责读取原文、计算 DELTA、图闭包及最终影响。登记工具仅在需要额外读取时返回自己的 Git 观察。注册拒绝通过请求响应的 `error` 或普通端点命令的 stderr 返回，解码与进程失败退出 2。
+<a id="对照变更两端"></a>
+### Compare endpoints
 
-FILEMAP、projects 和 workflow 共用按基线、候选顺序解释登记原文的路径；两端沿用同一配置，优先返回基线的解释错误。生产与独立证明约束这个顺序和结果，JSON 解释及真实提交绑定由下游核对。
+Only source bindings accept a nonempty trace. The implements edge preserves that contract. A changed contract counts as an endpoint difference. Consumers verify originals for supported contracts. Unknown contracts stay unknown.
 
-工作流判官调用 `workflow-views-v1`，传入封存请求和两个固定 Git 提交的原始登记文档。登记判官返回该请求对应的配置、方法、收集操作、有效输入和退役声明。语言、方法执行、旧成本及交付凭证由相应使用方核验。传入 `replay: true` 时只重检原登记绑定。两种请求均返回请求 ID、提交对及实际产生的 Git 观察。
+Pass criteria to criterion-bindings-v1 to enable per-criterion checks. The catalog reader supplies every ID as `product/requirement@commit:criterion:label` from this SPEC revision independently of bindings. To compare, supply one level of base containing the same repository's complete previous request including previous criteria. The current program checks both endpoints.
 
-`test-retirements-v1` 供 routes 核对本次涉及的退役测试。stdin 中的 `judge` 指定查询方，`retired_tests` 列出待核对的原测试 ID。`endpoints.mode` 为 `documents` 时传入 `config` 和按路径索引的 `base`、`candidate`。为 `collection` 时从候选检出执行，提供封存的 `request`，历史转换按需使用绑定原单元的 `migration`。stdout 的 `retirements` 按原测试 ID 返回替代测试、共同退役（`Ok: null`）或原始错误。`downstream` 指明是否有登记的后续判官，`request_id` 在收集时绑定请求，在文档模式为 null。端点或传输失败退出 2，错误写入 stderr。
+For removed criteria provide successors with full old ID in from, all new IDs in to, and reason. List multiple targets for a split, use several rows with one target for a merge and an empty array for retirement. These declarations establish identity only. Verify replacements separately.
 
-`execution-declarations-v1` 接受含 `filemap` 和 `projects` 的 JSON 对象。它验证完整的测试计划和各操作的限制，再输出 `plans` 映射及 `methods` 的判定。方法成功时 `Ok` 包含所有声明（含重名），失败时 `Err` 保留原始错误，供 routes 在执行单元归属检查后使用。计划不合法时退出 2 并把原因写入 stderr。
+Exit 2 for wrong repository or version, missing targets and duplicate dispositions. Even with exit 0 inspect coverage.gaps for affected full IDs. Missing files, stale bindings and missing dispositions leave independent paths readable. See base_gaps for historical gaps, added and removed for inventory changes and changed for renames or changed responsibilities. Documentation references alone create no execution obligation. Supply both endpoints in the actual direction of a subsequent switch.
 
-普通 routes 判官从原启动目录向 `route-views-v1` 提交原封存请求。登记判官按请求中的候选检出路径读取两个固定提交，解释历史转换，返回请求 ID、提交对及原 Git 观察。成功的 `result.Ok` 包含两端配置、FILEMAP、项目文档、登记视图及候选的计划、方法、测试操作、调度和可复用工具。登记拒绝保留在 `result.Err`。
+<a id="冻结契约"></a>
+## Freeze a contract
 
-routes 取得 FILEMAP 的退役测试后，可以用 `test-retirements-v1` 的 `view` 模式传入这个登记视图和配置路径。选定测试后向 `route-inputs-v1` 提供同一 `request`、`view` 和 `selected`，取得绑定请求 ID 的 `effective_inputs`。调用方负责原样传递已核验的视图。收集时按选中的执行单元核对保留输入，其他范围使用对应的原输入判法。请求、端点、登记摘要或上下文不符时拒绝。
-
-`configuration-edges-v1` 从标准输入读取固定端点的完整 `filemap` 和 `effective_config`。命令验证配置边登记，输出该配置需追加到 `project_edges` 的边数组。重复边或缺少必需的有效配置时退出 2。未登记配置边或选中其他配置时返回空数组。
-
-`scoped-execution-v1` 读取一个固定端点的 `filemap`、`projects` 和 `artifacts`。FILEMAP 可只提供 `schema_version`、`execution_plans`、`execution_scheduling` 和 `reference_syntax`。命令校验项目、计划限额、调度声明与引用语法，成功后输出与 `scoped-test-bindings-v1` 相同的绑定表。v1 使用宿主声明的计划。无效登记写入 stderr 并退出 2。
-
-`chrono-judge-registration classification-inputs-v1 SELECTOR` 从 stdin 接收封存的原生判官请求。它解释两个固定端点，将 DELTA、登记、前置 impact 和 costs 及其绑定传给调用者给出的绝对路径程序 `SELECTOR plan-classification-v1`。选择器返回两个端点所需的路径数组 `base`、`candidate` 和透传的 `context`。registration 只接受已声明且在对应 DELTA 端点存在的路径，优先使用解释后的登记文档，其余从对应提交读取。stdout 返回 runner judge-pipeline 的输入生产者响应，成功和业务失败均保留本次已执行的 Git 读取记录。
-
-projects 使用 `project-views-v1` 解释固定端点。标准输入提供封存的 `request`、两端按路径索引的 UTF-8 原文 `originals` 和是否在当前检出核验输入的 `validate_inputs`。输出以请求 ID 和提交对绑定登记视图、实际配置路径、配对归属、测试操作及退役声明。顶层 `filemap` 和 `projects` 包含选定端点合并宿主 FILEMAP 分片后的登记。Projects 从 `projects` 读取项目和脚本的方法，原始项目文档可从 `view.candidate` 核对。历史转换产生的 Git 观察随结果返回。登记错误保留在 `error`。
-
-平台选择器的 `chrono-registration-view/v2` 保留完整的候选登记。没有历史转换时，`base_from_candidate` 可以逐路径引用两端相同的文档值，`base` 保留基线特有或有变动的文档。读取器在固定两端的登记快照上核对还原值、提交、入口与实际平台配置。历史转换保留独立的原件和回执。
-
-在选定平台的普通单元中，Registration 输出 `chrono-registration-view/v3`。Filemap 和 Routes 可以按原样转交该视图。Routes 直接读取候选判官登记，Projects 读取候选平台配置和判官登记。`candidate` 保留这两份文档以及合并分片前的项目原文，供读取器复核。其余文档来自 `binding` 指定的两个 Git 提交；读取器逐端恢复原入口和平台选择，核对登记摘要及三份内嵌文档，并拒绝缺失原件或不一致的绑定。跨平台汇总使用原单元的已绑定平台。历史转换与已留存的 v2 视图仍按各自的原件复核。
-
-`project-evidence-v1` 接收原 `request`、已解释的 `view` 和 `evidence`。`live` 模式在执行后复核现场输入，`retained` 从调用方提供的产物映射和可选运输位置读取原件，`unit` 核对原登记视图后将有效输入投影到单元。同平台 Projects 汇总可以在 `unit` 模式的 `evidence` 中传 `include_impact: true`。响应另含 `commits` 和 `impact_views`，用从 Git 复核的原单元两端登记、修复的歧义和有效环境重建 Filemap 库存。单元请求、提交对和候选入口环境必须相符。成功返回请求 ID 和有效输入，失败写入标准错误并退出 2。`check-project-registry-v1` 接收独立的项目登记文档，调用相同的结构校验，成功返回 JSON null。
-
-跨平台汇总使用 `native-unit-view-v1`。在汇总检出内传入原生单元的 `request`、Registration 原件 `supplied_view`、报告中的 `effective_inputs`、CI 已核实的 `source_selection` 与 `source_binding`，以及原件清单 `artifacts` 和可空的 `transport`。Runner 从固定的 base 与 candidate 提交重读该单元的登记。Registration 核对原视图、历史转换及输入文件，返回原请求 ID、提交对和已验证的有效输入。Filemap 请求 `projection: "impact"`，获取两端节点、归属与有效环境。Projects 请求 `projection: "projects"`，从响应的 `view.projects` 读取合并后的项目和脚本，并取得同一原件对应的 `impact_views`。
-
-CI 向 `check-documents-v1` 的 stdin 提交 JSON，`entry` 为登记入口，`documents` 按路径提供该 Git 端点的文档。程序核验所有登记后向 stdout 写入选中的有效配置路径（JSON 字符串），退出 0。输入或登记有误时向 stderr 写入原因并退出 2。
-
-scoped CI 使用 `ci-transition-v1` 处理两个固定提交之间的登记变更。stdin 的 `config` 是登记入口，`base` 与 `candidate` 为完整提交 ID，`documents` 按基线、候选顺序提供以路径为键的登记文档，`retired` 仅列出本次选中的已移除测试。声明调度传入 `"mode":"schedule"`，现场执行传入 `"mode":{"execute":{"environment":{...}}}`。绑定 Git 的调用方先校验固定候选配置，再用 `git.config` 和不含进程列表的 `git.git_facts` 声明读取条件。历史文件按需读取，调度遇到必须执行的历史转换时拒绝。
-
-stdout 返回 `previous`、`candidate`、本次额外产生的 `git_facts` 和 `result`。成功的 `Ok` 提供候选工具声明、转换及可复用工具，并逐项给出所选退役测试的替代关系、原定义及原成本。登记拒绝保留在 `Err`。两种业务结果都退出 0，输入解码或传输失败退出 2。
-
-完整 CI 调度向 `ci-transition-v1` 提交 `"mode":"full-schedule"` 和空的 `retired`。程序返回两端按登记选定的配置、FILEMAP 和项目，以及候选测试的全部操作绑定。调度需要历史解码器时保留原来的拒绝结果。
-
-完整 CI 收集向 `impact-views-v1` 提交 `operation.mode=ci-collection`、封存的 `request` 及两端保留确切 UTF-8 字节的 `originals`。响应以 `commits` 和 `request_id` 绑定请求。`outcome.ready` 提供相同的计划输入，`outcome.error` 保留登记错误。只有历史转换需要原报告时，`outcome.needed` 才列出单元。调用方取得这些原件后使用同一请求和端点文档，并在 `operation.migration` 中提供 `units` 与 `originals` 清单。收集按所选单元重新核验原报告与转换记录。
-
-`scoped-startup-v1` 接受与 `scoped-execution-v1` 相同的单端点输入，供启用启动消费合同的 CI 使用。`bindings` 保留原绑定表，`startup` 中的 `methods`、`plans`、`owners` 分别给出方法的所有者、工具和参数，计划的操作，以及测试的所有者。三项各有独立的成功或错误结果，CI 在实际需要该项时使用。
-
-仅当 scoped 调度声明变更时，CI 向 `scheduling-tests-v1` 提交两个端点。每端含 `scheduling` 和按测试 ID 给出的 `operations` 数组映射。全局调度参数变更时返回两端所有计划中的测试。局部资源或输出声明变更时返回直接受影响的测试，以及在任一端点上与变更操作争用资源或输出的测试。
-
-处理封存请求的影响、项目和工作流查询时，registration 使用 PATH 中已安装的 runner 打开一次 `git-facts-v1` 会话。会话按请求核对 Git 绑定，历史解码读取两个固定提交的原字节并检查候选检出。调用者会收到实际 Git 进程记录。完整 CI 收集只在历史解码需要读 Git 时打开会话。
-
-常规登记与首次登记通过已安装的 runner 读取实际检出根、固定提交的树和登记原件。常规登记核对基线到候选的 DELTA。首次登记核对候选没有父提交。两种检查通过 runner 的 `judge-evidence-v1` 接口核验判官可执行文件的 SHA-256。首次盘点还核对返回的绝对路径与正在运行的登记判官一致。工作树外安装的判官可通过宿主的 `.chrono-harness/bin/<命令名>` 相对入口绑定。两种检查均核对登记原字节与解码值，并将绑定的 Git 观察写回判官响应。路由、文件映射、分类和收集时的测试退役查询也通过此接口读取封存请求的端点。
-
-## 本地检查产物
-
-本仓的单元和汇总检查在各自的业务目录发布原件。判官读回本次 Verus 编译库及依赖文件后，成功的操作会释放这两份文件。检查报告的保留窗口为 24 小时，需要长期保存的报告及其引用原件须在窗口内按相对路径转存，并在检出外读回。
-
-运行 `mise run harness-maintain-checks` 可执行一轮本仓的检查产物维护。已到期的成功报告在读取和交付义务结束后释放，后续维护轮次回收失去引用的原件。没有业务事件或显式维护时，到期的文件会继续占用磁盘。
-
-projects v2 的专属测试可以用 `assertion_helpers` 将自己负责的某个测试身份绑定到承担断言的操作。例如 `{"test:word_count_test":["words.check-result"]}`。每条绑定需要该测试行拥有的明确测试身份，以及非空、无重复的操作 ID 列表。执行计划及操作原件由采用此字段的 projects 判官核对。
-
-有效输入证据保留配置选定的 `chrono-effective-inputs/v1` 或 `v2`。新生产者设置 `identity_schema: "chrono-effective-input-identity/v2"`，身份是对三项数组 `[identity_schema, schema, endpoints]` 做 RFC 8785 JCS 后的 SHA-256。文件长度从 0 到 9007199254740991 使用 JSON 整数，更大的 u64 使用无前导零的十进制字符串。收集和项目投影先核对原身份，再为筛选后的端点计算同版本的身份。清单中没有 `identity_schema` 时，读取器按旧版 JCS 验证安全范围内的长度。超出该范围的旧记录需要用原始留存输入重新生成。
-
-FILEMAP 的计划和逐操作 `timeout_seconds` 可直接读取正 u64 整数。大于 9007199254740991 的值也可登记为无前导零的十进制字符串，用于需要 JCS 登记摘要的本地 worktree。更换文件中的表示后，请从固定源重新生成计划和回执。
-
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list judge-registration` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
-
-## FILEMAP 分片 / FILEMAP fragments
-
-在 `.chrono-harness/` 下放入 `filemap.template.json` 和 `filemap.project.json`，每个文件使用 `{"files": [...]}`。运行 `chrono-judge-registration filemap .chrono-harness/FILEMAP.json` 即可读到合并后的文件行。工具先读根表，再按文件名顺序读取同目录的 `filemap.*.json`。保存后再次运行即可看到修改。
-
-Place files such as `filemap.template.json` and `filemap.project.json` beside the root FILEMAP. Each contains a `files` array. Run the command above from the project directory to read the current files. Root rows come first, followed by matching siblings in filename order. Duplicate registrations identify both source locations.
-
-派生仓库可在同一分片维护自己的验证。除必填的 `files` 外，`execution_plans`、`project_edges` 和 `test_costs` 使用根 FILEMAP 的格式。分片可用 `project_edges` 将自己声明的脚本连到专属测试。起点、种类和终点均相同的边重复登记时，错误列出两处来源。`owners`、`projects` 和 `scripts` 使用项目登记的数组格式；每个项目或脚本连同其 actions 一起登记。验证根在文件行的 `verification.roots` 中指定操作和路径，验证操作的 `argv` 和 `output_contract` 由相应 action 提供。由 runner 执行操作并核验编译器实际读取的输入。
-
-宿主启用执行单元时，分片可用 `"unit_tests":{"book":["test:chair44-tests"]}` 将本分片的计划追加到现有的 `book` 单元。完整宿主在所选平台配置的 `execution_units.units` 登记单元。独立宿主在 `canonical_check.profile` 指定的 `chrono-ci-check/v3` 配方的 `policy.units` 登记单元。调用方提供同一固定端点的配方原件。每个测试只分配一次。根表和分片的计划、测试成本、所有者、项目、脚本、操作、测试绑定或单元归属冲突时，错误包含两处文件路径和 JSON 指针。
-
-为自己的测试登记外部输入时，在定义该 `execution_plans` 的同一分片加入 `test_input_closure`。对象中的 `bindings` 和 `coverage` 使用平台配置的格式。每个 `coverage.required` 列明该测试使用的域，每个域对应一行 `coverage.rows`。已绑定的输入须指向宿主登记的 `tool:`、`input:` 或 `environment:` 节点，并在 `project_edges` 明确连接到该测试。书稿、脚本和数据文件沿用 FILEMAP 文件边。工具的版本声明只能支持该工具的身份，运行时库与下载内容分别按实际证据登记。未知输入填写 `state: "unresolved"`、空绑定及具体原因。判官将该原因计入本端未解决项，选中该测试时报告失败。
-
-分片的生产者和配对测试一起移出宿主时，在原 `filemap.*.json` 中添加 `retirements` 数组。每行沿用 workflow 的 `kind`、`id`、`replacement`、`reason`。生产者填 `script` 或 `project`，测试填 `test`，两行 `replacement` 都为 `null`。判官按固定基线核对原分片的定义、配对和候选的剩余引用。汇总在 `input_selection.joint_retirements` 留下旧测试的未决域，现役或替代测试仍核对双端运行环境。
-
-平台配置须使用 v4 的 `selected-tests`。基线和候选分别读取自身 Git 原件。已有计划缺覆盖时，先在旧入口支持的基线配置补上实际声明，验收并合入默认分支。安装支持分片的版本时，再把同一组声明移入项目分片。宿主定义的 plan、绑定 ID 及覆盖消费者必须有唯一来源。
-
-### 从条件定位登记文件
-
-`chrono-judge-registration criterion-bindings-v1` 从标准输入读一个 JSON 对象。调用方从同一固定 Git 提交提供 `filemap-tree-view-v1` 的 `path`、`documents` 和 `tree`，另填 `repository`（组织名/仓名）、`commit`（完整小写 OID）与 `bindings_path`。把该路径的绑定数组和根表所在目录的全部 FILEMAP 分片也放进 `documents`。调用方负责核实提交和原始字节。
-
-本仓用 [criterion-bindings.json](.chrono-harness/criterion-bindings.json) 连接验收条件及其实际登记文件。每行的 `requirement` 填本产品条款 ID，`criterion` 填 `chrono-spec graph` 中该条件节点的 `:criterion:` 之后的内容标签。查询时自动加上本次提交。按 FILEMAP 填写 `path` 和 `owner`。用 `kind` 显式声明 document、source、test、proof 或 host（使用方），依次产生 references、implements、checks、checks 或 consumes。每项声明指向一个文件，同一文件可以对应多个条件。
-
-核实需求终点时，宿主指南把生效规则交给执行任务的 agent。这类条件按指南与实际决定核对，单独执行登记器无法证明用户的需求。Linux ARM64 发行条件需回读发行工作流、实收字节与校验和。跨仓边的类型组合由 FILEMAP 判官核对，登记器提供节点类型。相应外部结果从产品目录的 `evidence` 定位。
-
-连接生效规则时，在绑定数组中为每个适用条件添加一条 `kind` 为 `rule` 的记录。沿用 `requirement` 和 `criterion`，另填 `rule`（规则 ID）、`repository`（规则来源仓）和 `sha256`（该语言的规则正文摘要）。同一条件还须有至少一个非文档的文件绑定。调用方把同一宿主的 `chrono-instructions rules --host-root . --trace` 原结果放入输入的 `rules_trace`，负责核实原件以及选择文件、指南的实收摘要。
-
-登记器核对规则来源和语言、选择与指南的文件登记、受管块是否当前、同一 ID 是否唯一且已选中、摘要是否匹配。每项条件通过 `consumes` 指向宿主中的规则实例。多个条件可共用一个实例。节点保留规则目录、选择和输出信息，实际执行状态仍为 `unknown`。
-
-成功退出 0，标准输出为 `chrono-concepts/v1`。把结果作为 `chrono-spec graph --fragment` 的参数，在同一版本目录中核对条件存在。按规则或条件的完整 ID 加 `--reverse` 可回查相应文件，按文件节点 ID 可查对应条件。文件节点来源指向 FILEMAP 行，边来源指向绑定行。缺文件、错误归属或重复登记退出 2 并在标准错误标注位置。该查询不读取工作树，不修改选测依据，也不证明测试已通过。
-
-`filemap-view-v1` 和 `filemap-tree-view-v1` 均可额外接收 `projects_path`、`config_path`。调用方把同一 Git 端点的项目根、选定的平台配置或独立检查配方、根 FILEMAP 和该目录的分片都放入 `documents`。返回值按所请求的路径包含合并后的 `projects`、`config`，以及现有的 `filemap` 和 `file_origins`。完整的登记入口使用本端配置指定的路径。基线和候选各自投影，再比较两端。
-
-### 对照变更两端
-
-仅 `kind` 为 `source` 的绑定可选填非空字符串 `trace`。对应的 implements 边保留合同原值。合同变更计入该条件的端点差异。登记器不判定运行事实，使用方按已支持的合同核验实际原件，未知合同保持未知。
-
-在同一个 `criterion-bindings-v1` 输入中提供 `criteria` 数组，启用逐条件核对。由目录读取者从这个版本的 SPEC 提供全部条件的完整 ID，格式是 `产品名/条款@提交:criterion:内容标签`。不能从已登记的绑定反推清单。需要比较时，`base` 放同一仓的完整旧查询输入，也含旧版 `criteria`。只能提供一层。查询器用本次程序分别核验两端数据。
-
-移除条件时，`successors` 数组提供每项旧条件的处置。每行的 `from` 是完整旧 ID，`to` 列出全部新 ID，`reason` 给出处置依据。拆分列出多个新 ID，合并则多行指向同一新 ID，退役时显式给空数组。这些声明只能核对身份，不能证明替代实现已通过验收。
-
-清单与仓库或版本不符、处置目标不存在、同一旧条件重复制定处置时退出 2。输入可解读时退出 0，调用方必须检查 `coverage.gaps` 中各完整条件 ID 的诊断。缺文件、失效绑定和缺处置等只影响相关项。独立路径仍可读。历史缺口在 `base_gaps`，新增和删除在 `added` 与 `removed`。有效端点改名或职责变化在 `changed`。文档引用单独变化不新增执行义务。重新切换版本时按实际方向提交两端。
-
-## 冻结契约
-
-宿主可以在 FILEMAP v1 或 v2 根表增加可选的 `contract_freeze` 数组。每行选择一个已登记的普通文件，或该文件中一个 SPEC v2 条款。路径相对宿主根目录。目标可以登记在分片里。下面展示根表中的一个字段。
+In the FILEMAP v1 or v2 root, select a registered regular file or one SPEC v2 requirement in it. Paths are relative to the host root and may name targets registered in fragments.
 
 ```json
 {
@@ -190,24 +92,153 @@ Place files such as `filemap.template.json` and `filemap.project.json` beside th
 }
 ```
 
-在使用支持该字段的登记判官和固定两端登记的宿主运行原有检查。首次加入时，判官核对候选中的目标存在且唯一。声明进入基线后，普通文件按 Git 模式和对象 ID 比较。指定条款时检查文件模式、目录归属、条款 ID、`behavior`、`acceptance` 和 `requires`。数组顺序计入比较。改其他条款、补证据或调整 JSON 缩进不影响选定条款。删除、改名、移走声明和同次解冻并改写均会失败。按路径和条款 ID 查看 `E_CONTRACT_FREEZE` 诊断。登记格式错误在读取 FILEMAP 时报告。
+Run the existing host check with a supporting judge and both endpoints fixed. A new declaration requires one unique candidate target. Once in the base, compare whole files by Git mode and object ID. For requirements compare file mode, catalog ownership, requirement ID, behavior, acceptance and requires, including array order. Other requirements, evidence and indentation may change. Deleting, renaming, moving the declaration or rewriting during thaw fails with E_CONTRACT_FREEZE and the affected path and ID. Malformed declarations fail when FILEMAP is read.
 
-需要演进时，给同一行加上 `"thaw": {"reason": "拆分返回值", "impact": "读取方需改取两个字段"}`，保留契约原文。原因和影响均须为非空文本。等这次变更单独合入，确认下一次检查以含有解冻记录的提交为基线，再迁移实现、使用方和测试。删除 `thaw` 即可在本次迁移中重新冻结，退役时移除整行。保留原样的 `thaw` 表示继续解冻。两个提交放进同一个 PR 时，判官仍按 PR 的两个端点判断。
+To thaw, keep the contract intact and add `"thaw":{"reason":"Split the return value","impact":"Readers must consume two fields"}` to the same row. Both strings must be nonempty. Merge separately. Verify the next check uses a base containing that record, then migrate implementation, consumers and tests. Remove thaw during migration to refreeze, remove the row to retire or leave thaw unchanged to stay unfrozen. Two commits in one PR still compare only PR endpoints.
 
-完整登记转换和调用 `ci-transition-v1` 的检查由当前判官读取固定 Git 输入。未声明冻结时不为此读取 Git。仅查看 FILEMAP 或查询 SPEC 无法执行两端比较。该检查约束登记的内容，无法鉴别解冻理由是否属实，也无法证明实现符合预期，仍须运行行为测试。登记判官拒绝冻结根表自身，以便写入解冻声明。
+Full registration transitions and ci-transition-v1 use the current judge on fixed Git inputs. Without freezes there are no extra Git reads. Listing FILEMAP or querying SPEC alone cannot compare endpoints. The check cannot establish that the thaw rationale is true or that behavior is correct. Run behavioral tests. Keep the root table unfrozen so it can carry thaw declarations.
 
-## Rust 生产函数的契约
+<a id="rust-生产函数的契约"></a>
+## Check Rust production contracts
 
-在采用逐函数检查的项目中，将 `chrono-judge-registration rust-contracts .chrono-harness/config.json` 登记到首次启用和登记变更的测试计划。在命令末尾加上生产项目或脚本 ID，供该单元的日常测试计划使用。两种调用均从仓库根读取候选源码。生产源码的测试边须能选到本单元的证明计划和契约检查操作。
+Register `chrono-judge-registration rust-contracts .chrono-harness/config.json` in initial adoption and registry change plans. Append a production project or script ID for that unit's regular plan. Both commands read candidate sources from the repository root. Test edges from production files must reach the unit's proof plan and contract check.
 
-在实际生产函数上用 `#[cfg_attr(verus_keep_ghost, verus_spec(...))]` 或 `verus! { ... }` 声明后置条件。仅负责外部调用或协议转发的函数可以用紧邻声明的 `// verus-boundary <sha256> <理由>` 说明边界。诊断会提供重现该声明所需的函数位置和摘要。修改函数后应先核对它仍符合所述边界。宿主通过正常的 `chrono-harness check` 执行登记的 `--no-cheating --no-external-by-default` 整根证明，由外部 I/O 行为测试核对调用结果。
+Use `#[cfg_attr(verus_keep_ghost, verus_spec(...))]` or `verus! { ... }` for postconditions on the actual function. For functions limited to external calls or protocol forwarding, put `// verus-boundary <sha256> <reason>` immediately before the declaration. Diagnostics identify function and digest. Recheck the boundary after editing. Normal `chrono-harness check` runs registered whole-root proofs with `--no-cheating --no-external-by-default`. External I/O behavior tests check call results. The CLI exits 1 for reported contract violations and 2 for invocation errors.
 
-## 固定 Git 树的 FILEMAP 保留登记
+## Query reference
 
-宿主可在 FILEMAP v1 或 v2 根文档中添加 `reserved_files` 数组。每行填写 `selector`、`owner`、`surface`、`cost` 和 `edges`，也可填写普通文件行的 `verification`。选择器使用 `{"path":"dir/Solution.lean"}` 或 `{"directory":"dir/Modules","suffix":".lean"}`。路径是规范的仓库相对字面路径。目录选择器递归匹配该目录内具有指定字面后缀的文件。
+The installed execution-methods and test-owners queries accept stdin directly. Full host checks need the pinned Runner and Routes executables on PATH. Runner's record-command-v1 returns original process records for decoders and classification selectors. Routes verifies units through check-unit-assignments-v1. Install Diagnostics for rolling logs.
 
-调用 `chrono-judge-registration filemap-tree-view-v1` 时，将 `{"path":ROOT,"documents":DOCUMENTS,"tree":TREE}` 作为 JSON 写入 stdin。`path` 是根 FILEMAP 的路径，`documents` 是同一固定端点按路径索引的登记文档，`tree` 是该端点 Git 树中按路径索引的模式字符串。成功退出 0 并输出 `filemap` 与 `file_origins`。结果用匹配的常规 blob（`100644` 或 `100755`）生成具体文件行，移除 `reserved_files`，并为生成的行记录根文档路径和 `/reserved_files/<index>` 指针。生成的行原样保留声明中的 `verification`，使用方针对具体路径执行普通文件行的验证分类检查。未出现的文件不生成行，未命中的路径仍由常规清单检查处理。
+### Projects and worktrees
 
-选择器彼此重叠或与根表及分片中的字面行重叠时，即使没有匹配文件也会拒绝。匹配到符号链接（`120000`）或 gitlink（`160000`）也会拒绝。输入或登记错误写入 stderr 并退出 2。保留登记仅在提供固定 Git 树的入口生效。未采用保留登记的宿主可继续使用 `filemap-view-v1`。
+- `execution-methods` reads a projects and scripts registry up to 64 MiB. It maps each operation ID to all declarations, including owner, operation, tool, argv and registered output_contract. Keep duplicate declarations so release recipes can detect ambiguity. Reading, parsing, registration and writing errors go to stderr with exit 2.
+- `test-owners` validates the same input using test binding rules. `test-bindings-v1` indexes every owner, action and operation binding by test ID. CI runs registered terminal operations and connects affected tests to owners. `scoped-test-bindings-v1` uses the same shapes. It validates the full v2 schema first and uses scoped CI binding rules for v1.
+- `execution-declarations-v1` reads filemap and projects. It validates full plans and per-operation limits, then returns plans and a methods decision. Ok retains all declarations including duplicates. Err preserves errors for Routes after checking unit ownership. Invalid plans exit 2.
+- `configuration-edges-v1` reads complete filemap and effective_config for one endpoint. It validates configuration edges and returns an array to append to project_edges, empty for no declarations or a different selection. Duplicate edges or missing required effective configuration exit 2.
 
-仅提交证明的 PR 由调用方核对受保护的基线和两端的保留声明一致。普通所有者维护可新增保留声明。
+For `worktree-inputs-v1` send a JSON object. Worktree supplies data it already read and retains its Git receipts. Success returns JSON and exits 0. Rejection explains why on stderr and exits 2.
+
+| operation | Input | Output |
+| --- | --- | --- |
+| snapshot | entry and fixed documents by path, plus Git modes by path in tree for reserved_files at the same commit | effective_config path and selected filemap after full validation |
+| custody-config | config | filemap_path after host configuration validation |
+| custody-filemap | filemap | valid set to true after format validation |
+| nonartifact-paths | config and paths | Runner checks artifact directories and returns remaining paths in order |
+
+### Plan snapshot capture
+
+`input-profile-v1` reads config and inspect_execution_units. It returns credential_environment names and, on request, verified has_execution_units. Inputs uses these to omit credentials and decide whether to project per unit.
+
+`collection-inputs-v1` reads config, base, candidate and selected. Both endpoints map paths to registry documents. Return required input IDs as base and candidate arrays. The optional unit adds an explicitly requested candidate unit and projects previous and current assignments onto both endpoints. Omission or null requests ordinary collection. Unknown units exit 2.
+
+`capture-plan-v1` accepts a configuration path in config and fixed registration documents in documents. Supply unit for one unit or pass an endpoint's IDs from collection-inputs-v1 in required. Registration checks every ID and resolves only selected installed files. Both options together, invalid registries and unknown units exit 2. Success returns effective_config, selection, schema and required. Inputs captures actual environment and files and publishes the snapshot.
+
+A present SHA-256-pinned input registered as a tool at the same path may end in a link under `.chrono-harness/bin/` to an external regular release file. The plan returns its digest-verified local path in installed_paths by ID. Capture reads it while registration and snapshots retain the logical host location. Ordinary inputs use their original paths.
+
+Retired native base fingerprints can skip live capture if the candidate removes both ID and location. This applies to absolute files, SDK aliases and Xcode tools. Still check supplied snapshots against endpoints and originals. Keep observations matching historical declarations in the original snapshot. Unit and collection effective inputs exclude retired entries even if still installed. Continue checking repository files, installed tool members and pinned sysroot members.
+
+### Tool versions and platform files
+
+In v4, omit expected_version or set it to null when no feature requires an exact version. Run version_argv on the bound executable and keep real output. Bind Git facts consistently with the request. Migration execution and replay both check the version probe and script process. A failed probe cannot establish compatibility. Keep required sysroot identities. Earlier configurations require exact versions.
+
+For a real feature dependency such as book.switch using git switch, declare `"version_requirements":[{"consumer":"book.switch","feature":"git switch","minimum":"2.23.0"}]` on that tool. Use a nonempty array with the project, script or input preparation operation ID, or facts_git for Git facts. Declare a feature once per operation. Runner with tool-version-v1 checks three-part numeric minimums for selected operations only. Exact strings require full output matching and exclude minimum requirements.
+
+**Rust sysroots.** A v4 present file may declare relative_to_sysroot containing tool, toolchain and target, with sysroot-relative location, length and sha256. For registered Verus, register relative_to_tool digests for verus and rust_verify on that tool. A standalone native toolchain can instead use `.chrono-harness/bin/rustc` with the rustc file digest on that tool. Register --version in either case. Verify the rustc release against the toolchain prefix or the Verus native platform and toolchain against registration. If expected_version is present and non-null, also match actual output after trimming trailing whitespace.
+
+Capture verifies files belong to the selected Rustup toolchain and checks the compiler-reported sysroot and target library directory. Pass the same inherited_environment as the snapshot, with missing values and credentials represented by null. Read installed_paths and verify length and digest. For required members recheck the live candidate version and directories in that environment. Restrict paths to `$RUSTUP_HOME/toolchains/<toolchain>`, defaulting RUSTUP_HOME to `$HOME/.rustup`. Supported native Rust targets are macOS ARM64 and Linux x86-64. Check historical lengths and digests against originals.
+
+For `baseline-capture-plan-v1`, put the fixed base request in capture and the physical absolute directory of verified release archives in release_toolchains. Use full Rust toolchain names for subdirectories. Check native platform, compiler declarations, launch files and backend digests against the base configuration before checking each selected sysroot length and SHA-256. Probe the candidate compiler with capture-plan-v1.
+
+**macOS.** A selected v4 present file may use sdk_alias with platform and SDK name such as MacOSX15.5.sdk. Resolve location, resolved and ordered links[].path relative to the selected SDK parent, including the SDK name. Each link target is a sibling name. Check absolute declarations at their specified paths. With the same inherited_environment, capture-plan-v1 uses system xcrun to locate the SDK. Check every component and permit registered sibling jumps only at SDK roots and file endpoints. Expand paths to actual installations and return `{alias, sha256, length}` per input ID in sdk_aliases. Verify v3 blob aliases against pinned configuration and platform. Reread blobs for length and digest. For required live inputs recheck SDK selection, links and final bytes.
+
+For Xcode tools declare xcrun_tool true, location clang or ld and sha256. Run system xcrun with `--no-cache --sdk macosx --find` under the effective DEVELOPER_DIR and SDKROOT, verify the digest and return actual paths in installed_paths.
+
+**Linux.** A selected Linux x86_64 v4 present file may declare system_alias, original absolute location, sha256 and length. The alias contains platform linux-x86_64, absolute regular file endpoint resolved and ordered links. Each link records absolute path and literal absolute or relative target. Compare every directory and link with actual lookup and return `{alias, sha256, length}` by ID in system_aliases. The v3 blob preserves the origin. Live validation repeats lookup.
+
+### Interpret fixed views
+
+Filemap, Projects and Workflow share the same base-first interpreter. Use one configuration for both ends and prefer the base error. Production and independent proofs constrain order and results. Downstream verifies JSON interpretation and actual commit bindings.
+
+- `filemap-views` checks both endpoints of a sealed chrono-judge/v1 request with historical transitions and existing view bindings. Cost receives request_id, base and candidate with FILEMAP path, interpreted document and node IDs. Rejection carries request_id and original error. With Git observation both outcomes include git_facts. Read, decode and write failures exit 2.
+- `classification-views-v1` validates identity and interprets the same sealed endpoints and historical conversions. Each endpoint reports workflow path and changed FILEMAP surfaces and semantic_fields. The documents contain relevant interpreted registries and warning_code comes from that workflow. Mixed reads other documents from the specified commits. Responses bind request_id, base and candidate, preserving original error on rejection and git_facts when bound. Decode or transport errors exit 2.
+- `classification-inputs-v1 SELECTOR` reads a sealed native request. It passes DELTA, registration, prior impact and costs with bindings to the absolute program `SELECTOR plan-classification-v1`. The selector returns base and candidate path arrays and context for forwarding. Accept only declared paths present on that DELTA side. Prefer interpreted registries, otherwise read the corresponding commit. Return Runner's judge-pipeline input producer response with completed Git reads on success or business failure.
+- `impact-views-v1` reads originals as two path-indexed UTF-8 maps in base then candidate order. Preserve whitespace and newlines. For operation.mode endpoints supply base, candidate, config and optional scheduling. For request or collection pass the sealed request, optionally including migration originals bound to the original units for collection. Receive both configurations, registry documents, original schemas, node definitions, active test aliases, scheduling conflicts and repaired base ambiguities. Execution requests also carry environment decisions and identity. Filemap reads originals and computes DELTA, graph closure and impact. Registration returns Git observations only for additional reads. Rejections use request error or endpoint stderr. Decode or process failures exit 2.
+- `workflow-views-v1` reads a sealed request and original registry documents at both commits. Workflow receives configuration, methods, collection operations, effective inputs and retirement declarations. Consumers check language, execution, previous cost and delivery receipts. With replay true recheck only original registration bindings. Both forms return request ID, commit pair and actual Git observations.
+
+### Routes and retirements
+
+`route-views-v1` takes the original sealed request from the initial launch directory. Registration reads both commits in the requested candidate checkout and interprets historical conversions. Return request ID, commit pair and original Git observations. result.Ok includes configurations, FILEMAPs, projects, registration views and candidate plans, methods, test operations, scheduling and reusable tools. result.Err retains registration refusals.
+
+`test-retirements-v1` reads the querying judge and retired_tests IDs. With endpoints.mode documents supply config and path-indexed base and candidate. For collection run in the candidate checkout with a sealed request and migration bound to the original unit as needed. Routes can use view mode with the registration view and config path after obtaining retired tests from Filemap. The retirements map returns replacements, joint retirement (`Ok: null`) or the original error per old test ID. downstream indicates a registered subsequent judge. request_id is bound for collection and null in document mode. Endpoint or transport errors exit 2 on stderr.
+
+After selection send unchanged request, view and selected to `route-inputs-v1` for effective_inputs bound to the request ID. Collection validates retained inputs for selected execution units. Other scopes use their original input rules. Reject mismatched requests, endpoints, registry digests or context.
+
+### Projects and cross-platform collection
+
+`project-views-v1` reads a sealed request, UTF-8 originals by path at both endpoints and validate_inputs for live checkout checks. Request ID and commits bind views, actual configuration paths, pairing, test operations and retirements. Top-level filemap and projects contain merged fragments for the selected endpoint. Read project and script methods from projects and original documents from view.candidate. Return Git observations for historical conversion and preserve registry failures in error.
+
+Platform selector chrono-registration-view/v2 keeps a full candidate. Without historical conversion, base_from_candidate can reference identical document values by path. Keep unique and changed documents in base. Check reconstruction, commits, entry and selected platform configuration against both fixed snapshots. Keep separate originals and receipts for historical conversions.
+
+Ordinary units on a selected platform emit chrono-registration-view/v3. Filemap and Routes may forward it unchanged. Routes reads candidate judges. Projects reads candidate platform configuration and judges. The candidate retains these documents and pre-merge project originals. Restore other documents from the Git commits in binding. Check original entries, platform selection, digests and the three embedded documents. Reject missing originals or inconsistent bindings. Cross-platform collection uses the original unit's bound platform. Recheck conversions and retained v2 views against their own originals.
+
+`project-evidence-v1` reads original request, interpreted view and evidence. Live mode rechecks inputs after execution. Retained mode reads caller artifact maps and optional transport. Unit mode verifies the original view and projects effective inputs. For same-platform Projects collection, set include_impact true in unit evidence to receive commits and impact_views. Rebuild Filemap inventory from Git-verified unit registrations at both endpoints, resolved ambiguities and effective environment. Require matching unit request, commits and candidate entry environment. Success returns request ID and effective inputs. Failure exits 2 on stderr. `check-project-registry-v1` applies the same structural validation to one projects document and returns JSON null.
+
+For `native-unit-view-v1` in a cross-platform collection checkout, pass native request, original supplied_view, reported effective_inputs, CI-verified source_selection and source_binding, artifacts and nullable transport. Runner rereads both fixed commits. Registration checks the original view, historical conversions and input files and returns original request ID, commit pair and verified effective inputs. Filemap requests projection impact for both endpoints' nodes, ownership and environment. Projects requests projection projects and reads merged projects and scripts in view.projects with corresponding impact_views.
+
+### CI scheduling and collection
+
+- `check-documents-v1` takes entry and path-indexed documents for a Git endpoint. After validating all registries return the effective configuration path as a JSON string and exit 0. Bad input or registration exits 2 with a reason on stderr.
+- `scoped-execution-v1` reads filemap, projects and artifacts at one endpoint. FILEMAP may provide only schema_version, execution_plans, execution_scheduling and reference_syntax. Validate projects, plan limits, scheduling declarations and reference syntax. Return the scoped-test-bindings-v1 table. Use host plans in v1. Invalid registration exits 2 on stderr.
+- `scoped-startup-v1` takes that same input for CI with startup consumption contracts. bindings keeps the original table. In startup, methods gives owners, tools and arguments, plans gives operations and owners gives test owners. Each has independent success or failure. CI consumes each when needed.
+- For changed scoped scheduling declarations send both endpoints to `scheduling-tests-v1`, each with scheduling and operations arrays by test ID. Global parameter changes return tests in all plans on both sides. Local resource or output claim changes return directly affected tests and tests contending for those resources or outputs on either side.
+
+For scoped CI transitions, send `ci-transition-v1` config (registry entry), full base and candidate IDs, documents as two path maps in base-first order, and retired containing only selected removed tests. Schedule with `"mode":"schedule"` or execute live with `"mode":{"execute":{"environment":{}}}` populated for the run. Git-bound callers verify the pinned candidate configuration first and declare git.config and git.git_facts without process lists. Read historical files as needed. Scheduling refuses transitions requiring execution of a historical conversion.
+
+Read previous, candidate, additional git_facts and result. Ok contains candidate tool declarations, conversions and reusable tools plus replacements, original definitions and costs per selected retired test. Err retains registration rejection. Both business results exit 0. Decode or transport failures exit 2.
+
+For full scheduling use mode full-schedule and empty retired. Read selected configurations, FILEMAPs and projects for both endpoints and all candidate test operation bindings. Preserve rejection when scheduling needs historical decoding.
+
+For full collection send `impact-views-v1` operation.mode ci-collection, sealed request and originals preserving exact UTF-8 at both endpoints. Check commits and request_id. outcome.ready supplies the same planning inputs and outcome.error retains registry errors. Only historical conversions requiring original reports produce outcome.needed units. Retrieve those originals and reuse the request and endpoint documents with units and originals lists in operation.migration. Collection rechecks selected original reports and conversions.
+
+### Git, identity and execution evidence
+
+For sealed impact, project and workflow queries Registration opens one git-facts-v1 session using Runner on PATH. It verifies Git bindings for the request. Historical decoding reads both fixed commits and checks the candidate checkout. Callers receive actual Git process records. Full CI collection opens a session only for Git reads needed by historical decoding.
+
+Ordinary and initial registration use Runner for real checkout roots, fixed trees and original registries. Ordinary checks compare DELTA. Initial checks require a parentless candidate. Both verify judge executable SHA-256 through judge-evidence-v1. Initial inventory also compares the absolute path to the running judge. Hosts can bind external installations through relative `.chrono-harness/bin/<command>` entries. Both check original bytes against decoded values and return bound Git observations. Routes, Filemap, classification and collection retirement queries also read sealed endpoints through Runner.
+
+In projects v2, dedicated tests can use assertion_helpers to associate an owned test with operations performing assertions, for example `{"test:word_count_test":["words.check-result"]}`. Require explicit ownership and a nonempty list of unique operation IDs. Projects checks plans and operation originals.
+
+Preserve the configured chrono-effective-inputs/v1 or v2 schema. New producers set identity_schema to chrono-effective-input-identity/v2. Hash RFC 8785 JCS bytes of `[identity_schema, schema, endpoints]` with SHA-256. Encode lengths from 0 through 9007199254740991 as JSON integers and larger u64 values as decimal strings without leading zeros. Collection and project projection validate the original identity before recomputing it at the same version for filtered endpoints. For manifests without identity_schema use legacy JCS within the safe length range. Regenerate larger historical records from original retained inputs.
+
+FILEMAP plan and per-operation timeout_seconds accept positive u64 integers. Values above 9007199254740991 may also use decimal strings without leading zeros for local worktrees requiring JCS registry digests. Regenerate plans and receipts from fixed sources after changing representations.
+
+<a id="登记决策的证明范围"></a>
+## Proof coverage
+
+[Projects](.chrono-harness/projects.json) registers roots, compiler arguments and versions for 14 Verus operations. [FILEMAP](.chrono-harness/FILEMAP.json) selects proofs and native cases by change. PR and dev push collection read original unit reports. Native checks inspect product CLI dep-info and use independent registration-fixture Rust data and the released Git stand-in. Prefix each suffix below with `verify.registration-`.
+
+| Operation suffix | Production use | Boundary |
+| --- | --- | --- |
+| nodes | Registrations::node_data types files, projects, scripts, inputs, tests, judges, tools and environments for plan selection | NodeKind cloning preserves kind and equality matches identity |
+| nodes-tests | Native tests import production types | Enumerate eight kinds independently, compare every pair and verify copies |
+| readiness | Check status, input closure and endpoint commits | Exact active status, three input conditions and required bindings |
+| readiness-tests | Activation and endpoint inputs | Proposed, unresolved, missing or wrong endpoints and permitted legacy omissions |
+| input-coverage | input_coverage::shape checks status and counts, distinguishing absent | bound and absent require bindings, not-applicable and permitted unresolved have none |
+| input-coverage-tests | Closure uses registered domain rows | Vary status, binding counts and closure status independently |
+| scheduling | execution::scheduling checks participating claims | Each planned operation has a declaration, allowing extra production operations |
+| scheduling-tests | Complete and incomplete plans | Distinguish extra claims from a missing claim |
+| snapshot-header-tests | inputs::snapshot_shape shares header and selector checks with producers and readers | v1 to v3, unknown schemas, selector fields and links, absence, direct versions, null versus omitted fields and first configured version diagnostic for missing or mismatched endpoints |
+| snapshot-records-tests | inputs::retained_shape passes JSON to parse_retained to decode or return the original error | Missing and unknown field order, absent, bytes, blob, paths, digests, lengths and decoder calls |
+| path-components and path-components-tests | Enumerate relative host and external absolute components and reject any ASCII case of .git | Four raw bytes, every case, near matches, non-ASCII and SDK sibling-only hops. Native entry also checks full path errors and call order |
+| reference-syntax-tests | schema::validate_reference_syntax decodes, asks Runner about paths and checks prefixes, suffixes and base | Independent combinations of prefixes, suffixes, base, empty strings and path results. Native adapter checks paths and 250 versus 251 entries |
+
+Machine proofs cover the named Verus models. Native tests also cover JSON adapters, calls and error propagation using protocol substitutes for Git and Runner. Correctness still depends on actual Cargo, rustc and Verus output, selected binaries, filesystem isolation of temporary directories and digest comparisons. Clean temporary builds after checks. GitHub originals last one day.
+
+<a id="本地检查产物"></a>
+## Keep local evidence
+
+Run `mise exec -- ./check.sh` on committed changes. Units and collection publish originals in their own directories. Successful operations release Verus libraries and dependency files after judge readback. Within 24 hours transfer reports and referenced originals with their relative paths intact and read them back outside the checkout.
+
+Run `mise run harness-maintain-checks` to release expired successful reports after reading and delivery finish. Later rounds reclaim unreferenced originals. Without events or explicit maintenance expired files remain on disk.
+
+Update behavior, acceptance and prerequisites in the implementation PR. Maintain the [Chinese translation](spec/catalog.zh-CN.json) with the English catalog. From the entry repository use `mise exec -- chrono-spec list judge-registration`.

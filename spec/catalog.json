@@ -4,10 +4,10 @@
   "requirements": [
     {
       "id": "judge-registration/candidate-migration-validation",
-      "title": "用候选验证器核对历史迁移",
-      "behavior": "在替换判官或迁移 schema 时，由本次 migration_validator 按固定历史事实、转换证据和 integration 结果执行 evaluate。",
+      "title": "Validate historical migrations with the candidate validator",
+      "behavior": "When replacing a judge or migrating a schema, use the current migration_validator to run evaluate against fixed historical facts, conversion evidence and integration results.",
       "acceptance": [
-        "旧二进制缺失、已失效或不能读取新 schema 时，原事实仍可按已登记转换核验；缺少必要旧原件时报未决。"
+        "Even if the old binary is missing, obsolete or cannot read the new schema, check original facts through registered conversions. Report unresolved status if required originals are missing."
       ],
       "requires": [
         "judge-registration/retirement-mapping",
@@ -21,10 +21,10 @@
     },
     {
       "id": "judge-registration/changed-consumer-validation",
-      "title": "定位变更后失配的使用方",
-      "behavior": "对本次变更实际影响的消费者核对登记、退役状态及已有调用证据。",
+      "title": "Locate consumers that no longer match after a change",
+      "behavior": "Check registration, retirement status and existing invocation evidence for each consumer the change affects.",
       "acceptance": [
-        "缺登记、已退役或实际调用不符时报告具名使用方和对应引用，只阻断依赖该证据的结论。"
+        "If registration is missing, the consumer has retired or the actual invocation differs, name the consumer and reference. Block only conclusions that depend on this evidence."
       ],
       "requires": [
         "judge-registration/consumer-gap-diagnostics",
@@ -38,10 +38,10 @@
     },
     {
       "id": "judge-registration/consumer-gap-diagnostics",
-      "title": "报告独立宿主的消费者证据缺口",
-      "behavior": "用独立宿主核验变化影响到的消费者、当前固定版本与真实入口。",
+      "title": "Report gaps in consumer evidence on an independent host",
+      "behavior": "Use an independent host to verify affected consumers, their current pinned versions and actual entry points.",
       "acceptance": [
-        "合法引用可回到使用方与原始输入；替换成无效或缺失的消费者证据时，返回有位置的错误。"
+        "Valid references lead to consumers and original inputs. Replacing consumer evidence with invalid or missing evidence produces an error with its location."
       ],
       "requires": [
         "main/consumer-driven-change",
@@ -54,11 +54,11 @@
     },
     {
       "id": "judge-registration/contract-freeze",
-      "title": "冻结文件或选定的 SPEC 条款",
-      "behavior": "宿主在 FILEMAP 根表按路径选择整个文件，或按路径与条款 ID 选择行为、验收与前置依赖。登记判官按固定基线保护目标，解冻记录落地后才允许改动。",
+      "title": "Freeze a file or selected SPEC requirements",
+      "behavior": "Hosts select whole files by path or behavior, acceptance criteria and prerequisites by path and requirement ID in the root FILEMAP. Registration protects targets against the fixed base. Changes require a landed thaw record.",
       "acceptance": [
-        "改写、改名、删除冻结文件或移除声明时拒绝。原内容不变且写明解冻原因和影响后，下一基线允许修改。",
-        "选中条款的行为、验收、前置依赖或身份变化时拒绝。允许更新其他条款和证据，未选择冻结时不额外读取 Git。"
+        "Reject edits, renames, deletions and removal of the freeze declaration. Once a change records the reason and impact of thawing while preserving the original contents, the next base permits edits.",
+        "Reject changes to selected behavior, acceptance, prerequisites or identity. Allow changes to other requirements and evidence. Skip additional Git reads when no freeze applies."
       ],
       "requires": [
         "judge-registration/fixed-endpoint-registration"
@@ -66,11 +66,11 @@
     },
     {
       "id": "judge-registration/coordinated-retirement",
-      "title": "同时退役生产单元及测试",
-      "behavior": "按明确的 retirement 同步移除已取消的生产项目与专属测试，检查剩余使用方和边。",
+      "title": "Retire production units and their tests together",
+      "behavior": "Use an explicit retirement to remove cancelled production projects and dedicated tests together. Check remaining consumers and edges.",
       "acceptance": [
-        "报告列出 retired 及其旧身份。其余引用仍闭合，被移除的测试不会标为 executed。",
-        "项目分片可声明其在固定基线拥有的项目或脚本与专属测试共同退役。分片与主表的重复、非本分片所有者、悬空消费者及仍存活的生产者使退役失败。历史未决的执行环境保留在报告中。已选现役或替代测试继续按照两端覆盖合同核对。"
+        "List retired entries with their former identities. Keep remaining references closed and never mark removed tests as executed.",
+        "A project fragment may jointly retire projects or scripts it owned at the fixed base and their dedicated tests. Reject duplicate declarations across fragment and root, foreign owners, dangling consumers and surviving producers. Preserve unresolved historical execution environments in the report. Check selected active or replacement tests against coverage at both endpoints."
       ],
       "requires": [
         "judge-registration/retirement-mapping"
@@ -82,13 +82,13 @@
     },
     {
       "id": "judge-registration/criterion-bindings",
-      "title": "从验收条件定位实际文件",
-      "behavior": "以同一提交的 FILEMAP、Git 树和宿主明示的验收条件绑定生成 chrono-concepts/v1 片段。由 chrono-spec 在所选目录中解析条件。",
+      "title": "Find actual files from acceptance criteria",
+      "behavior": "Produce a chrono-concepts/v1 fragment from FILEMAP, the Git tree and explicit host criterion bindings at one commit. chrono-spec resolves criteria in the selected catalog.",
       "acceptance": [
-        "逐条连接文档、实现、测试、证明或使用方，多个条件共享同一类型的文件节点，保留登记与绑定两处定位。",
-        "缺文件、归属不符、重复或歧义时退出 2 并指出来源。文档只生成 references，不改变选测。",
-        "规则绑定按来源仓、语言、规则摘要及已生效的宿主选择连接到条件。规则错绑、过期、缺少同一条件的实际文件或同名来源歧义时退出 2。反查可见多个条件共享一条规则，不能由此断言 agent 遵守了规则。",
-        "条件清单来自各自的固定端点。按实际变更区分新增、退役、拆合、文件职责与文档引用。错版本或无效映射拒绝，必要关系缺失时只列相关条件的缺口。"
+        "Connect each criterion to documents, implementations, tests, proofs or consumers. Share typed file nodes across criteria and retain both registration and binding locations.",
+        "Exit 2 and identify the source for missing files, ownership mismatches, duplicates or ambiguity. Documents create references only and leave test selection unchanged.",
+        "Bind rules by source repository, locale, rule digest and effective host selection. Exit 2 on incorrect or stale bindings, missing actual files for the same criterion or ambiguous sources with the same name. Reverse lookup shows shared rules. It cannot establish agent compliance.",
+        "Read each criterion inventory at its fixed endpoint. Distinguish additions, retirements, splits, merges, file responsibilities and documentation references by actual changes. Reject version mismatches and invalid mappings. Report missing required relations only for affected criteria."
       ],
       "requires": [
         "judge-registration/filemap-tree-reservations"
@@ -96,10 +96,10 @@
     },
     {
       "id": "judge-registration/dirty-worktree-evidence",
-      "title": "检测未提交的受治理变更",
-      "behavior": "读取固定提交时，同时验证宿主要求的工作区、索引及未跟踪输入状态。",
+      "title": "Detect uncommitted changes to governed files",
+      "behavior": "When reading fixed commits, also check the working tree, index and untracked inputs as required by the host.",
       "acceptance": [
-        "暂存、未暂存和未跟踪的非生成物变化分别导致 E_SNAPSHOT_DIRTY，并能定位变化路径。"
+        "Staged, unstaged and untracked changes outside generated artifacts each produce E_SNAPSHOT_DIRTY with the affected paths."
       ],
       "requires": [
         "judge-registration/snapshot-input-drift",
@@ -113,10 +113,10 @@
     },
     {
       "id": "judge-registration/external-consumer-binding",
-      "title": "绑定外部使用方的固定入口",
-      "behavior": "对仓外用户或下游记录其身份、固定版本、实际入口、输入输出用途和接入证据。",
+      "title": "Bind external consumers to pinned entry points",
+      "behavior": "For users or downstream consumers outside the repository, record identity, pinned version, actual entry point, use of inputs and outputs and evidence of adoption.",
       "acceptance": [
-        "可由登记定位真实调用和结果。任一必要证据缺失时保留未核实项。"
+        "Locate real calls and results through registration. Keep items unverified if required evidence is missing."
       ],
       "requires": [
         "judge-registration/consumer-gap-diagnostics"
@@ -129,10 +129,10 @@
     },
     {
       "id": "judge-registration/feature-consumer-evidence",
-      "title": "验证新能力的真实使用方",
-      "behavior": "新增功能需要可观察的产品或外部接口目标；中间实现随实际接入场景一起验收。",
+      "title": "Verify actual consumers of new capabilities",
+      "behavior": "New functionality requires an observable product or external interface goal. Verify intermediate implementations in their actual integration scenario.",
       "acceptance": [
-        "仅有专属测试、文档命令或设想中的未来调用时，验收状态保留待接入。"
+        "Keep adoption pending when evidence consists only of dedicated tests, documented commands or hypothetical future calls."
       ],
       "requires": [
         "judge-registration/consumer-gap-diagnostics"
@@ -144,14 +144,14 @@
     },
     {
       "id": "judge-registration/filemap-fragments",
-      "title": "按文件名合并 FILEMAP",
-      "behavior": "在每个固定端点读取根表，按文件名顺序合并同目录 filemap.*.json 的文件行、执行计划、项目边、测试成本、项目登记和现有单元中的测试归属。",
+      "title": "Merge FILEMAP fragments in filename order",
+      "behavior": "At each fixed endpoint, read the root and merge file rows, execution plans, project edges, test costs, project registrations and test assignments to existing units from sibling filemap.*.json files in filename order.",
       "acceptance": [
-        "在普通目录放入、修改或删除两份 JSON 后，重新读取即可看到最新的行。",
-        "单表仍可使用；重复登记标出两个源文件与 JSON 指针。",
-        "派生书库在分片中连接自有脚本和专属测试。只追加本端声明的项目边，重复的起点、种类、终点报告两处来源。",
-        "派生书库在独立分片中登记验证操作、证明根、执行计划和单元，合并结果保留出版方计划。单元只可追加本片拥有的计划。 完整宿主用平台配置中的执行单元，独立宿主使用所选检查配方的 policy.units。",
-        "启用 selected-tests 时，项目可在声明执行计划的同一分片登记该测试的外部输入覆盖与绑定。两端各自投影，选中未解决域、缺少输入、重复来源或绑定其他消费者时按原规则报错。"
+        "After adding, changing or deleting two JSON files in an ordinary directory, rereading returns current rows.",
+        "A single table still works. Duplicate registrations identify both source files and JSON pointers.",
+        "A derived book repository connects its scripts and dedicated tests in a fragment. Append only project edges declared at that endpoint. Duplicate source, kind and destination triples identify both sources.",
+        "A derived book repository registers verification operations, proof roots, execution plans and units in a separate fragment. Preserve the publisher's plans when merging. Units may append only plans owned by that fragment. Full hosts use platform configuration units and standalone hosts use policy.units from the selected check recipe.",
+        "With selected-tests, a project may register external input coverage and bindings for a test in its plan fragment. Project both endpoints separately. Apply existing errors to selected unresolved domains, missing inputs, duplicate sources and bindings to other consumers."
       ],
       "requires": [],
       "evidence": [
@@ -163,13 +163,13 @@
     },
     {
       "id": "judge-registration/filemap-tree-reservations",
-      "title": "在固定 Git 树中解析 FILEMAP 保留登记",
-      "behavior": "宿主在 FILEMAP v1 或 v2 根表选择 reserved_files。CI 使用 filemap-tree-view-v1，将固定端点的登记文档及路径到 Git 模式的映射交给登记判官。",
+      "title": "Resolve FILEMAP reservations against a fixed Git tree",
+      "behavior": "Hosts opt into reserved_files in FILEMAP v1 or v2 roots. CI sends the fixed endpoint documents and path-to-Git-mode map to Registration via filemap-tree-view-v1.",
       "acceptance": [
-        "每行用一个规范字面路径或一个规范目录和字面后缀选择常规 blob，目录递归匹配。输出具体行及根表的原始 JSON 指针。缺失文件不生成行，其他未登记路径交给常规清单检查。",
-        "保留声明可填写普通文件行的 verification。生成的行原样保留该字段，使用方按具体路径执行普通文件行的验证分类检查。",
-        "无效字段、选择器重叠、与根表或分片的字面行重叠，以及匹配到符号链接或 gitlink 均拒绝。没有匹配文件时也检查声明和重叠。",
-        "保留登记只在显式提供固定 Git 树时生效。没有保留声明的宿主沿用现行接口。仅提交证明的 PR 由调用方核对受保护基线及声明一致性，普通所有者维护可新增声明。"
+        "Each row selects regular blobs by a canonical literal path or a canonical directory with a literal suffix. Recurse into directories. Return concrete rows and original root JSON pointers. Missing files produce no rows. Leave other unregistered paths to normal inventory checks.",
+        "Reservations may include the verification field of a regular file row. Preserve it in generated rows. Consumers use each concrete path to check the normal verification classification.",
+        "Reject invalid fields, overlapping selectors, collisions with literal root or fragment rows and matches on symlinks or gitlinks. Check declarations and overlaps even without matches.",
+        "Activate reservations only with an explicitly supplied fixed Git tree. Keep the current interface for hosts without reservations. For proof-only PRs the caller verifies the protected base and unchanged declarations. Owners may add declarations during normal maintenance."
       ],
       "requires": [
         "judge-registration/filemap-fragments",
@@ -182,36 +182,36 @@
     },
     {
       "id": "judge-registration/fixed-endpoint-registration",
-      "title": "交付固定端点的登记视图",
-      "behavior": "registration 解释固定快照、当前 schema、输入就绪、受影响引用与声明的历史转换，向其他判官提供有来源的登记视图。",
+      "title": "Deliver registration views for fixed endpoints",
+      "behavior": "Registration interprets fixed snapshots, current schemas, input readiness, affected references and declared historical conversions to supply other judges with traceable registration views.",
       "acceptance": [
-        "同一请求的基线、候选及快照绑定在读取方一致。路径、语言和目录名称不能单独决定依赖。",
-        "filemap 能用视图选择类型边和测试，routes 取得唯一方法，projects 取得配对及执行义务。来源漂移时停止采用结果。",
-        "平台选择登记在没有历史转换时可以按同一路径引用两端相同的文档；恢复的基线、完整候选与登记摘要必须相符。原始单元的历史转换、提交与平台绑定也依原件核对。",
-        "同平台 Projects 汇总可从经过核对的原单元两端登记和有效环境取得 Filemap 视图，重新计算完整库存摘要。单元、提交或候选环境不符时返回错误。",
-        "v2 上下文可携带 GitHub 分支发布来源。registration 核对字段、标识与上下文的分支和时间，workflow 核对实际 GitHub 运行与发布证据。本地来源继续使用无此字段的上下文。",
-        "原生目标分支推送使用 v2、run_kind=push、固定 before/after、validate.delta 和 retained_inputs。registration 按 unit 或 collect 的本次 CI preparation 读取摘要绑定的报告及原生推送，核对仓库、目标和端点后提供登记视图。来源或绑定失配时拒绝。",
-        "GitHub 分支发布来源可附带 head_publication。该对象必须且只能包含正整数 activity、完整非零提交标识 head 和 UTC RFC3339 时间 published_at。其他字段、缺项和无效值均返回 E_INPUT。"
+        "Readers agree on base, candidate and snapshot bindings for the same request. Paths, languages and directory names alone cannot determine dependencies.",
+        "Filemap can select typed edges and tests from the view, routes receives unique methods, and projects receives pairing and execution obligations. Stop using results if sources drift.",
+        "Without historical conversion, platform selection may reference identical documents at both endpoints by the same path. The restored base, complete candidate and registration digests must agree. Verify historical conversions, commit and platform bindings against original units.",
+        "Same-platform Projects collection can derive a Filemap view from verified original unit registrations at both endpoints and the effective environment. Recompute the full inventory digest. Report mismatched units, commits or candidate environments.",
+        "A v2 context may include GitHub branch publication provenance. Registration checks fields, identities, branch and time against the context. Workflow verifies actual GitHub runs and publication evidence. Local provenance omits this field.",
+        "Native target-branch pushes use v2, run_kind=push, fixed before/after, validate.delta and retained_inputs. From the current unit or collect CI preparation, Registration reads digest-bound reports and native push data. Verify repository, target and endpoints before supplying the view. Reject source or binding mismatches.",
+        "GitHub branch provenance may include head_publication. It must contain exactly a positive integer activity, a complete nonzero commit ID head and a UTC RFC3339 timestamp published_at. Extra fields, omissions and invalid values produce E_INPUT."
       ],
       "requires": []
     },
     {
       "id": "judge-registration/host-registry-contracts",
-      "title": "验证宿主登记、输入和调用关系",
-      "behavior": "读取宿主登记的 config、projects、FILEMAP、judges 和 workflow，核对各文档版本、状态、引用、输入身份与执行方法。生产者只能按声明选择资料和工具。",
+      "title": "Validate host registries, inputs and invocations",
+      "behavior": "Read host config, projects, FILEMAP, judges and workflow. Check document versions, status, references, input identity and execution methods. Producers select materials and tools only as declared.",
       "acceptance": [
-        "在读取固定提交前核验 Git 绑定。缺失文件与空文件分别处理，目录、链接、访问失败不得冒充缺失。工具预期与实际身份不匹配时报错。",
-        "受影响引用悬空、两端快照不完整、工具或环境输入缺失时给出相应错误与来源。声明的输入域覆盖各自的消费者、binding 和原件，完整登记不自动证明不存在隐含输入。"
+        "Verify Git bindings before reading fixed commits. Distinguish missing files from empty files. Never treat directories, links or access failures as missing files. Reject mismatches between expected and actual tool identity.",
+        "Report corresponding errors and sources for dangling affected references, incomplete endpoint snapshots or missing tool or environment inputs. Declared domains cover their consumers, bindings and originals. Complete registration cannot establish absence of hidden inputs."
       ],
-      "details": "文件与状态。登记文件的 status 为 proposed 或 active。config 的 enforcement 在 not-implemented 与 enabled 之间显式选择。启用时以 declared-complete 记录宿主对已声明范围的判断，unresolved 为空，所要求的工具、依赖、两端快照、可执行文件 SHA-256 和判官均需核实。拒绝重复 JSON key、重复 ID、未知字段及悬空引用。仓内路径为根相对的 UTF-8 POSIX 字面路径，拒绝 ..、隐式 glob 及以生成目录代替源码文件。environment.inputs 可明确登记仓外绝对路径。v4 的 present 输入可以登记 relative_to_tool。该工具须使用 .chrono-harness/bin 下的直接条目并指向宿主以外的安装文件。location 是相对于实际工具所在目录的普通成员路径。采集和候选复核核对实际文件摘要与长度，并拒绝未知工具、逸出目录、符号链接成员和摘要变化。 v4 的 present 输入也可登记 relative_to_sysroot（tool、toolchain、target），配合 sysroot 相对 location、length 和 SHA-256。采集与实时候选复核使用固定 Verus 启动器、后端和有效环境核对 Verus 版本、本机目标与该进程报告的 Rustup sysroot 和目标库目录，并仅读取声明成员。v4 的 rustc 或 Verus 可省略 expected_version 或填 null，按实际 --version 核对 rustc 发行号或 Verus 平台和工具链。显式版本须与工具链声明和实际输出一致。发行基线只核对已声明的版本、目标、工具链目录及固定文件，不启动历史编译器。Rustup 路径和成员拒绝符号链接。历史快照按原件核对摘要与长度。\n\n检查和运行输入。config 登记 runner 的 path、version、sha256，四个其余登记路径及唯一 validate.delta 操作。v4 的 canonical_check 显式给出 profile、可选 initial_profile 以及本地与 CI 的 inputs action。tools 登记 program、resolution、version_argv。v4 可省略 expected_version 或填 null。若工具功能有最低版本要求，登记非空 version_requirements 数组，每项用 consumer 指明使用该工具的操作 ID 或 facts_git，feature 说明功能，minimum 指定三段数字最低版本，按实际操作检查。显式精确字符串与最低版本要求互斥。PATH-once 将命令绑定至实际绝对路径。argv 逐参数传递，只替换登记的完整 {base}、{candidate} 参数。protocol 规定正值 timeout_seconds、stdout_limit_bytes 和 UTF-8。artifacts 明确 path、owner、kind 与 tracked=false。末尾有 / 的路径声明目录；单个文件按完整路径匹配。semantic_fields 指定 path、pointers 与适用事件。以清空后重建的环境启动进程，只继承 environment.inherit 并应用 values。v4 的 credential_environment 仅供取得输入，不转交 Git 或判官。\n\nGit 事实。config v3、v4 的 facts_git 必须绑定惟一工具和 present 文件输入，v1、v2 不接纳此字段。启动前核 present 摘要与预期版本，比较版本输出仅去末尾空白。v4 无精确约束时保留实际版本，按 facts_git 的功能约束判定。候选配置原字节须等于固定提交内的 blob。同一个候选 Git 读取两端，禁止环境中 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 重定向检出。启动前后核绑定路径、配置及摘要。E_GIT_FACTS 保留实际失败阶段，已启动进程保留原始输出、退出及摘要。initial inventory 不判普通 DELTA。带上限的导出及索引标记从同一读取器取得。\n\n选择器。facts_config、完整配置、initial、capture 和采用相应协议的检查入口可登记 chrono-git-configs/v1、v2 或 v3。v1 按明确 OS-ARCH，身份选择器优先本端首个完整摘要匹配，仅在准许的绑定恢复路径上回退到首个完整登记路径。打开现役执行物只用实测摘要。选择器及目标位于 .chrono-harness 下，拒绝链接、自指、二级选择器及带 schema 键的目标。恢复快照时须恰有一个登记目标。各端点分别解析其本身的提交。chrono-registration-view/v2、chrono-historical-decode/v3、chrono-input-snapshot/v3 均保留入口、实际目标和绑定，防止错用另一端的目标。\n\n外部输入。v1 的 null 摘要表示草稿。v2 起区分 present 与 absent，前者核文件摘要，后者要求实际缺失。祖先或目标为链接、目录、访问失败与 IO 异常均不能按 absent 处理。固定历史状态从保存的快照读取。可选 chrono-git-inputs/v1 guard 的 inputs 唯一且非空，第一次版本探测前及每次 Git 调用前后核验。失败即停，并保留已执行观察。chrono-git-inputs-result/v1 报告具名观察及 completeness_proven=false。编译器、后端、SDK、链接器、目标库、配置、fixture、随机、时钟或网络等实际影响因素由宿主逐项登记。\n\n输入覆盖。input_closure.bindings 的每项具有唯一 ID、可执行消费者、非空 kind 和输入，可执行消费者也可通过 operation:<id> 引用本端 canonical_check 或其 inputs.local、inputs.ci 实际声明的操作，有引用时节点保留该操作的原始登记。绑定允许引用 tool、input、environment，并要求每个输入到其消费者有显式 FILEMAP 边。悬空、错误种类或未知 ID 报 E_REFERENCE。chrono-input-coverage/v1 的 required 逐消费者声明非空域集合，rows 对每个消费者与域组合恰有一行且说明原因。bound、absent 的 bindings 非空且属于同一消费者，absent 所绑内容必须是显式缺失文件。not-applicable、unresolved 不带 bindings。declared-complete 要求全部 binding 有覆盖且没有 unresolved。结果 chrono-input-coverage-result/v1 限于 declared-domains。缺少有效输入或证据分别报告 E_INPUT_UNDECLARED、E_EVIDENCE_UNRESOLVED。\n\n项目、文件与执行图。projects 具有唯一 owner、project 或 script，分别用 test_project/test_script 和 tests_for 做双向一对一配对。方法给出明确 operation、tool 和 argv，测试使用 execute；同一 operation 不允许多入口。可选 manifest、lockfile、root 不赋予路径推断权。FILEMAP 每路径一个 owner、surface、cost 和 edges。字面 symlink、projection 的 sources/producer/scope 另作归属登记。project_edges 显式连接 file、input、tool、environment、project、script、test、judge、operation。cost_models 的四项估计为非负量或 null 并给出 basis，test_costs 指向对应模型。execution_plans 为每个 test 指定有序且唯一的 operations，含 execute，超时和输出上限为正且输出不大于 64 MiB。共享操作的执行顺序及上限须一致。采用 execution_scheduling 时，作业声明资源、并发上限和不重叠的输出 claim；声明本身不选择操作。\n\n判官和迁移。judges 为每项登记可执行路径、版本、SHA-256、argv、selector、after 与 modes。after 引用必须存在且无环，v1 的 every-delta 与 evaluate 作用于本轮变更。由候选 migration_validator 核验历史输入和转换证据。workflow 显式给出目标分支及工作分支前缀、陈旧阈值、stability、mixed_change、integration 与 retirements。historical_profiles 按全部五份登记两端版本唯一选中已登记的 decoder，保留原始 config 字节和旧快照摘要。method_replacements 逐项核旧方法和现方法的 owner、operation、tool、argv 以及变更理由，拒绝重复、未变、过期、歧义或未用声明。migrations 指定版本、脚本、专属测试、mappings 和原因，采用实际转换及测试回执判断。",
+      "details": "Files and status. Registry status is proposed or active. Config explicitly chooses not-implemented or enabled enforcement. When enabled, declared-complete records the host's assessment of its declared scope. Require empty unresolved and verify required tools, dependencies, both snapshots, executable SHA-256 values and judges. Reject duplicate JSON keys or IDs, unknown fields and dangling references. Repository paths are literal root-relative UTF-8 POSIX paths. Reject .., implicit globs and generated directories standing in for source files. environment.inputs can declare external absolute paths. A v4 present input can declare relative_to_tool. The tool must be a direct entry in .chrono-harness/bin pointing to an installation outside the host. Its location names an ordinary member relative to the actual tool directory. Capture and live candidate checks verify file digest and length. Reject unknown tools, escapes, symlink members and digest changes. A v4 present input can also declare relative_to_sysroot (tool, toolchain, target) with a sysroot-relative location, length and SHA-256. Capture and live candidate checks use the fixed Verus launcher, backend and effective environment to check the Verus version, native target and process-reported Rustup sysroot and target library directory. Read only declared members. For v4 rustc or Verus, expected_version can be omitted or null. Use actual --version output to check the rustc release or Verus platform and toolchain. Explicit versions must agree with both toolchain declaration and actual output. Check only declared versions, targets, toolchain directories and pinned files on release baselines. Never start historical compilers. Reject symlinks in Rustup paths and members. Verify historical snapshot digests and lengths against originals.\n\nChecks and runtime inputs. Config registers runner path, version, sha256, four other registry paths and one validate.delta operation. The v4 canonical_check declares profile, optional initial_profile and local and CI inputs actions. Tools declare program, resolution and version_argv. In v4 expected_version may be absent or null. Minimum feature versions require a nonempty version_requirements array. Each entry names the operation ID or facts_git in consumer, the capability in feature and a three-part numeric floor in minimum. Check requirements per actual operation. Exact version strings exclude minimum versions. PATH-once binds commands to actual absolute paths. Pass argv one argument at a time, substituting only whole registered {base} and {candidate} arguments. Protocol requires positive timeout_seconds and stdout_limit_bytes and UTF-8. Artifacts specify path, owner, kind and tracked=false. A trailing slash declares a directory. Match individual files by full path. semantic_fields names path, pointers and applicable events. Start processes with a clean environment rebuilt from environment.inherit and values. In v4 use credential_environment only to acquire inputs. Exclude it from Git and judge environments.\n\nGit facts. Config v3 and v4 require facts_git bound to a unique tool and present file input. Versions 1 and 2 reject this field. Before launch check the present digest and expected version, stripping only trailing whitespace from version output. In v4 without exact constraints retain the actual version and apply facts_git feature requirements. Original candidate config bytes must equal the pinned commit blob. The same candidate Git reads both endpoints. Reject checkout redirection through GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE. Verify bound paths, configuration and digests before and after launch. E_GIT_FACTS preserves the actual failure stage. Retain original output, exit status and digest for started processes. Initial inventory does not judge ordinary DELTA. Use the same reader for bounded exports and index flags.\n\nSelectors. facts_config, full configuration, initial, capture and checks using the protocol may register chrono-git-configs/v1, v2 or v3. Version 1 uses explicit OS-ARCH. Identity selectors prefer the first complete digest match at that endpoint. Only permitted binding recovery can fall back to the first fully registered path. Use only observed digests to open active executables. Keep selectors and targets under .chrono-harness. Reject links, self-reference, nested selectors and targets with a schema key. Require exactly one registered target for snapshot recovery. Each endpoint resolves its own commit. chrono-registration-view/v2, chrono-historical-decode/v3 and chrono-input-snapshot/v3 preserve the entry, actual target and binding to prevent cross-endpoint substitution.\n\nExternal inputs. A null digest in v1 denotes a draft. From v2, present checks the file digest and absent requires actual absence. Never interpret links at the target or ancestors, directories, access failures or I/O errors as absent. Read fixed historical state from retained snapshots. Optional chrono-git-inputs/v1 guards require unique nonempty inputs. Verify before the first version probe and before and after each Git call. Stop on failure and preserve completed observations. chrono-git-inputs-result/v1 reports named observations and completeness_proven=false. Hosts register actual influences individually, including compilers, backends, SDKs, linkers, target libraries, configuration, fixtures, randomness, clocks and networks.\n\nInput coverage. Each input_closure.bindings entry has a unique ID, executable consumer, nonempty kind and inputs. Consumers may also reference operations actually declared by this endpoint's canonical_check, inputs.local or inputs.ci as operation:<id>. Referenced nodes retain original registrations. Bindings may reference tool, input and environment and require an explicit FILEMAP edge from each input to its consumer. Dangling references, wrong kinds and unknown IDs produce E_REFERENCE. In chrono-input-coverage/v1, required declares nonempty domain sets per consumer. Rows include exactly one reasoned entry for each consumer-domain pair. bound and absent require nonempty bindings for the same consumer. absent must bind explicitly absent files. not-applicable and unresolved have no bindings. declared-complete requires coverage of every binding with no unresolved entries. chrono-input-coverage-result/v1 covers declared-domains only. Report missing effective inputs as E_INPUT_UNDECLARED and missing evidence as E_EVIDENCE_UNRESOLVED.\n\nProjects, files and execution graph. Projects have unique owners and project or script entries, with one-to-one reciprocal pairs through test_project or test_script and tests_for. Methods declare explicit operation, tool and argv. Tests use execute. Each operation has one entry point. Optional manifest, lockfile and root do not authorize path inference. FILEMAP assigns owner, surface, cost and edges per path. Register ownership separately for literal symlinks and projection sources, producer and scope. project_edges explicitly connect file, input, tool, environment, project, script, test, judge and operation. Four estimates in cost_models are nonnegative values or null with a basis. test_costs references corresponding models. execution_plans assigns each test unique ordered operations including execute. Require positive timeouts and output limits at most 64 MiB. Shared operations must agree on order and limits. With execution_scheduling jobs declare resources, concurrency limits and nonoverlapping output claims. Declarations alone select no operations.\n\nJudges and migrations. Each judges entry registers executable path, version, SHA-256, argv, selector, after and modes. after references must exist and be acyclic. In v1 every-delta and evaluate apply to the current change. The candidate migration_validator checks historical inputs and conversion evidence. Workflow declares target branches, work branch prefixes, staleness threshold, stability, mixed_change, integration and retirements. historical_profiles selects a unique registered decoder by versions of all five registries at both endpoints. Preserve original config bytes and old snapshot digests. method_replacements checks old and new owner, operation, tool, argv and reason for change. Reject duplicate, unchanged, stale, ambiguous or unused declarations. Migrations declare versions, scripts, dedicated tests, mappings and reasons. Evaluate actual conversion and test receipts.",
       "requires": []
     },
     {
       "id": "judge-registration/intermediate-consumer-chain",
-      "title": "核对中间依赖的使用分支",
-      "behavior": "有真实末端使用方时，仍须逐跳解释中间输入与生产、消费关系及替代方案。",
+      "title": "Check every consumer branch of an intermediate dependency",
+      "behavior": "Even with a real end consumer, explain intermediate inputs, production, consumption and alternatives at each step.",
       "acceptance": [
-        "有一段缺少输入、输出用途或真实使用方时，该段保留 unknown，已核实的独立分支可继续。"
+        "Keep a link unknown when it lacks an input, an output purpose or a real consumer. Verified independent branches may proceed."
       ],
       "requires": [
         "judge-registration/consumer-gap-diagnostics"
@@ -223,10 +223,10 @@
     },
     {
       "id": "judge-registration/manifest-input-binding",
-      "title": "核对清单声明的依赖",
-      "behavior": "已观察到的 manifest 依赖须由宿主登记显式连接到实际输入和使用方。",
+      "title": "Check dependencies declared in manifests",
+      "behavior": "Host registration must explicitly connect observed manifest dependencies to actual inputs and consumers.",
       "acceptance": [
-        "清单新增依赖后缺少登记输入或指向不存在节点时，返回 E_INPUT_UNDECLARED 或 E_DANGLING_EDGE，并保留缺口。"
+        "When a new manifest dependency lacks a registered input or points to a missing node, return E_INPUT_UNDECLARED or E_DANGLING_EDGE and preserve the gap."
       ],
       "requires": [
         "judge-registration/snapshot-input-drift"
@@ -238,10 +238,10 @@
     },
     {
       "id": "judge-registration/necessity-endpoint",
-      "title": "核对受影响对象的需求终点",
-      "behavior": "沿功能、字段、脚本、检查、缓存或报告的使用关系追溯到当前需求和可观察结果。",
+      "title": "Trace affected objects to a requirement",
+      "behavior": "Follow use of features, fields, scripts, checks, caches or reports to current requirements and observable results.",
       "acceptance": [
-        "找不到需求终点时保留未决，新对象不能据此加入构建、CI 或保留流程；已有对象按迁移或退役要求处理。"
+        "Keep missing endpoints unresolved. This cannot justify adding new objects to builds, CI or retention. Apply migration or retirement requirements to existing objects."
       ],
       "requires": [
         "judge-registration/consumer-gap-diagnostics"
@@ -253,10 +253,10 @@
     },
     {
       "id": "judge-registration/necessity-rationale",
-      "title": "验证需求理由与验收的关系",
-      "behavior": "每项新增义务须能说明哪位当前使用方会因缺少它而失去哪项结果。",
+      "title": "Validate the connection between rationale and acceptance",
+      "behavior": "Each new obligation must identify which current consumer would lose which result without it.",
       "acceptance": [
-        "理由只剩未来用途、方便审计、一致性或单次绿色 CI 时，记录仍需补充的使用方与验收证据。"
+        "When only future use, audit convenience, consistency or one successful CI run remains, record the consumer and acceptance evidence still needed."
       ],
       "requires": [
         "judge-registration/consumer-gap-diagnostics"
@@ -268,21 +268,21 @@
     },
     {
       "id": "judge-registration/registry-evolution",
-      "title": "验证登记的迁移、替换与退役",
-      "behavior": "以候选验证器解释固定基线与候选登记，保留变更前的依赖、成本、测试及语义记录。使用方迁移必须有替代或明确退役原因。",
+      "title": "Validate registry migration, replacement and retirement",
+      "behavior": "Interpret fixed base and candidate registrations with the candidate validator. Preserve previous dependencies, costs, tests and semantic records. Consumer migration needs a replacement or explicit reason for retirement.",
       "acceptance": [
-        "仍有引用的目标被删除时返回 E_DANGLING_EDGE。仍需的测试缺少有效替代时返回 E_REQUIRED_TEST_REMOVED，替代测试须实际执行。",
-        "历史执行物不可用时仍可读取已封存的基线数据。版本转换须核对声明过的 mappings、迁移脚本与成对测试的结果。"
+        "Return E_DANGLING_EDGE for deletion of a referenced target and E_REQUIRED_TEST_REMOVED for a required test without a valid replacement. Actually run replacement tests.",
+        "Read sealed baseline data even when historical executables are unavailable. Verify declared mappings, migration scripts and paired test results during version conversions."
       ],
-      "details": "被移除的检查计入 retired_tests 和旧成本。替代检查在候选真实执行。删除判官时记录 kind=judge、旧 ID、replacement（可空）及原因，不要求重建旧判官。每个数据 mappings 条目包含 from、to，允许一端为空，禁止两端同时为空。需要转换已使用的旧数据时，以实际配对脚本和验证回执为证据。主机政策迁移为 CI 观察时，核验下游实际消费新的来源；仍然必需却找不到替代输入时报 E_INPUT_UNDECLARED。",
+      "details": "Count removed checks in retired_tests and historical costs. Run replacements on the candidate. When deleting a judge record kind=judge, old ID, optional replacement and reason without rebuilding the old judge. Each mappings entry includes from and to. At most one may be empty. For conversions of previously used data, require actual paired scripts and validation receipts. When host policy moves to CI observations, verify downstream use of the new source. Report E_INPUT_UNDECLARED for a required input with no replacement.",
       "requires": []
     },
     {
       "id": "judge-registration/required-test-preservation",
-      "title": "保留仍有使用方的测试",
-      "behavior": "移除仍要求执行的测试前须有覆盖原义务的替代，并实际验收。",
+      "title": "Preserve tests with active consumers",
+      "behavior": "Before removing a required test, provide and verify a replacement covering its obligations.",
       "acceptance": [
-        "候选删除必需测试且 replacement 缺失时，返回 E_REQUIRED_TEST_REMOVED。"
+        "Return E_REQUIRED_TEST_REMOVED when the candidate removes a required test without a replacement."
       ],
       "requires": [
         "judge-registration/retirement-mapping"
@@ -294,10 +294,10 @@
     },
     {
       "id": "judge-registration/retirement-mapping",
-      "title": "验证替换记录与一次性迁移",
-      "behavior": "候选需说明旧记录的处置、替代对象、仍在使用的消费者，以及需要一次性转换的数据。",
+      "title": "Validate replacement records and one-time migrations",
+      "behavior": "Candidates explain how to handle prior records, replacements, remaining consumers and data requiring one-time conversion.",
       "acceptance": [
-        "双方记录和映射可追溯。目标删除、缺少必需旧事实、迁移回执或替代测试未执行时不能完成退役。"
+        "Trace records and mappings on both sides. Prevent retirement when the target is deleted, required historical facts or migration receipts are missing or replacement tests have not run."
       ],
       "requires": [
         "judge-registration/registry-evolution"
@@ -308,17 +308,17 @@
     },
     {
       "id": "judge-registration/snapshot-input-drift",
-      "title": "检测登记输入缺失与漂移",
-      "behavior": "在独立宿主的五份登记上，对同一请求核对基线及候选快照、实际输入绑定与现场读数。",
+      "title": "Detect missing and changed registered inputs",
+      "behavior": "Across the five registries of an independent host, check base and candidate snapshots, actual input bindings and live observations for one request.",
       "acceptance": [
-        "有效输入通过。分别使必要输入缺失或改变内容，检查能区分原始缺失、后续漂移及对应端点。",
-        "baseline-capture-plan-v1 读取固定端点选择的发行文件，核对原编译器的声明、平台、成员长度和 SHA-256。候选采集继续实测编译器。发行目录缺失、平台或成员身份失配均报错。",
-        "capture-plan-v1 接受固定端点的 required 输入 ID 集合。只解析所选安装文件，遇到未知 ID 或同时指定 unit 时退出 2。",
-        "macOS 宿主可在两个安装前缀按相同的 SDK 名称、相对成员和链接采集输入，并按名称采集所选 Xcode 的 clang、ld。重放可核对原件的实际位置与摘要，所选文件或链接漂移时失败。",
-        "普通平台单元视图可引用两端固定登记快照。读取器复核原单元的平台、文档摘要与候选配置、项目、判官文档；变更或原件缺失必须报错。历史转换和先前完整视图从各自原件复核。",
-        "两端查询可在 DELTA 选中单元中加入显式请求的候选单元，按各端的执行分配核对输入；未知单元被拒绝。",
-        "候选已移除旧基线的本机文件登记时，两端采集规划省去该输入。已有观测仍绑定原快照和原件，只有符合旧声明的观测可作为有效历史事实。候选或仍需的基线输入缺少有效证据时报错。",
-        "v4 允许省略工具的精确版本或填 null。Git 必须有一致的事实绑定。版本依赖指明实际调用方、功能和最低版本。迁移在执行和回放时按同一操作核对版本收据，拒绝失败进程、错误绑定或未满足的约束。旧版登记继续核对精确版本。"
+        "Accept valid inputs. Remove and change required inputs separately and distinguish original absence from later drift at the corresponding endpoint.",
+        "baseline-capture-plan-v1 reads release files selected at the fixed endpoint and checks the original compiler declaration, platform, member lengths and SHA-256. Continue probing the candidate compiler. Reject missing release directories and mismatched platform or member identities.",
+        "capture-plan-v1 accepts a required set of input IDs for a fixed endpoint. Resolve only selected installed files. Exit 2 on unknown IDs or simultaneous unit selection.",
+        "Under two installation prefixes, macOS hosts can capture the same SDK names, relative members and links and capture the selected Xcode clang and ld by name. Replay checks actual locations and digests in originals and fails on drift of selected files or links.",
+        "Ordinary platform unit views may reference fixed registration snapshots at both endpoints. Recheck the original unit platform, document digests and candidate config, projects and judges documents. Report changed or missing originals. Verify historical conversions and previous full views against their respective originals.",
+        "Endpoint queries can add an explicitly requested candidate unit to units selected by DELTA. Check inputs against each endpoint's execution assignments. Reject unknown units.",
+        "When the candidate removes a local file registration from the old base, omit that input from capture planning for both endpoints. Existing observations remain bound to original snapshots and originals. Only observations matching the old declaration count as historical facts. Report missing valid evidence for candidate or still-required base inputs.",
+        "Version 4 allows omitted or null exact tool versions. Git requires consistent fact bindings. Version dependencies name actual caller, feature and minimum version. Check version receipts against the same operation in migration execution and replay. Reject failed processes, incorrect bindings and unmet constraints. Earlier registries still check exact versions."
       ],
       "requires": [
         "judge-registration/host-registry-contracts"
@@ -335,10 +335,10 @@
     },
     {
       "id": "judge-registration/test-only-consumer",
-      "title": "核查只有专属测试消费的功能",
-      "behavior": "专属测试可以提供正确性证据。功能本身还须有产品、外部接口或明确在研需求的验收终点。",
+      "title": "Check features used only by dedicated tests",
+      "behavior": "Dedicated tests can establish correctness. The feature itself also needs an acceptance endpoint in the product, an external interface or an explicit requirement under development.",
       "acceptance": [
-        "移除测试引用后仍找不到需求终点的功能，不能仅凭用例通过认定已交付。"
+        "Passing tests alone cannot establish delivery if removing test references leaves no requirement endpoint."
       ],
       "requires": [
         "judge-registration/consumer-gap-diagnostics"
@@ -350,11 +350,11 @@
     },
     {
       "id": "judge-registration/typed-reference-endpoints",
-      "title": "验证节点种类与边端点",
-      "behavior": "登记器用同源 Verus 校验八种 NodeKind 的身份，FILEMAP 判官用登记器提供的类型校验五种边的合法起点与终点。",
+      "title": "Validate node kinds and edge endpoints",
+      "behavior": "Registration uses Verus on the same source to verify the identities of eight NodeKind values. Filemap uses the supplied types to validate origins and destinations of five edge kinds.",
       "acceptance": [
-        "独立预期覆盖全部 320 种组合。Script 可作 build、runtime、test 输入起点，不能作 judge-trigger 起点。",
-        "生产根和独立预期根均由实际计划核验，已验证范围注明 JSON 取值及外围组合的边界。"
+        "Independent expectations cover all 320 combinations. Script may start build, runtime and test input edges but cannot start judge-trigger edges.",
+        "Verify both production and independent expectation roots through actual plans. State the limits around JSON extraction and surrounding composition."
       ],
       "requires": [],
       "evidence": [
@@ -364,10 +364,10 @@
     },
     {
       "id": "judge-registration/unknown-consumer-endpoint",
-      "title": "标记无法核实的需求终点",
-      "behavior": "无法取得使用方身份、版本、入口或必要凭据时保留原始缺证信息及 unknown。",
+      "title": "Mark unverifiable requirement endpoints",
+      "behavior": "Preserve the original evidence gap and unknown status when consumer identity, version, entry point or required evidence is unavailable.",
       "acceptance": [
-        "遇到不可读取的证据时，不推进 active，也不建立通用替代机制或人工审批门。"
+        "Unreadable evidence prevents activation. Do not introduce a generic fallback or a manual approval gate."
       ],
       "requires": [
         "judge-registration/consumer-gap-diagnostics"
@@ -379,10 +379,10 @@
     },
     {
       "id": "judge-registration/unregistered-path",
-      "title": "拒绝未登记的新文件",
-      "behavior": "核对候选树及现场工作区中的新增路径，包含未跟踪或被 ignore 但属于受治理输入的文件。",
+      "title": "Reject unregistered new files",
+      "behavior": "Check paths added to the candidate tree and live working directory, including untracked or ignored files that are governed inputs.",
       "acceptance": [
-        "缺少文件登记或快照不干净时返回 E_UNREGISTERED 或 E_SNAPSHOT_DIRTY，进程非零退出。"
+        "Return E_UNREGISTERED for missing file registration or E_SNAPSHOT_DIRTY for a dirty snapshot. Exit with nonzero status."
       ],
       "requires": [
         "judge-registration/snapshot-input-drift"
@@ -394,12 +394,12 @@
     },
     {
       "id": "judge-registration/unresolved-inputs",
-      "title": "报告未解决的必需输入",
-      "behavior": "fixture、间接依赖、环境变量和外部数据等已知必需输入缺少登记或原件时，向消费方报告具体未决项。",
+      "title": "Report unresolved required inputs",
+      "behavior": "When known required inputs such as fixtures, transitive dependencies, environment variables or external data lack registration or originals, report specific unresolved items to consumers.",
       "acceptance": [
-        "即使现有登记图可遍历，缺失输入仍不能得到完整结论；修复输入绑定后再核同一判定。",
-        "v4 宿主可在 incomplete 输入闭包中显式采用 scope=selected-tests，并为每个测试、判官及输入准备操作登记覆盖域。根据绑定的候选 FILEMAP、routes 在固定两端的选测和退役结果，仅未选中的测试可以保留逐域未解决项。已选测试、判官和输入准备操作的未解决项必须指明消费者和域并阻断。经验证与生产者共同退役的旧测试保留其未决域和旧成本，只对仍需执行的操作要求运行环境。报告保存完整宿主的原声明、本次选测和两个端点。",
-        "删除仍受 Git 跟踪且未改动文件的登记必须指出原文件路径。"
+        "A traversable registry graph cannot establish completeness with missing inputs. Repair the bindings and repeat the same decision.",
+        "A v4 host with incomplete input closure may explicitly select scope=selected-tests and register coverage domains for each test, judge and input preparation operation. Use the bound candidate FILEMAP and routes selection and retirement at both fixed endpoints. Only unselected tests may retain unresolved domains. For selected tests, judges and input preparation, identify the consumer and domain and block on unresolved items. Preserve unresolved domains and historical cost for old tests verified as jointly retired with their producers. Require runtime environments only for operations that must still run. Report the full original host declaration, current selection and both endpoints.",
+        "When removing registration for an unchanged tracked file, identify its original path."
       ],
       "requires": [
         "judge-registration/snapshot-input-drift",
@@ -415,25 +415,25 @@
     },
     {
       "id": "judge-registration/linux-arm64-release",
-      "title": "原生 Linux ARM64 发行",
+      "title": "Release on native Linux ARM64",
       "requires": [],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/152"
       ],
-      "behavior": "每个版本在原生 Linux ARM64 环境编译并运行发行检查，发布 chrono-judge-registration-linux-aarch64 和同版 SHA256SUMS。",
+      "behavior": "For every version compile and run release checks on native Linux ARM64 and publish chrono-judge-registration-linux-aarch64 and the same version's SHA256SUMS.",
       "acceptance": [
-        "发行工作流的 Linux ARM64 作业成功运行原生发行检查。",
-        "下载该版 chrono-judge-registration-linux-aarch64，计算的 SHA-256 与同版 SHA256SUMS 中的记录相同。"
+        "The Linux ARM64 release job successfully runs native release checks.",
+        "The downloaded chrono-judge-registration-linux-aarch64 has the SHA-256 recorded for that version in SHA256SUMS."
       ]
     },
     {
       "id": "judge-registration/rust-function-contracts",
-      "title": "核对 Rust 生产函数的后置条件与整根证明登记",
-      "behavior": "在宿主登记的执行计划中枚举项目及脚本的 Rust 生产函数，将本函数的后置条件或外部边界摘要与候选源码核对，并检查宿主已为每个证明根调度严格的 Verus 操作。",
+      "title": "Check Rust production postconditions and registration of whole proof roots",
+      "behavior": "Enumerate Rust production functions in projects and scripts in registered host execution plans. Compare each function's postcondition or external boundary digest with candidate source and check that the host schedules a strict Verus operation for every proof root.",
       "acceptance": [
-        "普通 Rust 属性和 verus! 中执行函数的后置条件均绑定到当前函数。漏写契约、无法归属、条件编译排除证明或根未调度时给出可定位诊断。",
-        "外部边界的理由和 token 摘要与紧邻的生产函数绑定。仅修改注释或格式可保留摘要，函数实质变化会使原摘要失效。",
-        "全量检查覆盖已登记的 Rust 生产项目、脚本及混合语言单元。指定单元时仅解析其登记的生产源码。真实编译证据由宿主已有 Verus 操作产生。"
+        "Bind postconditions on ordinary Rust attributes and executable functions inside verus! to the current function. Locate missing contracts, ambiguous ownership, proofs excluded by conditional compilation and unscheduled roots.",
+        "Bind external boundary reasons and token digests to the immediately following production function. Comments and formatting alone can leave the digest unchanged. Substantive changes invalidate it.",
+        "Full checks cover registered Rust production projects, scripts and mixed-language units. With a specified unit, parse only its registered production sources. Existing host Verus operations supply actual compilation evidence."
       ],
       "requires": [
         "judge-registration/changed-consumer-validation"
