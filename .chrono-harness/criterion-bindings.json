@@ -123,6 +123,12 @@
   {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"ad830e648e91d95adde872decaf096d7880da9ea","kind":"source","path":"crates/judge-registration/src/schema.rs","owner":"judge-registration"},
   {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"ad830e648e91d95adde872decaf096d7880da9ea","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
   {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"ad830e648e91d95adde872decaf096d7880da9ea","kind":"document","path":"README.md","owner":"host"},
+
+  {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"45ce5dc011145cbf81382bb0e3277550178cf585","kind":"source","path":"crates/judge-registration/src/lib.rs","owner":"judge-registration"},
+  {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"45ce5dc011145cbf81382bb0e3277550178cf585","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
+
+  {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"ed03ba635d6d0033683ada08d8fa77e64635bab2","kind":"source","path":"crates/judge-registration/src/lib.rs","owner":"judge-registration"},
+  {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"ed03ba635d6d0033683ada08d8fa77e64635bab2","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
   {"requirement":"judge-registration/host-registry-contracts","criterion":"d42aef05273e2512fce63f606ecfd350f8ddfeea","kind":"source","path":"crates/judge-registration/src/facts.rs","owner":"judge-registration"},
   {"requirement":"judge-registration/host-registry-contracts","criterion":"d42aef05273e2512fce63f606ecfd350f8ddfeea","kind":"source","path":"crates/judge-registration/src/inputs.rs","owner":"judge-registration"},
   {"requirement":"judge-registration/host-registry-contracts","criterion":"d42aef05273e2512fce63f606ecfd350f8ddfeea","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
