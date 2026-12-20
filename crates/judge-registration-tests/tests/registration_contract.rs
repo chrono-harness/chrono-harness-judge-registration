@@ -1914,8 +1914,16 @@ fn registration_distinguishes_optional_empty_text_from_empty_input_names() {
     for (field, value, expected) in [
         ("unresolved", json!(false), "expected array"),
         ("unresolved", json!(["", null]), "expected string array"),
-        ("inputs", json!(["tool:rust", ""]), "expected nonempty string array"),
-        ("inputs", json!(["tool:rust", 1]), "expected nonempty string array"),
+        (
+            "inputs",
+            json!(["tool:rust", ""]),
+            "expected nonempty string array",
+        ),
+        (
+            "inputs",
+            json!(["tool:rust", 1]),
+            "expected nonempty string array",
+        ),
     ] {
         let mut changed = values.clone();
         let closure = &mut changed.get_mut(support::CONFIG).unwrap()["input_closure"];
