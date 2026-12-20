@@ -80,6 +80,8 @@ chrono-judge-registration test-owners < .chrono-harness/projects.json
 
 在采用逐函数检查的项目中，将 `chrono-judge-registration rust-contracts .chrono-harness/config.json` 登记到首次启用和登记变更的测试计划。在命令末尾加上生产项目或脚本 ID，供该单元的日常测试计划使用。两种调用均从仓库根读取候选源码。生产源码的测试边须能选到本单元的证明计划和契约检查操作。
 
+若 FILEMAP 包含 `reserved_files`，在两种调用的参数末尾追加 `"--candidate", "{candidate}"`，单元 ID 写在这两个参数之前。调度器将占位符替换为完整的候选提交 OID。直接检查时，在干净检出中传入同一固定提交的 `--candidate "$OID"`。命令通过 `chrono-harness git-facts-v1` 核对检出，按候选 Git 模式展开预留行，再检查生产源码。存在预留声明但没有给定提交时退出 2。
+
 在实际生产函数上用 `#[cfg_attr(verus_keep_ghost, verus_spec(...))]` 或 `verus! { ... }` 声明后置条件。仅负责外部调用或协议转发的函数可以用紧邻声明的 `// verus-boundary <sha256> <理由>` 说明边界。诊断会提供重现该声明所需的函数位置和摘要。修改函数后应先核对它仍符合所述边界。宿主通过正常的 `chrono-harness check` 执行登记的 `--no-cheating --no-external-by-default` 整根证明，由外部 I/O 行为测试核对调用结果。 `rust-contracts` 报告违例时退出 1，调用错误时退出 2。
 
 ## 固定 Git 树的 FILEMAP 保留登记

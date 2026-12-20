@@ -691,7 +691,7 @@ fn from_documents(
 /// Read matching files beside the root in lexical order.
 #[cfg(not(verus_keep_ghost))]
 pub fn read_filemap(directory: &std::path::Path, path: &str) -> Result<Value> {
-    read_filemap_view(directory, path, None).map(|view| view.filemap)
+    read_filemap_view(directory, path, None, None).map(|view| view.filemap)
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -699,8 +699,9 @@ pub(crate) fn read_contract_registries(
     directory: &std::path::Path,
     filemap: &str,
     projects: &str,
+    tree: Option<&BTreeMap<String, TreeMode>>,
 ) -> Result<(Value, Value)> {
-    let view = read_filemap_view(directory, filemap, Some(projects))?;
+    let view = read_filemap_view(directory, filemap, Some(projects), tree)?;
     Ok((view.filemap, view.projects.ok_or("missing projects view")?))
 }
 
@@ -709,6 +710,7 @@ fn read_filemap_view(
     directory: &std::path::Path,
     path: &str,
     projects: Option<&str>,
+    tree: Option<&BTreeMap<String, TreeMode>>,
 ) -> Result<FilemapView> {
     use std::path::Path;
     crate::inputs::checked_path(directory, path)?;
@@ -741,11 +743,19 @@ fn read_filemap_view(
         path,
         siblings,
         |source| {
+            if tree.is_some_and(|entries| {
+                !matches!(
+                    entries.get(source),
+                    Some(TreeMode::Regular | TreeMode::Executable)
+                )
+            }) {
+                return Err(format!("{source}: missing regular candidate registry"));
+            }
             let bytes = std::fs::read(crate::inputs::checked_path(directory, source)?)
                 .map_err(|e| format!("{source}: {e}"))?;
             crate::wire::json(&bytes).map_err(|e| format!("{source}: {e}"))
         },
-        None,
+        tree,
         projects,
         None,
     )

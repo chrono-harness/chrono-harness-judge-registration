@@ -49,7 +49,7 @@ fn run(args: &[String]) -> Result<u8, String> {
                 "chrono-judge-registration COMMAND\n\
                  filemap PATH                       Read a FILEMAP and its fragments.\n\
                  execution-methods | test-owners    Read projects JSON from stdin.\n\
-                 rust-contracts CONFIG [UNIT]       Check production function contracts.\n\
+                 rust-contracts CONFIG [UNIT] [--candidate OID]  Check production function contracts.\n\
                  --protocol chrono-judge/v1         Check a sealed change request.\n\
                  --protocol chrono-initial-judge/v1 Check an initial inventory.\n\
                  Check the response for a rejection even when a query exits 0.\n\
@@ -74,16 +74,20 @@ fn run(args: &[String]) -> Result<u8, String> {
         return Ok(0);
     }
     if args.first().map(String::as_str) == Some("rust-contracts") {
-        let [config, rest @ ..] = &args[1..] else {
-            return Err("E_USAGE: rust-contracts CONFIG [UNIT]".into());
+        let (args, candidate) = match &args[1..] {
+            [args @ .., flag, oid] if flag == "--candidate" => (args, Some(oid.as_str())),
+            args => (args, None),
         };
-        if rest.len() > 1 {
-            return Err("E_USAGE: rust-contracts CONFIG [UNIT]".into());
-        }
-        let errors = chrono_judge_registration::rust_contracts::check(
+        let (config, unit) = match args {
+            [config] => (config, None),
+            [config, unit] if unit != "--candidate" => (config, Some(unit.as_str())),
+            _ => return Err("E_USAGE: rust-contracts CONFIG [UNIT] [--candidate OID]".into()),
+        };
+        let errors = chrono_judge_registration::rust_contracts::check_candidate(
             std::path::Path::new("."),
             config,
-            rest.first().map(String::as_str),
+            unit,
+            candidate,
         )?;
         for error in &errors {
             eprintln!("{error}");
