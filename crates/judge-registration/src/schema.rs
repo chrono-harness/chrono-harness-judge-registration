@@ -89,6 +89,102 @@ fn sysroot_name(text: &str) -> (valid: bool)
     text != "." && text != ".." && registered_name(text.as_bytes())
 }
 
+spec fn canonical_at(bytes: Seq<u8>, i: int) -> bool {
+    (i > 0 && bytes[i-1] != 47)
+        || (bytes[i] != 47 && !(bytes[i] == 46 && (i+1 == bytes.len() || bytes[i+1] == 47)))
+}
+
+/// Relative validation already handles parent components. Reports and literal
+/// paths additionally reject empty and single-dot components.
+spec fn canonical_bytes(bytes: Seq<u8>) -> bool {
+    bytes.len() > 0 && bytes.last() != 47
+        && forall|i: int| 0 <= i < bytes.len() ==> #[trigger] canonical_at(bytes, i)
+}
+
+fn canonical_path(path: &str) -> (valid: bool)
+    ensures valid == canonical_bytes(vstd::utf8::encode_utf8(path@)),
+{
+    let bytes = path.as_bytes();
+    if bytes.is_empty() || bytes[bytes.len() - 1] == b'/' {
+        return false;
+    }
+    for i in 0..bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(path@),
+            forall|j: int| 0 <= j < i ==> #[trigger] canonical_at(bytes@, j),
+    {
+        if (i == 0 || bytes[i - 1] == b'/')
+            && (bytes[i] == b'/' || (bytes[i] == b'.'
+                && (i + 1 == bytes.len() || bytes[i + 1] == b'/'))) {
+            assert(!canonical_at(bytes@, i as int));
+            assert(exists|j: int| 0 <= j < bytes.len() && !#[trigger] canonical_at(bytes@, j));
+            return false;
+        }
+    }
+    true
+}
+
+spec fn in_state(bytes: Seq<u8>) -> bool {
+    let prefix = vstd::utf8::encode_utf8(".chrono-harness/state/"@);
+    bytes.len() > prefix.len() && super::verified_path_components::byte_prefix(bytes, prefix)
+}
+
+fn state_descendant(path: &str) -> (valid: bool)
+    ensures valid == in_state(vstd::utf8::encode_utf8(path@)),
+{
+    let bytes = path.as_bytes();
+    let prefix = ".chrono-harness/state/".as_bytes();
+    bytes.len() > prefix.len() && super::verified_path_components::has_byte_prefix(bytes, prefix)
+}
+
+spec fn path_byte(b: u8) -> bool {
+    b != 0 && b != 10 && b != 13 && b != 92
+}
+
+spec fn relative_text(bytes: Seq<u8>) -> bool {
+    bytes.len() > 0 && forall|i: int| 0 <= i < bytes.len() ==> path_byte(#[trigger] bytes[i])
+}
+
+fn valid_relative_text(bytes: &[u8]) -> (valid: bool)
+    ensures valid == relative_text(bytes@),
+{
+    for i in 0..bytes.len()
+        invariant forall|j: int| 0 <= j < i ==> path_byte(#[trigger] bytes@[j]),
+    {
+        let b = bytes[i];
+        if b == 0 || b == 10 || b == 13 || b == 92 {
+            return false;
+        }
+    }
+    !bytes.is_empty()
+}
+
+enum PathUse { External, Relative, Literal, State }
+enum PathError { Metadata, Relative, State, Canonical }
+
+fn admit_path(path: &str, usage: PathUse, metadata: bool, normal: bool)
+    -> (result: std::result::Result<(), PathError>)
+    ensures ({
+        let bytes = vstd::utf8::encode_utf8(path@);
+        if metadata { result == Err::<(), _>(PathError::Metadata) }
+        else if usage is External { result.is_ok() }
+        else if !normal || !relative_text(bytes) { result == Err::<(), _>(PathError::Relative) }
+        else if usage is State && !in_state(bytes) { result == Err::<(), _>(PathError::State) }
+        else if !(usage is Relative) && !canonical_bytes(bytes) {
+            result == Err::<(), _>(PathError::Canonical)
+        } else { result.is_ok() }
+    }),
+{
+    if metadata { return Err(PathError::Metadata); }
+    if matches!(usage, PathUse::External) { return Ok(()); }
+    if !normal || !valid_relative_text(path.as_bytes()) { return Err(PathError::Relative); }
+    if matches!(usage, PathUse::State) && !state_descendant(path) { return Err(PathError::State); }
+    if !matches!(usage, PathUse::Relative) && !canonical_path(path) {
+        return Err(PathError::Canonical);
+    }
+    Ok(())
+}
+
 fn collection_limit(size: Option<u64>) -> (valid: bool)
     ensures valid == (size matches Some(n) && 1 <= n <= 67108864),
 {
@@ -395,28 +491,28 @@ pub fn validate_reference_syntax(declaration: &Value) -> Result {
 #[cfg(not(verus_keep_ghost))]
 use crate::wire;
 #[cfg(not(verus_keep_ghost))]
-fn outside_git_metadata(input: &std::path::Path) -> std::result::Result<(), String> {
-    if input.components().any(|part| {
+// verus-boundary c52ff6ad4ff16533207c33290dc9c8e1b3465a7d7f2d27d1da9320392de6f7ab std::path supplies native components to is_git_metadata and the normal-component observation. Render the error selected by admit_path.
+fn check_path(path: &str, usage: PathUse, context: &str) -> Result {
+    use std::path::{Component, Path};
+    let input = Path::new(path);
+    let metadata = input.components().any(|part| {
         crate::verified_path_components::is_git_metadata(part.as_os_str().as_encoded_bytes())
-    }) {
-        return Err(format!("protected Git metadata path: {}", input.display()));
-    }
-    Ok(())
+    });
+    let normal = input
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    admit_path(path, usage, metadata, normal).map_err(|reason| match reason {
+        PathError::Metadata => format!("protected Git metadata path: {}", input.display()),
+        PathError::Relative => format!("invalid relative path: {path:?}"),
+        PathError::State => context.into(),
+        PathError::Canonical => format!("noncanonical path {path}"),
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 859f5b934d2c9b1db8d705119ad7fd5fb54181593acef255ac5e7fb4c2a76fc8 Pass the original spelling to the native component adapter for relative paths.
 pub(crate) fn relative_path(path: &str) -> std::result::Result<(), String> {
-    use std::path::{Component, Path};
-    outside_git_metadata(Path::new(path))?;
-    if path.is_empty()
-        || path.contains(['\0', '\n', '\r', '\\'])
-        || Path::new(path)
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-    {
-        return Err(format!("invalid relative path: {path:?}"));
-    }
-    Ok(())
+    check_path(path, PathUse::Relative, "")
 }
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Map, Value};
@@ -483,31 +579,19 @@ fn choice(v: &Value, choices: &[&str]) -> Result {
     supported_choice(string(v)?, choices).map_err(|s| format!("unsupported value {s}"))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8209056530f2b7190121057f7ebffc3ddecf3bb0daed486d6f2b19f3e6392721 Borrow a required JSON string and propagate the literal path verdict.
 pub(crate) fn path(v: &Value) -> Result {
     literal_path(string(v)?)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7b83e5b67e3acb9a07fbeacee4e5d721606d3542e881226cb86acaec8d1c455e Project native path components for literal registration without normalizing the bytes.
 pub(crate) fn literal_path(p: &str) -> Result {
-    relative_path(p)?;
-    canonical_path(p)
+    check_path(p, PathUse::Literal, "")
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d7973ebfa0c48eb5cafee703642932c3fb44cc9dd21c9293a503496e425b599c Borrow the JSON path and caller diagnostic for state report admission.
 pub(crate) fn state_path(v: &Value, context: &str) -> Result {
-    let p = string(v)?;
-    relative_path(p)?;
-    if p.strip_prefix(".chrono-harness/state/")
-        .is_none_or(str::is_empty)
-    {
-        return Err(context.into());
-    }
-    canonical_path(p)
-}
-#[cfg(not(verus_keep_ghost))]
-fn canonical_path(p: &str) -> Result {
-    if p.split('/').any(|c| c.is_empty() || c == ".") {
-        return Err(format!("noncanonical path {p}"));
-    }
-    Ok(())
+    check_path(string(v)?, PathUse::State, context)
 }
 #[cfg(not(verus_keep_ghost))]
 fn paths(v: &Value) -> Result {
@@ -935,7 +1019,7 @@ pub fn config(v: &Value) -> Result {
         }
         let s = string(&i["location"])?;
         if std::path::Path::new(s).is_absolute() {
-            outside_git_metadata(std::path::Path::new(s))?;
+            check_path(s, PathUse::External, "")?;
         } else {
             path(&i["location"])?;
         }
