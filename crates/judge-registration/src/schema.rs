@@ -59,6 +59,49 @@ fn string_elements<T: StringElement>(rows: &[T], nonempty: bool)
     Ok(())
 }
 
+spec fn name_byte(b: u8) -> bool {
+    (48 <= b <= 57) || (65 <= b <= 90) || (97 <= b <= 122)
+        || b == 46 || b == 45 || b == 95
+}
+
+fn registered_name(bytes: &[u8]) -> (valid: bool)
+    ensures valid == (bytes.len() > 0 && forall|i: int|
+        0 <= i < bytes.len() ==> name_byte(#[trigger] bytes@[i])),
+{
+    for i in 0..bytes.len()
+        invariant forall|j: int| 0 <= j < i ==> name_byte(#[trigger] bytes@[j]),
+    {
+        let b = bytes[i];
+        if !((b'0' <= b && b <= b'9') || (b'A' <= b && b <= b'Z')
+            || (b'a' <= b && b <= b'z') || b == b'.' || b == b'-' || b == b'_') {
+            return false;
+        }
+    }
+    !bytes.is_empty()
+}
+
+fn sysroot_name(text: &str) -> (valid: bool)
+    ensures valid == (text@ != "."@ && text@ != ".."@ &&
+        vstd::utf8::encode_utf8(text@).len() > 0 &&
+        forall|i: int| 0 <= i < vstd::utf8::encode_utf8(text@).len() ==>
+            name_byte(#[trigger] vstd::utf8::encode_utf8(text@)[i])),
+{
+    text != "." && text != ".." && registered_name(text.as_bytes())
+}
+
+fn collection_limit(size: Option<u64>) -> (valid: bool)
+    ensures valid == (size matches Some(n) && 1 <= n <= 67108864),
+{
+    matches!(size, Some(n) if n > 0 && n <= 64 * 1024 * 1024)
+}
+
+fn shared_assignment<T: StringElement>(owners: &[T]) -> (valid: bool)
+    ensures valid == (owners.len() >= 2 && forall|i: int|
+        0 <= i < owners.len() ==> valid_element(#[trigger] &owners[i], false)),
+{
+    owners.len() >= 2 && string_elements(owners, false).is_ok()
+}
+
 fn required_string(value: Option<&str>) -> (result: std::result::Result<&str, String>)
     ensures
         result.is_ok() == (value matches Some(s) && s@.len() > 0),
@@ -875,10 +918,7 @@ pub fn config(v: &Value) -> Result {
                             );
                         }
                         for &field in fields {
-                            if !string(&sysroot[field])?.bytes().all(|b| {
-                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
-                            }) || matches!(sysroot[field].as_str(), Some("." | ".."))
-                            {
+                            if !sysroot_name(string(&sysroot[field])?) {
                                 return Err(format!("invalid sysroot {field}"));
                             }
                         }
@@ -977,11 +1017,7 @@ fn validate_execution_units(v: &Value) -> Result {
         return Err("execution_units.units must be nonempty".into());
     }
     for (id, unit) in units {
-        if id.is_empty()
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
+        if !registered_name(id.as_bytes()) {
             return Err(format!("invalid execution unit ID {id}"));
         }
         object(unit, &["tests", "report_path"], &[])?;
@@ -997,10 +1033,7 @@ fn validate_execution_units(v: &Value) -> Result {
         &[],
     )?;
     for key in ["manifest_bytes", "report_bytes"] {
-        if !limits[key]
-            .as_u64()
-            .is_some_and(|n| n > 0 && n <= 64 * 1024 * 1024)
-        {
+        if !collection_limit(limits[key].as_u64()) {
             return Err(format!("invalid execution unit limit {key}"));
         }
     }
@@ -1012,7 +1045,7 @@ fn validate_execution_units(v: &Value) -> Result {
             return Err("empty shared operation".into());
         }
         let owners = owners.as_array().ok_or("shared operation owners")?;
-        if owners.len() < 2 || owners.iter().any(|v| v.as_str().is_none()) {
+        if !shared_assignment(owners) {
             return Err(format!("invalid shared operation assignment {operation}"));
         }
     }
