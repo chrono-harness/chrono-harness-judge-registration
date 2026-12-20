@@ -229,6 +229,47 @@ mod native {
             .unwrap_or_default()
     }
 
+    // A bare thread_local! may resolve to a macro that generates items.
+    // Only admit standard declarations whose entire body parses as data.
+    fn standard_thread_locals(node: Node<'_>, source: &str) -> bool {
+        if !node
+            .child_by_field_name("macro")
+            .is_some_and(|path| spelling(path, source) == "::std::thread_local")
+        {
+            return false;
+        }
+        let Some(body) = named(node).find(|n| n.kind() == "token_tree") else {
+            return false;
+        };
+        let text = spelling(body, source);
+        let Some(items) = text.get(1..text.len().saturating_sub(1)) else {
+            return false;
+        };
+        let Ok(tree) = parse(tree_sitter_rust::LANGUAGE.into(), items) else {
+            return false;
+        };
+        fn data(node: Node<'_>) -> bool {
+            !matches!(
+                node.kind(),
+                "function_item"
+                    | "function_signature_item"
+                    | "closure_expression"
+                    | "macro_invocation"
+                    | "macro_definition"
+                    | "mod_item"
+                    | "attribute_item"
+                    | "inner_attribute_item"
+            ) && named(node).all(data)
+        }
+        let root = tree.root_node();
+        let mut declarations = named(root).filter(|n| !comment(*n)).peekable();
+        !root.has_error()
+            && declarations.peek().is_some()
+            && declarations.all(|n| {
+                n.kind() == "static_item" && n.child_by_field_name("value").is_some() && data(n)
+            })
+    }
+
     // On a failed parse, distinguish Rust names from Verus syntax in the
     // grammar input only. Keep original byte offsets for names and digests.
     fn disambiguate_names(node: Node<'_>, source: &str, base: usize, text: &mut String) {
@@ -548,7 +589,7 @@ mod native {
                                         | "declaration_list"
                                         | "declaration_with_attrs"
                                         | "verus_block"
-                                )
+                                ) && !standard_thread_locals(child, source)
                             {
                                 return Err(format!(
                                     "{}:{line}: cannot enumerate functions from {macro_name}!; declare production functions directly in the registered Rust source",
