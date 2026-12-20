@@ -129,6 +129,24 @@ pub fn check(b: bool) -> (ok: bool)
     }
 
     #[test]
+    fn a_view_of_proof_is_an_identifier_not_a_proof_block() {
+        let source = r#"use vstd::prelude::*;
+verus! {
+pub fn duplicate(proof: &str) -> (out: String)
+    ensures out@ == proof@,
+{ proof.to_string() }
+}"#;
+        assert_eq!(check(&source.replace("proof", "text"), true), Ok(()));
+        assert_eq!(check(source, true), Ok(()));
+        let missing = source.replace("ensures out@ == proof@,", "");
+        let error = check(&missing, true).unwrap_err();
+        assert!(error.contains("duplicate: missing"), "{error}");
+        let invalid = source.replace("proof@,", "proof@ ==,");
+        let error = check(&invalid, true).unwrap_err();
+        assert!(error.contains("could not parse"), "{error}");
+    }
+
+    #[test]
     fn proof_as_a_field_receiver_preserves_proof_blocks_and_functions() {
         let source = r#"verus! {
 pub struct Value { pub report: bool }
