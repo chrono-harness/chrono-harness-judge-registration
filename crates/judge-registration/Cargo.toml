@@ -17,7 +17,7 @@ bench = false
 
 [dependencies]
 flate2 = "1.1.11"
-vstd = "=0.0.0-2026-12-06-0432"
+vstd = "=0.0.0-2026-12-13-1030"
 serde_yaml_ng = "=0.10.0"
 litrs = "=1.1.0"
 tree-sitter = "=0.27.3"
