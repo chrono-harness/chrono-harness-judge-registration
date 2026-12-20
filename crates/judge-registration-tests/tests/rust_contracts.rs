@@ -229,16 +229,41 @@ mod native {
         let mut host = Host::new();
         for args in [
             json!(["rust-contracts", CONFIG, "--candidate", "{candidate}"]),
-            json!(["rust-contracts", CONFIG, "api", "--candidate", "{candidate}"]),
+            json!([
+                "rust-contracts",
+                CONFIG,
+                "api",
+                "--candidate",
+                "{candidate}"
+            ]),
         ] {
             host.projects["projects"][0]["actions"]["contracts"]["argv"] = args;
             assert!(host.check(None).unwrap().is_empty());
         }
         for args in [
             json!(["rust-contracts", CONFIG, "--candidate", "HEAD"]),
-            json!(["rust-contracts", "other.json", "api", "--candidate", "{candidate}"]),
-            json!(["rust-contracts", CONFIG, "other", "--candidate", "{candidate}"]),
-            json!(["rust-contracts", CONFIG, "api", "--candidate", "{candidate}", "extra"]),
+            json!([
+                "rust-contracts",
+                "other.json",
+                "api",
+                "--candidate",
+                "{candidate}"
+            ]),
+            json!([
+                "rust-contracts",
+                CONFIG,
+                "other",
+                "--candidate",
+                "{candidate}"
+            ]),
+            json!([
+                "rust-contracts",
+                CONFIG,
+                "api",
+                "--candidate",
+                "{candidate}",
+                "extra"
+            ]),
         ] {
             host.projects["projects"][0]["actions"]["contracts"]["argv"] = args;
             host.rejects("select a test plan that runs rust-contracts for api");
