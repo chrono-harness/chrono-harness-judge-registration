@@ -142,6 +142,36 @@ mod native {
     }
 
     #[test]
+    fn grouped_broadcast_imports_and_terminal_names_preserve_contracts() {
+        let source = r#"verus! {
+pub broadcast proof fn exact(x: int) ensures #[trigger] identity(x) == x, {}
+pub open spec fn identity(x: int) -> int { x }
+pub fn first(x: bool) -> (v: bool) ensures v == x, {
+    broadcast use {exact};
+    x
+}
+pub fn second(x: bool) -> (matches: bool) ensures matches == x, {
+    let matches = x;
+    proof { assert(x == matches); }
+    matches
+}
+}"#;
+        assert_eq!(check(source, true), Ok(()));
+        let missing = source.replace("ensures matches == x,", "");
+        let errors = check(&missing, true).unwrap_err();
+        assert!(
+            errors.contains("src/example.rs:8: second: missing"),
+            "{errors}"
+        );
+        let bad_import = source.replace("{exact}", "{exact,,}");
+        assert!(
+            check(&bad_import, true)
+                .unwrap_err()
+                .contains("could not parse")
+        );
+    }
+
+    #[test]
     fn parses_extensional_equality_inside_verus_macro_only() {
         let source = r#"mod rules { vstd::prelude::verus! {
             fn same(a: &[u8], b: &[u8]) -> (r: bool)
