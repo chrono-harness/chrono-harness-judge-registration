@@ -4423,6 +4423,30 @@ fn capture_plan_resolves_only_pinned_external_program_inputs() {
     );
     std::fs::write(&external_file, b"different").unwrap();
     assert!(collect(&q).unwrap_err().contains("digest differs"));
+    let mut baseline = q.clone();
+    baseline["baseline"] = json!(true);
+    assert!(
+        collect(&baseline)
+            .unwrap_err()
+            .contains("missing base endpoint")
+    );
+    let old = "a".repeat(40);
+    let new = "b".repeat(40);
+    baseline["endpoint"] = json!({"base":old,"candidate":new,"commit":new});
+    assert!(
+        collect(&baseline)
+            .unwrap_err()
+            .contains("fixed base endpoint")
+    );
+    baseline["endpoint"]["commit"] = json!(old);
+    baseline["documents"][support::CONFIG]["environment"]["inputs"][0]["location"] = json!("file");
+    assert_eq!(collect(&baseline).unwrap()["required"], json!(["image"]));
+    baseline["documents"][support::CONFIG]["environment"]["inputs"][0]["location"] =
+        json!(location);
+    let projected = collect(&baseline).unwrap();
+    assert_eq!(projected["required"], json!([]));
+    assert!(projected.get("installed_paths").is_none());
+    assert!(collect(&q).unwrap_err().contains("digest differs"));
     q["required"] = json!([]);
     let skipped = collect(&q).unwrap();
     assert_eq!(skipped["required"], json!([]));

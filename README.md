@@ -1,5 +1,7 @@
 # chrono-harness-judge-registration
 
+For a fresh base capture, Inputs supplies `baseline: true` and `endpoint` with `base`, `candidate` and `commit` to Registration. The commit must be the distinct base. This projection omits registered installed programs and their relative members. Ordinary files remain in scope. Reusing previous results still requires the original evidence.
+
 [中文](README.zh-CN.md) · [Setup and checks](.chrono-harness/USAGE.md) · [Product SPEC](spec/catalog.json) · [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
 Registration validates project registries, execution methods and consumer contracts. It interprets the same fixed base and candidate for the judges that select tests, schedule work and verify results.
