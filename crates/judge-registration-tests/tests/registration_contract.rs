@@ -411,6 +411,13 @@ fn execution_report_registration_preserves_path_boundaries() {
         ("collected.json", "a/../one.json", "two.json", false),
         ("collected.json", "one.json\0", "two.json", false),
         ("collected.json", "a//one.json", "two.json", false),
+        ("collected.json", "a/", "two.json", false),
+        ("collected.json", "a/.", "two.json", false),
+        ("collected.json", "a/.one", "two.json", true),
+        ("collected.json", "a/..one", "two.json", true),
+        ("collected.json", "a/one\n", "two.json", false),
+        ("collected.json", "a/one\r", "two.json", false),
+        ("collected.json", "a\\one", "two.json", false),
         ("a/./all.json", "one.json", "two.json", false),
         ("collected.json", "a/./one.json", "two.json", false),
     ] {
