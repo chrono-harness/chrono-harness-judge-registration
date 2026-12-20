@@ -231,19 +231,28 @@ mod native {
 
     // On a failed parse, distinguish Rust names from Verus syntax in the
     // grammar input only. Keep original byte offsets for names and digests.
-    fn disambiguate_names(node: Node<'_>, source: &str, base: usize, text: &mut str) {
+    fn disambiguate_names(node: Node<'_>, source: &str, base: usize, text: &mut String) {
         if node.kind() == "identifier" {
-            let next = std::iter::successors(node.next_sibling(), Node::next_sibling)
-                .find(|n| !comment(*n))
+            let mut rest = std::iter::successors(node.next_sibling(), Node::next_sibling)
+                .filter(|n| !comment(*n))
                 .map(|n| spelling(n, source));
+            let next = rest.next();
+            let start = "verus!".len() + (node.start_byte() - base);
             let identifier = match spelling(node, source) {
                 "exists" => !next.is_some_and(|s| s.starts_with('|')),
                 "open" | "closed" => !matches!(next, Some("spec" | "proof" | "exec" | "fn")),
-                "matches" => next == Some("!"),
+                "matches" => matches!(next, Some("!" | "}")),
+                // Parse the grouped use tree as Rust. The compiler checks
+                // broadcast semantics against the untouched source.
+                "broadcast"
+                    if next == Some("use") && rest.next().is_some_and(|s| s.starts_with('{')) =>
+                {
+                    text.replace_range(start..start + "broadcast".len(), "         ");
+                    false
+                }
                 _ => false,
             };
             if identifier {
-                let start = node.start_byte() - base;
                 text[start..start + 1].make_ascii_uppercase();
             }
         } else if node.kind() == "token_tree" {
@@ -279,8 +288,7 @@ mod native {
         let mut tree = parse(tree_sitter_verus::LANGUAGE.into(), &block)?;
         if tree.root_node().has_error() {
             let mut grammar_input = block.clone();
-            let body_text = &mut grammar_input["verus!".len()..];
-            disambiguate_names(body, source, body.start_byte(), body_text);
+            disambiguate_names(body, source, body.start_byte(), &mut grammar_input);
             if grammar_input != block {
                 tree = parse(tree_sitter_verus::LANGUAGE.into(), &grammar_input)?;
             }
