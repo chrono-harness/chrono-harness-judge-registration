@@ -122,10 +122,42 @@ pub open spec fn lowercase_hex(b: u8) -> bool {
     (48 <= b <= 57) || (97 <= b <= 102)
 }
 
-pub open spec fn full_commit(bytes: Seq<u8>) -> bool {
+pub open spec fn oid_spelling(bytes: Seq<u8>) -> bool {
     &&& bytes.len() == 40 || bytes.len() == 64
     &&& forall|i: int| 0 <= i < bytes.len() ==> lowercase_hex(#[trigger] bytes[i])
+}
+
+pub open spec fn full_commit(bytes: Seq<u8>) -> bool {
+    &&& oid_spelling(bytes)
     &&& exists|i: int| 0 <= i < bytes.len() && #[trigger] bytes[i] != 48
+}
+
+pub(crate) fn valid_oid(oid: &str, require_nonzero: bool) -> (valid: bool)
+    ensures valid == if require_nonzero {
+        full_commit(vstd::utf8::encode_utf8(oid@))
+    } else {
+        oid_spelling(vstd::utf8::encode_utf8(oid@))
+    },
+{
+    let bytes = oid.as_bytes();
+    if bytes.len() != 40 && bytes.len() != 64 {
+        return false;
+    }
+    let mut nonzero = false;
+    for i in 0..bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(oid@),
+            bytes.len() == 40 || bytes.len() == 64,
+            forall|j: int| 0 <= j < i ==> lowercase_hex(#[trigger] bytes@[j]),
+            nonzero == (exists|j: int| 0 <= j < i && #[trigger] bytes@[j] != 48),
+    {
+        let b = bytes[i];
+        if !(b'0' <= b && b <= b'9' || b'a' <= b && b <= b'f') {
+            return false;
+        }
+        nonzero = nonzero || b != b'0';
+    }
+    !require_nonzero || nonzero
 }
 
 pub fn full_oid(oid: &str) -> (result: Result<(), String>)
@@ -133,27 +165,11 @@ pub fn full_oid(oid: &str) -> (result: Result<(), String>)
         result.is_ok() == full_commit(vstd::utf8::encode_utf8(oid@)),
         result.is_err() ==> result.unwrap_err()@ == "expected full nonzero lowercase commit OID"@,
 {
-    let bytes = oid.as_bytes();
-    let message = "expected full nonzero lowercase commit OID";
-    if bytes.len() != 40 && bytes.len() != 64 {
-        return Err(message.to_string());
+    if valid_oid(oid, true) {
+        Ok(())
+    } else {
+        Err("expected full nonzero lowercase commit OID".to_string())
     }
-    let mut nonzero = false;
-    for i in 0..bytes.len()
-        invariant
-            bytes@ == vstd::utf8::encode_utf8(oid@),
-            bytes.len() == 40 || bytes.len() == 64,
-            message@ == "expected full nonzero lowercase commit OID"@,
-            forall|j: int| 0 <= j < i ==> lowercase_hex(#[trigger] bytes@[j]),
-            nonzero == (exists|j: int| 0 <= j < i && #[trigger] bytes@[j] != 48),
-    {
-        let b = bytes[i];
-        if !(b'0' <= b && b <= b'9' || b'a' <= b && b <= b'f') {
-            return Err(message.to_string());
-        }
-        nonzero = nonzero || b != b'0';
-    }
-    if nonzero { Ok(()) } else { Err(message.to_string()) }
 }
 }
 
