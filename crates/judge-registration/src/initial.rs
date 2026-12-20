@@ -82,7 +82,23 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> Re
     {
         return Err("initial profile differs from fixed candidate".into());
     }
-    let profile: Value = crate::wire::decode(&bytes)?;
+    let profile: Value =
+        crate::wire::decode(&bytes).map_err(|e| format!("{}: {e}", req.profile_path))?;
+    if profile["schema"] != "chrono-initial-check/v2" {
+        return Err(format!(
+            "{}#/schema: migrate to chrono-initial-check/v2",
+            req.profile_path
+        ));
+    }
+    for (index, binding) in profile["judges"]
+        .as_array()
+        .ok_or("initial judge bindings")?
+        .iter()
+        .enumerate()
+    {
+        crate::schema::judge_fields(binding)
+            .map_err(|e| format!("{}#/judges/{index}: {e}", req.profile_path))?;
+    }
     wire::evidence::<()>(json!({"operation":"validate-initial-profile","profile":profile}))?;
     if profile["host_config"] != req.config_path {
         return Err("initial host config mismatch".into());
@@ -97,8 +113,6 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> Re
     let image = wire::bound_judge_path(root, binding)?;
     if fs::canonicalize(image).map_err(|e| e.to_string())?
         != fs::canonicalize(&exe).map_err(|e| e.to_string())?
-        || binding["sha256"] != sha256(&fs::read(&exe).map_err(|e| e.to_string())?)
-        || binding["version"] != env!("CARGO_PKG_VERSION")
     {
         return Err("initial binding differs from actual registration executable".into());
     }
@@ -121,6 +135,7 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> Re
         return Err("initial registry selection binding mismatch".into());
     }
     let r = Registrations::load(&values, &req.config_path)?;
+    r.require_versions(false)?;
     crate::freeze::check(&Value::Null, r.filemap(), "", &req.candidate.commit, |op| {
         reader.query(op)
     })

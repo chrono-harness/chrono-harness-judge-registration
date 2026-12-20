@@ -29,7 +29,7 @@ chrono-judge-registration test-owners < .chrono-harness/projects.json
 
 分片的生产者和配对测试一起移出宿主时，在原 `filemap.*.json` 中添加 `retirements` 数组。每行沿用 workflow 的 `kind`、`id`、`replacement`、`reason`。生产者填 `script` 或 `project`，测试填 `test`，两行 `replacement` 都为 `null`。判官按固定基线核对原分片的定义、配对和候选的剩余引用。汇总在 `input_selection.joint_retirements` 留下旧测试的未决域，现役或替代测试仍核对双端运行环境。
 
-平台配置须使用 v4 的 `selected-tests`。基线和候选分别读取自身 Git 原件。已有计划缺覆盖时，先在旧入口支持的基线配置补上实际声明，验收并合入默认分支。安装支持分片的版本时，再把同一组声明移入项目分片。宿主定义的 plan、绑定 ID 及覆盖消费者必须有唯一来源。
+平台配置须使用 v5 的 `selected-tests`。基线和候选分别读取自身 Git 原件。已有计划缺覆盖时，先在旧入口支持的基线配置补上实际声明，验收并合入默认分支。安装支持分片的版本时，再把同一组声明移入项目分片。宿主定义的 plan、绑定 ID 及覆盖消费者必须有唯一来源。
 
 ### 从条件定位登记文件
 
@@ -123,25 +123,25 @@ chrono-judge-registration test-owners < .chrono-harness/projects.json
 
 `chrono-judge-registration input-profile-v1` 接收含 `config` 与 `inspect_execution_units` 的 JSON。返回 `credential_environment` 名称，以及需要检查时经核对的 `has_execution_units`。inputs 以此决定采集时省去哪些环境变量，以及组合快照是否需要按单元计算输入。
 
-`chrono-judge-registration capture-plan-v1` 接受 config（配置入口路径）、documents（调用方从固定提交读取的登记文档）。指定 unit 可捕获一个单元。对固定端点调用 collection-inputs-v1 后，可将该端点返回的输入 ID 数组传入 required。登记判官核对每个 ID，并只解析所选安装文件。unit 和 required 同时出现会退出 2。它执行登记校验并返回 effective_config、selection、schema 及该次捕获所需的输入 ID 集合 required。成功退出 0，未知单元或无效登记退出 2 并写出原错误。实际环境、文件和输出快照由 inputs 负责。 对已声明存在、固定 SHA-256 且同路径登记为工具的输入，若 `.chrono-harness/bin/` 下最后一级是树外普通发行文件的链接，返回 `installed_paths`，按输入 ID 给出本机通过摘要核对的文件地址。采集器用此地址读原件，输入登记和快照继续引用宿主内的逻辑位置。普通输入仍按原路径核对。
+`chrono-judge-registration capture-plan-v1` 接受 config（配置入口路径）、documents（调用方从固定提交读取的登记文档）。指定 unit 可捕获一个单元。对固定端点调用 collection-inputs-v1 后，可将该端点返回的输入 ID 数组传入 required。登记判官核对每个 ID，并只解析所选安装文件。unit 和 required 同时出现会退出 2。它执行登记校验并返回 effective_config、selection、schema 及该次捕获所需的输入 ID 集合 required。成功退出 0，未知单元或无效登记退出 2 并写出原错误。实际环境、文件和输出快照由 inputs 负责。 对已声明存在且同路径登记为工具的输入，若 `.chrono-harness/bin/` 下最后一级是树外普通发行文件的链接，返回 `installed_paths`，按输入 ID 给出本机解析出的文件地址。采集器用此地址读原件，输入登记和快照继续引用宿主内的逻辑位置。普通输入仍按原路径核对。
 
-配置 v4 的 `present` 文件可设 `relative_to_sysroot`，包含 `tool`、`toolchain` 和 `target`，并登记 sysroot 相对 `location`、字节数 `length` 与 `sha256`。`tool` 指向宿主登记的 Verus，`verus` 和 `rust_verify` 须有同一工具的 `relative_to_tool` 摘要登记。独立的原生工具链可使用 `.chrono-harness/bin/rustc`，登记同一工具的 `rustc` 文件摘要。两个工具均登记 `--version`，可省略 `expected_version` 或设为 null。实测版本须与工具链一致，rustc 报告的发行号与工具链前缀相同，Verus 报告的本机平台和工具链与登记相同。声明精确版本时，实际输出去掉尾部空白后还须与声明一致。采集时核对安装文件属于所选 Rustup 工具链，并核对编译器实际报告的 sysroot 与目标库目录。采集者在请求中传入快照所用的 `inherited_environment`，包括以 `null` 表示的缺失值及凭据，然后按现有 `installed_paths` 读取成员并复核快照的长度与摘要。需要该成员时，登记判官以同一有效环境复核现役候选的 Verus 版本、sysroot 和目标库目录。路径必须位于该环境选定的 `$RUSTUP_HOME/toolchains/<toolchain>` 下，未设置 `RUSTUP_HOME` 时用 `$HOME/.rustup`。当前接纳 macOS ARM64 和 Linux x86-64 的本机 Rust 目标。历史快照仍使用原件的长度和摘要。
+当前 `relative_to_sysroot` 只含 `tool` 和 `target`。用 `relative_to_tool` 登记启动器和所需的 Verus 后端 `rust_verify`。按本次 `--print sysroot --print target-libdir` 输出定位目录，核对 Rustup 根、目标库和成员路径，按快照核验原件。
 
-历史基线采集可调用 `baseline-capture-plan-v1`。调用方在 `capture` 中传入固定基线的采集请求，在 `release_toolchains` 中传入已核验发行归档的物理绝对目录。目录下按完整 Rust 工具链名存放文件。登记器从基线配置核对本机平台、编译器声明、启动文件和后端摘要，再逐项核对所选 sysroot 成员的长度与 SHA-256。候选端继续使用 `capture-plan-v1` 实测编译器。
+历史基线采集可调用 `baseline-capture-plan-v1`。调用方在 `capture` 中传入固定基线的采集请求，在 `release_toolchains` 中传入已核验发行归档的物理绝对目录。v5 传入经核验的 sysroot 目录本身。旧格式在目录下按完整 Rust 工具链名存放文件。登记器从基线配置核对本机平台、编译器声明、启动文件和后端摘要，再逐项核对所选 sysroot 成员的长度与 SHA-256。候选端继续使用 `capture-plan-v1` 实测编译器。
 
-使用平台选择器的 v4 macOS 配置可在 `present` 文件上登记 `sdk_alias`。登记平台与 SDK 名称（如 `MacOSX15.5.sdk`），`location`、`resolved` 和有序 `links[].path` 均相对于所选 SDK 的父目录，包含 SDK 名称。每个链接的 `target` 是同级名称。完整绝对路径的既有声明仍按其指定位置核验。`capture-plan-v1` 依据同一份 `inherited_environment`，用系统 `xcrun` 查找实际的 macOS SDK，核对选择结果及每级路径，只在 SDK 根和文件终点接纳登记的同级跳转。把相对路径展开到本轮所选的实际安装后，在 `sdk_aliases` 按输入 ID 返回 `{alias, sha256, length}`。登记核对 v3 blob 的别名与固定配置、平台一致，并重读 blob 验证摘要和长度。现役必需输入还重新核对 SDK 查找、路径链和最终文件字节。
+使用平台选择器的 v5 macOS 配置可在 `present` 文件上登记 `sdk_alias`。登记平台与 SDK 名称（如 `MacOSX15.5.sdk`），`location`、`resolved` 和有序 `links[].path` 均相对于所选 SDK 的父目录，包含 SDK 名称。每个链接的 `target` 是同级名称。完整绝对路径的既有声明仍按其指定位置核验。`capture-plan-v1` 依据同一份 `inherited_environment`，用系统 `xcrun` 查找实际的 macOS SDK，核对选择结果及每级路径，只在 SDK 根和文件终点接纳登记的同级跳转。把相对路径展开到本轮所选的实际安装后，在 `sdk_aliases` 按输入 ID 返回 `{alias, sha256, length}`。登记核对 v3 blob 的别名与固定配置、平台一致，并重读 blob 验证摘要和长度。现役必需输入还重新核对 SDK 查找、路径链和最终文件字节。
 
-同一 macOS 配置的 `present` 输入可用 `xcrun_tool: true`、`location: "clang"` 或 `"ld"` 和 `sha256` 登记 Xcode 工具。`capture-plan-v1` 以该次有效的 `DEVELOPER_DIR`、`SDKROOT` 运行系统 xcrun 的 `--no-cache --sdk macosx --find` 查询，核对返回文件的摘要，并在 `installed_paths` 返回实际路径。
+同一 macOS 配置的 `present` 输入可用 `xcrun_tool: true`、`location: "clang"` 或 `"ld"` 登记 Xcode 工具。`capture-plan-v1` 以该次有效的 `DEVELOPER_DIR`、`SDKROOT` 运行系统 xcrun 的 `--no-cache --sdk macosx --find` 查询，记录返回文件的摘要，并在 `installed_paths` 返回实际路径。
 
-Linux x86_64 的 v4 平台配置可为 `present` 输入登记 `system_alias`、原绝对位置 `location`、`sha256` 与字节数 `length`。别名包含 `platform: linux-x86_64`、普通文件的绝对终点 `resolved` 及有序 `links`。每步保留绝对地址 `path` 与链接原文 `target`，后者可为相对或绝对路径。登记器按实际查找逐级核对目录和链接，在 `system_aliases` 中按输入 ID 返回 `{alias, sha256, length}`。v3 blob 保留来源，现场复验再次查找。
+Linux x86_64 的 v5 平台配置可为 `present` 输入登记 `system_alias`、原绝对位置 `location`。别名包含 `platform: linux-x86_64`、普通文件的绝对终点 `resolved` 及有序 `links`。每步保留绝对地址 `path` 与链接原文 `target`，后者可为相对或绝对路径。登记器按实际查找逐级核对目录和链接，在 `system_aliases` 中按输入 ID 返回 `{alias, sha256, length}`。v3 blob 保留来源，现场复验再次查找。
 
 `collection-inputs-v1` 从标准输入读取 `config`、`base`、`candidate` 和 `selected`。两端的登记文档用路径到 JSON 对象的映射表示。命令按选中的测试返回两端收集所需的输入 ID，可选的 `unit` 将显式请求的候选单元加入所选单元，并将原分配和现分配投影到固定两端。省略或传 null 表示普通收集，未知单元退出 2。成功写出 `base` 和 `candidate` 数组，错误写入 stderr 并退出 2。
 
 候选按 ID 和位置均已移除的旧基线本机指纹可省去现场采集。适用对象是绝对路径文件、SDK 别名和 Xcode 工具。已提供的快照仍核对端点和原件，符合旧声明的观测在原快照中保留为历史事实。单元和汇总的有效输入均排除这些退役项，即使本机仍恰好安装了旧文件。仓内文件、安装工具成员和固定 sysroot 成员仍按登记核对。
 
-v4 宿主未依赖特定版本的功能时，工具可省略 `expected_version` 或填 null。执行方仍用已绑定的程序运行 `version_argv` 并保留实际输出。Git 事实工具须与请求绑定一致。迁移脚本执行和回放都核对版本查询和脚本进程，失败不能当成兼容。上文明确要求的 sysroot 工具链身份仍须核实。旧版配置继续要求精确版本。
+当前执行使用配置 v5、判官表 v2 和 `chrono-initial-check/v2`。`runner` 只留 `path`。判官绑定删除 `version` 和 `sha256`，工具删除 `expected_version`，输入删除 `length` 和 `sha256`。旧字段填 null 也会失败。保留程序、探测参数、输入位置和存在性。旧登记只读，各次进程和输入证据仍绑定原始执行。
 
-只为实际使用的功能声明最低版本。例如，脚本的操作 ID 为 `book.switch` 且调用 Git switch，可在它使用的工具上登记 `"version_requirements": [{"consumer":"book.switch","feature":"git switch","minimum":"2.23.0"}]`。数组非空，`consumer` 须是使用该工具的项目、脚本或准备输入操作 ID，Git 事实读取器用 `facts_git`。同一操作的同一功能只登记一次。使用支持 `tool-version-v1` 的 Runner 校验三段数字下限，执行时仅检查选中操作。若填了精确版本字符串，则继续匹配完整输出，不能同时声明功能下限。
+只为实际使用的功能声明最低版本。例如，脚本的操作 ID 为 `book.switch` 且调用 Git switch，可在它使用的工具上登记 `"version_requirements": [{"consumer":"book.switch","feature":"git switch","minimum":"2.23.0"}]`。数组非空，`consumer` 须是使用该工具的项目、脚本或准备输入操作 ID，Git 事实读取器用 `facts_git`。同一操作的同一功能只登记一次。使用支持 `tool-version-v1` 的 Runner 校验三段数字下限，执行时仅检查选中操作。
 
 ## 固定视图与路由
 

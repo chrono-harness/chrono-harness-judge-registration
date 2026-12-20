@@ -94,7 +94,7 @@ pub fn observe_file(path: &Path) -> Result<Option<(String, u64)>, String> {
 }
 
 /// An installed program can be kept outside the checkout while its declared input
-/// remains relative. Only a selected tool's pinned final file may be a link.
+/// remains relative. Only a registered tool's final file may be a link.
 #[cfg(not(verus_keep_ghost))]
 fn installed_input(
     root: &Path,
@@ -125,18 +125,19 @@ fn installed_input(
         let member = checked_path(installation, location)?;
         let identity = observe_file(&member)?
             .ok_or_else(|| format!("missing installed tool member: {location}"))?;
-        admit_installed_input_digest(schema::string(&input["sha256"])?, &identity.0)
-            .map_err(|error| format!("{error}: {location}"))?;
+        if config["schema_version"] != 5 {
+            admit_installed_input_digest(schema::string(&input["sha256"])?, &identity.0)
+                .map_err(|error| format!("{error}: {location}"))?;
+        }
         return Ok(Some((member, identity)));
     }
-    let Some(expected) = installed_input_pin(
-        input["sha256"].as_str(),
+    if !installed_program_link(
         input["presence"] == "present",
         path.parent() == Some(Path::new(".chrono-harness/bin")),
         config["tools"]
             .as_array()
             .is_some_and(|tools| tools.iter().any(|tool| tool["program"] == location)),
-    ) else {
+    ) {
         return Ok(None);
     };
     relative_path(location)?;
@@ -155,8 +156,12 @@ fn installed_input(
         .map_err(|error| format!("{error}: {location}"))?;
     let identity = observe_file(&target)?
         .ok_or_else(|| format!("missing installed tool input: {location}"))?;
-    admit_installed_input_digest(expected, &identity.0)
-        .map_err(|error| format!("{error}: {location}"))?;
+    if config["schema_version"] != 5 {
+        let expected = installed_input_pin(input["sha256"].as_str(), true, true, true)
+            .ok_or("legacy installed tool digest missing")?;
+        admit_installed_input_digest(expected, &identity.0)
+            .map_err(|error| format!("{error}: {location}"))?;
+    }
     Ok(Some((target, identity)))
 }
 
@@ -183,7 +188,7 @@ impl<'a> Sysroots<'a> {
         let location = schema::string(&input["location"])?;
         let selector = &input["relative_to_sysroot"];
         let tool = schema::string(&selector["tool"])?;
-        let toolchain = schema::string(&selector["toolchain"])?;
+        let toolchain = selector["toolchain"].as_str().unwrap_or_default();
         let target = schema::string(&selector["target"])?;
         let result = (|| {
             let sysroot = match self.0.entry((tool, toolchain, target)) {
@@ -195,8 +200,9 @@ impl<'a> Sysroots<'a> {
             let member = checked_path(sysroot, location)?;
             let identity = observe_file(&member)?
                 .ok_or_else(|| format!("missing sysroot member: {}", member.display()))?;
-            if input["sha256"].as_str() != Some(&identity.0)
-                || input["length"].as_u64() != Some(identity.1)
+            if registry.config()["schema_version"] != 5
+                && (input["sha256"].as_str() != Some(&identity.0)
+                    || input["length"].as_u64() != Some(identity.1))
             {
                 return Err(format!(
                     "sysroot member digest or length differs: {}",
@@ -233,9 +239,11 @@ fn compiler_sysroot(
             "target {target} differs from native platform {platform} ({native_target})"
         ));
     }
-    if !toolchain
-        .strip_suffix(target)
-        .is_some_and(|prefix| prefix.ends_with('-'))
+    let current = registry.config()["schema_version"] == 5;
+    if !current
+        && !toolchain
+            .strip_suffix(target)
+            .is_some_and(|prefix| prefix.ends_with('-'))
     {
         return Err(format!(
             "toolchain {toolchain} does not identify target {target}"
@@ -252,7 +260,7 @@ fn compiler_sysroot(
     let program = schema::installed_member_program(cfg, tool)?;
     let native = program == ".chrono-harness/bin/rustc";
     let compiler = if native { "rustc" } else { "Verus" };
-    if declaration["version_argv"] != json!(["--version"]) {
+    if !current && declaration["version_argv"] != json!(["--version"]) {
         return Err(format!("{compiler} requires a registered --version probe"));
     }
     let check_toolchain = |version: &str, source: &str| -> Result<(), String> {
@@ -293,21 +301,27 @@ fn compiler_sysroot(
     let executable = if native { "rustc" } else { "verus" };
     let (launcher, (digest, _)) = installed_input(root, cfg, pinned(executable)?)?
         .ok_or_else(|| format!("missing installed {compiler} launcher"))?;
-    let check_backend = || -> Result<(), String> {
+    let check_backend = || -> Result<Option<String>, String> {
         if native {
-            return Ok(());
+            return Ok(None);
         }
         let backend = launcher.with_file_name("rust_verify");
-        let backend_digest = schema::string(&pinned("rust_verify")?["sha256"])?;
+        let member = pinned("rust_verify")?;
         let (actual, _) = observe_file(&backend)?
             .ok_or_else(|| format!("missing Verus backend: {}", backend.display()))?;
-        admit_installed_input_digest(backend_digest, &actual)
-            .map_err(|error| format!("{error}: {}", backend.display()))
+        if !current {
+            admit_installed_input_digest(schema::string(&member["sha256"])?, &actual)
+                .map_err(|error| format!("{error}: {}", backend.display()))?;
+        }
+        Ok(Some(actual))
     };
-    check_backend()?;
+    let backend_before = check_backend()?;
     let environment = match origin {
         SysrootOrigin::Compiler(environment) => environment,
         SysrootOrigin::Release(directory) => {
+            if current {
+                return Ok(directory.to_owned());
+            }
             return checked_path(directory, toolchain);
         }
     };
@@ -327,16 +341,7 @@ fn compiler_sysroot(
         .to_str()
         .and_then(|home| home.strip_prefix('/'))
         .ok_or("Rustup home must be UTF-8 and absolute")?;
-    let sysroot = checked_path(
-        Path::new("/"),
-        &format!("{home_relative}/toolchains/{toolchain}"),
-    )?;
-    if native && launcher != checked_path(&sysroot, "bin/rustc")? {
-        return Err(format!(
-            "rustc launcher differs from the selected toolchain {toolchain}"
-        ));
-    }
-    let target_libdir = checked_path(&sysroot, &format!("lib/rustlib/{target}/lib"))?;
+    let toolchains = checked_path(Path::new("/"), &format!("{home_relative}/toolchains"))?;
     let (timeout, limit) = schema::protocol_limits(&cfg["protocol"])?;
     let probe = |args: &[&str]| -> Result<String, String> {
         let args = args
@@ -361,19 +366,39 @@ fn compiler_sysroot(
         }
         String::from_utf8(record.stdout_bytes).map_err(|e| e.to_string())
     };
-    let version = probe(&["--version"])?;
-    if let Some(expected) = expected_version {
-        if version.trim_end() != expected {
-            return Err(format!(
-                "{compiler} version differs: {}",
-                version.trim_end()
-            ));
+    if !current {
+        let version = probe(&["--version"])?;
+        if let Some(expected) = expected_version {
+            if version.trim_end() != expected {
+                return Err(format!(
+                    "{compiler} version differs: {}",
+                    version.trim_end()
+                ));
+            }
+        } else {
+            check_toolchain(version.trim_end(), "observed")?;
         }
-    } else {
-        check_toolchain(version.trim_end(), "observed")?;
     }
     let observation = probe(&["--print", "sysroot", "--print", "target-libdir"])?;
     let lines: Vec<_> = observation.lines().collect();
+    let selected = if current {
+        let path = Path::new(lines.first().ok_or("missing sysroot")?);
+        if path.parent() != Some(toolchains.as_path()) {
+            return Err("sysroot outside toolchains directory".into());
+        }
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid sysroot member")?
+    } else {
+        toolchain
+    };
+    let sysroot = checked_path(&toolchains, selected)?;
+    if native && launcher != checked_path(&sysroot, "bin/rustc")? {
+        return Err(format!(
+            "rustc launcher differs from the selected toolchain {selected}"
+        ));
+    }
+    let target_libdir = checked_path(&sysroot, &format!("lib/rustlib/{target}/lib"))?;
     let matches = |sys: &str, lib: &str| {
         Path::new(sys).as_os_str() == sysroot.as_os_str()
             && Path::new(lib).as_os_str() == target_libdir.as_os_str()
@@ -390,7 +415,9 @@ fn compiler_sysroot(
             "{compiler} reported a different sysroot or target-libdir: {observation:?}"
         ));
     }
-    check_backend()?;
+    if check_backend()? != backend_before {
+        return Err("Verus backend changed during observation".into());
+    }
     Ok(sysroot)
 }
 
@@ -405,7 +432,7 @@ pub fn input_profile(input: impl std::io::Read) -> Result<Value, String> {
         inspect_execution_units: bool,
     }
     let query: Query = serde_json::from_reader(input).map_err(|error| error.to_string())?;
-    let credentials = if query.config["schema_version"] == 4 {
+    let credentials = if matches!(query.config["schema_version"].as_u64(), Some(4 | 5)) {
         wire::evidence::<std::collections::BTreeSet<String>>(
             json!({"operation":"credential-environment","config":query.config}),
         )?
@@ -799,7 +826,7 @@ impl RetainedInputs<'_> {
 #[cfg(not(verus_keep_ghost))]
 pub fn environment(config: &Value, snapshot: &Value) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
-    let credentials = if config["schema_version"] == 4 {
+    let credentials = if matches!(config["schema_version"].as_u64(), Some(4 | 5)) {
         wire::evidence::<std::collections::BTreeSet<String>>(
             json!({"operation":"credential-environment","config":config}),
         )?
@@ -1446,8 +1473,9 @@ fn validate_endpoints(
                 continue;
             }
             match &identity {
-                None if matches!(cfg["schema_version"].as_u64(), Some(2 | 3 | 4))
+                None if matches!(cfg["schema_version"].as_u64(), Some(2..=5))
                     && input["presence"] == "absent" => {}
+                Some(_) if cfg["schema_version"] == 5 && input["presence"] == "present" => {}
                 Some((digest, length))
                     if input["presence"] != "absent"
                         && input["sha256"].as_str() == Some(digest)
@@ -1499,7 +1527,7 @@ fn validate_endpoints(
                         .map(|(_, image)| Some(image))
                 } else if let Some((_, image)) = installed_input(&req.candidate.root, cfg, input)? {
                     Ok(Some(image))
-                } else if matches!(cfg["schema_version"].as_u64(), Some(2 | 3 | 4)) {
+                } else if matches!(cfg["schema_version"].as_u64(), Some(2..=5)) {
                     observe_file(&path)
                 } else {
                     file_identity(&path).map(Some)
@@ -1514,7 +1542,7 @@ fn validate_endpoints(
                     json!({"sha256":digest,"length":length,"location":input["location"]})
                 }
             };
-            if matches!(cfg["schema_version"].as_u64(), Some(2 | 3 | 4))
+            if matches!(cfg["schema_version"].as_u64(), Some(2..=5))
                 && fact.get("presence").is_none()
             {
                 fact["presence"] = json!("present");
@@ -1532,8 +1560,8 @@ fn validate_endpoints(
 
 #[cfg(not(verus_keep_ghost))]
 fn effective_schema(old: &Registrations, new: &Registrations) -> &'static str {
-    if matches!(old.config()["schema_version"].as_u64(), Some(2 | 3 | 4))
-        || matches!(new.config()["schema_version"].as_u64(), Some(2 | 3 | 4))
+    if matches!(old.config()["schema_version"].as_u64(), Some(2..=5))
+        || matches!(new.config()["schema_version"].as_u64(), Some(2..=5))
     {
         "chrono-effective-inputs/v2"
     } else {

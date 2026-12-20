@@ -750,6 +750,24 @@ fn evaluate(
             return Err("invalid integration evidence digest".into());
         }
     }
+    let path = &candidate_snapshot.effective_path;
+    let cfg = candidate_snapshot
+        .values
+        .get(path)
+        .ok_or("missing candidate configuration")?;
+    if cfg["schema_version"] != 5 {
+        issue(
+            r,
+            "E_SCHEMA",
+            format!(
+                "{path}#/schema_version: migrate active configuration to v5 and judges to v2, got {}",
+                cfg["schema_version"]
+            ),
+            "/registries",
+            true,
+        );
+        return Ok(());
+    }
     let views = transition::views_from_snapshots(
         req,
         base_snapshot,
@@ -921,8 +939,6 @@ fn readiness(
         .map(|bytes| sha256(&bytes))
         .as_deref()
         != Some(&req.runner.sha256)
-        || runner["sha256"] != req.runner.sha256
-        || runner["version"] != req.runner.version
         || fs::canonicalize(root.join(runner["path"].as_str().unwrap())).ok()
             != fs::canonicalize(&req.runner.path).ok()
     {
@@ -950,7 +966,7 @@ fn readiness(
     // when the session closes, including for v4 hosts without a version pin.
     let git_binding = &req.observations["git_facts"]["binding"];
     for t in n.config["tools"].as_array().unwrap() {
-        let can_observe = n.config["schema_version"] == 4
+        let can_observe = matches!(n.config["schema_version"].as_u64(), Some(4 | 5))
             && (n.config["facts_git"]["tool"] != t["id"] || git_binding["tool"] == t["id"]);
         if t["expected_version"].is_null() && !can_observe {
             issue(
@@ -1083,7 +1099,7 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
             }
         }
     }
-    if matches!(n.config["schema_version"].as_u64(), Some(3 | 4))
+    if matches!(n.config["schema_version"].as_u64(), Some(3..=5))
         && (n.config["input_closure"]["status"] == "declared-complete"
             || n.config["input_closure"]["scope"] == "selected-tests")
     {

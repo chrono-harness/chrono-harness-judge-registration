@@ -107,14 +107,14 @@ pub fn admit_snapshot_selector_binding(
 /// 选择器优先使用 v3；直接配置仅在版本 2、3、4 时使用 v2。
 pub fn select_snapshot_schema(version: Option<u64>, selected: bool) -> (schema: &'static str)
     ensures schema@ == if selected { "chrono-input-snapshot/v3"@ }
-        else if version == Some(2u64) || version == Some(3u64) || version == Some(4u64) {
+        else if version == Some(2u64) || version == Some(3u64) || version == Some(4u64) || version == Some(5u64) {
             "chrono-input-snapshot/v2"@
         } else { "chrono-input-snapshot/v1"@ },
 {
     if selected { SNAPSHOT_SCHEMA_V3 }
     else {
         match version {
-            Some(2) | Some(3) | Some(4) => SNAPSHOT_SCHEMA_V2,
+            Some(2) | Some(3) | Some(4) | Some(5) => SNAPSHOT_SCHEMA_V2,
             _ => SNAPSHOT_SCHEMA,
         }
     }
@@ -126,7 +126,7 @@ pub fn admit_endpoint_snapshot_version(
 ) -> (out: Result<(), &'static str>)
     ensures ({
         let required = config_version == Some(2u64) || config_version == Some(3u64)
-            || config_version == Some(4u64);
+            || config_version == Some(4u64) || config_version == Some(5u64);
         let expected = if selected { "chrono-input-snapshot/v3"@ } else { "chrono-input-snapshot/v2"@ };
         let accepted = !required || match schema { Some(value) => value@ == expected, None => false };
         match out {
@@ -138,7 +138,7 @@ pub fn admit_endpoint_snapshot_version(
     }),
 {
     match config_version {
-        Some(2) | Some(3) | Some(4) => {
+        Some(2) | Some(3) | Some(4) | Some(5) => {
             let expected = select_snapshot_schema(config_version, selected);
             if let Some(value) = schema {
                 if value == expected { return Ok(()); }

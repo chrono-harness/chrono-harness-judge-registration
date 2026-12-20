@@ -82,7 +82,7 @@ fn snapshot(root: &Path, commit: &str, entry: &str) -> Value {
         (
             target,
             read(target),
-            json!({"path":entry,"platform":platform,"config_path":target}),
+            json!({"schema":"chrono-registry-selection/v1","path":entry,"platform":platform,"config_path":target}),
         )
     } else {
         (entry, start.clone(), Value::Null)
@@ -159,6 +159,10 @@ pub(super) fn sealed(host: &Host, context: Value, initial: bool) -> Value {
         obs["retained"] = serde_json::from_slice(&fs::read(root.join(relative)).unwrap()).unwrap();
     }
     let mut facts = json!({"candidate":candidate,"after":after,"entries":candidate_tree,"checkout":checkout,"delta":null,"observation":null});
+    if effective["schema_version"] == 5 {
+        obs["git_facts"] = json!({"binding":{"tool":effective["facts_git"]["tool"]},"processes":[{"argv":["--version"],"exit_code":0}]});
+        facts["observation"] = obs["git_facts"].clone();
+    }
     let mut request = if initial {
         obs["registry_binding"] = json!({"entry_path":config,"effective_path":after["effective_path"],"selection":after["selection"]});
         json!({"protocol":wire::INITIAL_PROTOCOL,"judge_id":"initial-registration","mode":"inventory","candidate":candidate,
@@ -166,6 +170,20 @@ pub(super) fn sealed(host: &Host, context: Value, initial: bool) -> Value {
           "registry_digest":digest(&after["values"]).unwrap(),"checkout":checkout,"runner":runner,"observations":obs,"prior_results":[]})
     } else {
         let before = snapshot(&root, &host.base, &config);
+        if obs.get("retained").is_none() && effective["schema_version"] == 5 {
+            for (name, doc, commit) in [
+                ("base", &before, &host.base),
+                ("candidate", &after, &host.candidate),
+            ] {
+                let cfg = &doc["values"][doc["effective_path"].as_str().unwrap()];
+                obs["retained"][name] = json!({"schema":"chrono-input-snapshot/v2","commit":commit,"config_path":config,"config_digest":digest(cfg).unwrap(),"environment":{},"files":{}});
+                if !doc["selection"].is_null() {
+                    obs["retained"][name]["schema"] = json!("chrono-input-snapshot/v3");
+                    obs["retained"][name]["effective_config_path"] = doc["effective_path"].clone();
+                    obs["retained"][name]["selection"] = doc["selection"].clone();
+                }
+            }
+        }
         if bind_selected_pair(
             !before["selection"].is_null(),
             !after["selection"].is_null(),
@@ -204,6 +222,14 @@ pub(super) fn invoke(host: &Host, context: Value, initial: bool) -> (i32, Value)
 pub(super) fn invoke_request(host: &Host, request: &Value) -> (i32, Value) {
     let root = host.root();
     let mut child = Command::new(root.join(".chrono-harness/bin/chrono-judge-registration"))
+        .env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(root.join(".chrono-harness/bin"))
+                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+            )
+            .unwrap(),
+        )
         .current_dir(&root)
         .args(["--protocol", request["protocol"].as_str().unwrap()])
         .stdin(Stdio::piped())

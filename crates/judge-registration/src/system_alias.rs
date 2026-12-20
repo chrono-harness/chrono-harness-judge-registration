@@ -142,8 +142,9 @@ mod native {
         let path = alias.walk(location, true)?;
         let identity = inputs::observe_file(&path)?
             .ok_or_else(|| format!("{location}: missing system alias endpoint"))?;
-        if Some(identity.0.as_str()) != input["sha256"].as_str()
-            || Some(identity.1) != input["length"].as_u64()
+        if input.get("sha256").is_some()
+            && (Some(identity.0.as_str()) != input["sha256"].as_str()
+                || Some(identity.1) != input["length"].as_u64())
         {
             return Err(format!(
                 "{location}: system alias endpoint digest or length changed"
