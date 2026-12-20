@@ -111,6 +111,37 @@ mod native {
     }
 
     #[test]
+    fn distinguishes_expression_names_from_verus_modifiers_and_operators() {
+        for (args, predicate, body) in [
+            ("open: bool", "open", "open"),
+            ("closed: bool", "closed", "closed"),
+            (
+                "x: Option<bool>",
+                "x.is_some()",
+                "return matches!(x, Some(_));",
+            ),
+        ] {
+            let contract = format!("ensures r == {predicate},");
+            let source = format!(
+                "verus! {{\n    pub open spec fn truth() -> bool {{ true }}\n    pub closed spec fn secret() -> bool {{ true }}\n    fn allowed({args}) -> (r: bool) {contract} {{ {body} }}\n}}"
+            );
+            assert_eq!(check(&source, true), Ok(()), "{source}");
+            let missing = source.replace(&contract, "");
+            let errors = check(&missing, true).unwrap_err();
+            assert!(
+                errors.contains("src/example.rs:4: allowed: missing"),
+                "{errors}"
+            );
+            let malformed = source.replace(&format!("{{ {body} }}"), "{ ! }");
+            assert!(
+                check(&malformed, true)
+                    .unwrap_err()
+                    .contains("could not parse")
+            );
+        }
+    }
+
+    #[test]
     fn parses_extensional_equality_inside_verus_macro_only() {
         let source = r#"mod rules { vstd::prelude::verus! {
             fn same(a: &[u8], b: &[u8]) -> (r: bool)
