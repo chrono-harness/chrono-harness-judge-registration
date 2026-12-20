@@ -5,6 +5,14 @@ pub use super::snapshot_queries::{EndpointDocuments, interpret_pair};
 use vstd::prelude::*;
 
 verus! {
+/// Only the impact view producer accepts the FILEMAP transport opt-in.
+pub fn gzip_reply(operation: Option<&str>, requested: bool) -> (enabled: bool)
+    ensures enabled == (requested && (operation matches Some(name) && name@ == "impact-views-v1"@)),
+{
+    let Some(name) = operation else { return false; };
+    requested && name == "impact-views-v1"
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(serde::Serialize))]
 #[cfg_attr(not(verus_keep_ghost), serde(rename_all = "snake_case"))]
 pub enum CollectionOutcome<U, P, E> {
@@ -248,6 +256,18 @@ struct MigrationInputs {
 pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
     let query = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     project(root, query)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub fn write_reply(out: impl std::io::Write, reply: &Value, gzip: bool) -> Result<(), String> {
+    if gzip {
+        let mut member = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+        serde_json::to_writer(&mut member, reply).map_err(|e| e.to_string())?;
+        member.finish().map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        serde_json::to_writer(out, reply).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]

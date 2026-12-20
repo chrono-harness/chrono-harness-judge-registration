@@ -6,6 +6,7 @@ publish = false
 autotests = false
 
 [dependencies]
+flate2 = "1.1.11"
 vstd = "=0.0.0-2026-12-06-0432"
 chrono-registration-fixture = { path = "../registration-fixture" }
 chrono-judge-registration = { path = "../judge-registration" }

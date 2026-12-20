@@ -350,7 +350,10 @@ fn main() -> std::process::ExitCode {
             }
             .and_then(|reply| {
                 let mut out = std::io::stdout().lock();
-                serde_json::to_writer(&mut out, &reply).map_err(|e| e.to_string())?;
+                use chrono_judge_registration::impact_views::{gzip_reply, write_reply};
+                let requested = std::env::var_os("CHRONO_IMPACT_VIEWS_GZIP").as_deref()
+                    == Some(std::ffi::OsStr::new("1"));
+                write_reply(&mut out, &reply, gzip_reply(operation, requested))?;
                 out.flush().map_err(|e| e.to_string())
             });
             return match result {
