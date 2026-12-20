@@ -398,6 +398,63 @@ fn coverage_marks_required_rows_only_once() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn command_replies_preserve_limits_and_failures() {
+    use registration::entry::{bounded_request, diagnostic_exit, contract_exit};
+    let bytes = vec![1u8, 2u8];
+    let full = bounded_request(bytes, 2);
+    let excess = bounded_request(vec![1u8, 2u8], 1);
+    assert(full matches Ok(v) && v@ == seq![1u8, 2u8]);
+    assert(excess == Err::<Vec<u8>, usize>(1));
+    let clean = contract_exit(0);
+    let failed = contract_exit(1);
+    assert(clean == 0 && failed == 1);
+    let hidden = diagnostic_exit(failed, Some(0));
+    let preserved = diagnostic_exit(failed, Some(1));
+    let error = diagnostic_exit(clean, Some(2));
+    let signal = diagnostic_exit(clean, None);
+    assert(hidden.is_none() && preserved == Some(1u8) && error == Some(2u8) && signal.is_none());
+}
+
+#[cfg(verus_keep_ghost)]
+fn command_requires_the_named_protocol_and_exact_arity() {
+    use registration::entry::{command, Action};
+    broadcast use vstd::array::group_array_axioms;
+    proof {
+        reveal_strlit("--protocol"); reveal_strlit("rust-contracts"); reveal_strlit("filemap");
+        reveal_strlit("initial"); reveal_strlit("current"); reveal_strlit("unknown");
+    }
+    let first = ["--protocol".to_string(), "initial".to_string()];
+    let other = ["--protocol".to_string(), "current".to_string()];
+    let bad = ["--protocol".to_string(), "unknown".to_string()];
+    let extra = ["--protocol".to_string(), "current".to_string(), "extra".to_string()];
+    let a = command(&first, "initial", "current");
+    let b = command(&other, "initial", "current");
+    let c = command(&bad, "initial", "current");
+    let d = command(&extra, "initial", "current");
+    assert(a == Action::Protocol(true) && b == Action::Protocol(false));
+    assert(c == Action::Invalid && d == Action::Invalid);
+}
+
+#[cfg(verus_keep_ghost)]
+fn contract_arguments_preserve_scope_and_candidate() {
+    use registration::entry::contract_arguments;
+    broadcast use vstd::array::group_array_axioms;
+    proof { reveal_strlit("--candidate"); reveal_strlit("unit"); }
+    let scoped = ["config".to_string(), "unit".to_string(), "--candidate".to_string(), "oid".to_string()];
+    let full = ["config".to_string(), "--candidate".to_string(), "oid".to_string()];
+    let incomplete = ["config".to_string(), "--candidate".to_string()];
+    let repeated = ["config".to_string(), "--candidate".to_string(), "--candidate".to_string(), "oid".to_string()];
+    let a = contract_arguments(&scoped);
+    let b = contract_arguments(&full);
+    let c = contract_arguments(&incomplete);
+    let d = contract_arguments(&repeated);
+    assert(a matches Ok((config, Some(unit), Some(oid)))
+        && config@ == "config"@ && unit@ == "unit"@ && oid@ == "oid"@);
+    assert(b matches Ok((config, None, Some(oid))) && config@ == "config"@ && oid@ == "oid"@);
+    assert(c.is_err() && d.is_err());
+}
+
+#[cfg(verus_keep_ghost)]
 fn classification_requires_exactly_one_selector() {
     use registration::entry::classification_selector;
     proof { reveal_strlit("classification-inputs-v1"); reveal_strlit("classification-views-v1"); }

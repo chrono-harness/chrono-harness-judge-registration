@@ -22,11 +22,100 @@ pub(crate) fn classification_selector<T>(command: Option<&str>, selector: Option
         _ => Some(Err("E_USAGE: classification-inputs-v1 SELECTOR")),
     }
 }
+
+pub(crate) fn bounded_request(bytes: Vec<u8>, limit: usize) -> (answer: Result<Vec<u8>, usize>)
+    ensures if bytes@.len() <= limit { answer == Ok::<Vec<u8>, usize>(bytes) }
+        else { answer == Err::<Vec<u8>, usize>(limit) },
+{
+    if bytes.len() > limit { Err(limit) } else { Ok(bytes) }
+}
+
+/// Interpret a trailing candidate pair before matching CONFIG and optional UNIT.
+pub(crate) fn contract_arguments(args: &[String])
+    -> (answer: Result<(&String, Option<&String>, Option<&String>), &'static str>)
+    ensures ({
+        let n = args@.len();
+        let flag = "--candidate"@;
+        let valid = n == 1
+            || (n == 2 && args@[0]@ != flag && args@[1]@ != flag)
+            || (n == 3 && args@[1]@ == flag)
+            || (n == 4 && args@[1]@ != flag && args@[2]@ == flag);
+        if valid {
+            answer matches Ok((config, unit, candidate))
+                && *config == args@[0]
+                && unit == (if n == 2 || n == 4 { Some(&args@[1]) } else { None })
+                && candidate == (if n >= 3 { Some(&args@[n-1]) } else { None })
+        } else {
+            answer matches Err(e) && e@ == "E_USAGE: rust-contracts CONFIG [UNIT] [--candidate OID]"@
+        }
+    }),
+{
+    let n = args.len();
+    let (count, candidate) = if n >= 2 && args[n - 2].as_str() == "--candidate" {
+        (n - 2, Some(&args[n - 1]))
+    } else { (n, None) };
+    if count == 1 {
+        Ok((&args[0], None, candidate))
+    } else if count == 2 && args[1].as_str() != "--candidate" {
+        Ok((&args[0], Some(&args[1]), candidate))
+    } else { Err("E_USAGE: rust-contracts CONFIG [UNIT] [--candidate OID]") }
+}
+
+pub(crate) fn contract_exit(findings: usize) -> (exit: u8)
+    ensures exit == (if findings == 0 { 0u8 } else { 1u8 }),
+{ if findings == 0 { 0 } else { 1 } }
+
+pub(crate) enum Action<'a> {
+    Help, Version, Contracts, Filemap(&'a String), Protocol(bool), Invalid,
+}
+
+pub(crate) fn command<'a>(args: &'a [String], initial: &str, current: &str) -> (action: Action<'a>)
+    ensures ({
+        let n = args@.len();
+        if n == 0 { action == Action::Invalid }
+        else if n == 1 && args@[0]@ == "--help"@ { action == Action::Help }
+        else if n == 1 && args@[0]@ == "--version"@ { action == Action::Version }
+        else if args@[0]@ == "rust-contracts"@ { action == Action::Contracts }
+        else if n == 2 && args@[0]@ == "filemap"@ { action == Action::Filemap(&args@[1]) }
+        else if n == 2 && args@[0]@ == "--protocol"@
+            && (args@[1]@ == initial@ || args@[1]@ == current@) {
+            action == Action::Protocol(args@[1]@ == initial@)
+        } else { action == Action::Invalid }
+    }),
+{
+    if args.len() == 0 { return Action::Invalid; }
+    let name = args[0].as_str();
+    if args.len() == 1 && name == "--help" { return Action::Help; }
+    if args.len() == 1 && name == "--version" { return Action::Version; }
+    if name == "rust-contracts" { return Action::Contracts; }
+    if args.len() == 2 {
+        if name == "filemap" { return Action::Filemap(&args[1]); }
+        if name == "--protocol" {
+            let protocol = args[1].as_str();
+            if protocol == initial { return Action::Protocol(true); }
+            if protocol == current { return Action::Protocol(false); }
+        }
+    }
+    Action::Invalid
+}
+
+/// Diagnostics may report their own error, but cannot turn a business failure into success.
+pub(crate) fn diagnostic_exit(business: u8, status: Option<i32>) -> (exit: Option<u8>)
+    ensures exit == (if status == Some(2i32) { Some(2u8) }
+        else if status == Some(business as i32) { Some(business) } else { None }),
+{
+    match status {
+        Some(2) => Some(2),
+        Some(code) if code == business as i32 => Some(business),
+        _ => None,
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
 use std::io::{Read, Write};
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 37bc25498054e9bbe99ff4df686cb03bb834777dc7759ff5f1121f0f005f26c3 Read up to one extra byte from stdin and render the size rejection from bounded_request.
 fn read_request() -> Result<Vec<u8>, String> {
     let limit = chrono_judge_registration::PROJECTS_INPUT_LIMIT;
     let mut bytes = Vec::new();
@@ -34,15 +123,16 @@ fn read_request() -> Result<Vec<u8>, String> {
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("E_PROTOCOL: stdin read failed: {error}"))?;
-    if bytes.len() > limit {
-        return Err(format!("E_PROTOCOL: request exceeds {limit} bytes"));
-    }
-    Ok(bytes)
+    bounded_request(bytes, limit)
+        .map_err(|limit| format!("E_PROTOCOL: request exceeds {limit} bytes"))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d88d47c88bf1ddc6fb9b26dd89375f4400ae625df0c2db2ce258716971e8b84a Invoke the action selected by command, supply contract_arguments to the native checker and serialize its diagnostics or the selected wire response.
 fn run(args: &[String]) -> Result<u8, String> {
-    if args == ["--help"] {
+    use chrono_judge_registration::wire::{INITIAL_PROTOCOL, PROTOCOL};
+    let initial = match command(args, INITIAL_PROTOCOL, PROTOCOL) {
+    Action::Help => {
         let mut out = std::io::stdout().lock();
         return out
             .write_all(
@@ -62,7 +152,7 @@ fn run(args: &[String]) -> Result<u8, String> {
             .map(|()| 0)
             .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"));
     }
-    if args == ["--version"] {
+    Action::Version => {
         let mut out = std::io::stdout().lock();
         writeln!(
             out,
@@ -73,43 +163,29 @@ fn run(args: &[String]) -> Result<u8, String> {
         .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"))?;
         return Ok(0);
     }
-    if args.first().map(String::as_str) == Some("rust-contracts") {
-        let (args, candidate) = match &args[1..] {
-            [args @ .., flag, oid] if flag == "--candidate" => (args, Some(oid.as_str())),
-            args => (args, None),
-        };
-        let (config, unit) = match args {
-            [config] => (config, None),
-            [config, unit] if unit != "--candidate" => (config, Some(unit.as_str())),
-            _ => return Err("E_USAGE: rust-contracts CONFIG [UNIT] [--candidate OID]".into()),
-        };
+    Action::Contracts => {
+        let (config, unit, candidate) = contract_arguments(&args[1..])?;
         let errors = chrono_judge_registration::rust_contracts::check_candidate(
             std::path::Path::new("."),
             config,
-            unit,
-            candidate,
+            unit.map(String::as_str),
+            candidate.map(String::as_str),
         )?;
         for error in &errors {
             eprintln!("{error}");
         }
-        return Ok(u8::from(!errors.is_empty()));
+        return Ok(contract_exit(errors.len()));
     }
-    if args.len() == 2 && args[0] == "filemap" {
-        let path = &args[1];
+    Action::Filemap(path) => {
         let map = chrono_judge_registration::read_filemap(std::path::Path::new("."), path)?;
         let mut out = std::io::stdout().lock();
         serde_json::to_writer(&mut out, &map).map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;
         return Ok(0);
     }
-    let initial = args
-        == [
-            "--protocol",
-            chrono_judge_registration::wire::INITIAL_PROTOCOL,
-        ];
-    if !initial && args != ["--protocol", "chrono-judge/v1"] {
-        return Err("E_USAGE: expected a command or --protocol. See chrono-judge-registration --help (English / 中文).".into());
-    }
+    Action::Protocol(initial) => initial,
+    Action::Invalid => return Err("E_USAGE: expected a command or --protocol. See chrono-judge-registration --help (English / 中文).".into()),
+    };
     let bytes = read_request()?;
     let decoded = if initial {
         chrono_judge_registration::wire::decode(&bytes)
@@ -210,13 +286,8 @@ fn protocol_cli() -> Result<u8, String> {
     drop(channel);
     let result = child.wait().map_err(|e| e.to_string())?;
     let exit = business?;
-    if result.code() == Some(i32::from(exit)) || result.code() == Some(2) {
-        Ok(result.code().unwrap() as u8)
-    } else {
-        Err(format!(
-            "chrono-diagnostics exited {result} after business exit {exit}"
-        ))
-    }
+    diagnostic_exit(exit, result.code())
+        .ok_or_else(|| format!("chrono-diagnostics exited {result} after business exit {exit}"))
 }
 
 #[cfg(not(verus_keep_ghost))]
