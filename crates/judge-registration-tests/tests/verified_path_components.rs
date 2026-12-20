@@ -32,6 +32,20 @@ mod rust_contracts;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn query_order_and_validation_mode_keep_original_results() {
+    use registration::route_views::InputValidation;
+    use registration::snapshot_queries::required_pair;
+    let unused = || -> (r: Result<u8, u8>) requires false, { Ok(0) };
+    let failed = || -> (r: Result<u8, u8>) ensures r == Err::<u8, u8>(17), { Err(17) };
+    let ready = || -> (r: Result<u8, u8>) ensures r == Ok::<u8, u8>(13), { Ok(13) };
+    expect(matches!(required_pair(Err(9u8), unused), Err(9)));
+    expect(matches!(required_pair(Ok(7u8), failed), Err(17)));
+    expect(matches!(required_pair(Ok(7u8), ready), Ok((7, 13))));
+    expect(matches!(InputValidation::Collection.validate(failed, unused), Err(17)));
+    expect(matches!(InputValidation::Live.validate(unused, ready), Ok(13)));
+}
+
+#[cfg(verus_keep_ghost)]
 fn registry_selection_requires_an_entry_and_preserves_the_supplied_binding() {
     use registration::facts::{RegistrySource, registry_source};
     let supplied = 71u8;

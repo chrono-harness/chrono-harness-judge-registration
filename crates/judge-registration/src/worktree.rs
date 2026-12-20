@@ -57,12 +57,14 @@ enum Query {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4c3dccaa51f72d730270c99a049c1f22cc644487b20af8adcb969b92a906e887 Pass schema validation and the JSON filemap path into admitted_filemap.
 pub(super) fn custody_filemap_path(config: &Value) -> Result<&str, String> {
     let validated = schema::config(config).map_err(|error| format!("config: {error}"));
     admitted_filemap(validated, config["registries"]["filemap"].as_str())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 031a1c1b761eaa53dff170c111604adca9f9917ad051f61dd0de8baee2c14833 Forward the custody document to the FILEMAP validator and prefix its error.
 pub(super) fn validate_custody_filemap(filemap: &Value) -> Result<(), String> {
     schema::filemap(filemap).map_err(|e| format!("filemap: {e}"))
 }

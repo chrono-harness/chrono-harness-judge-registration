@@ -49,6 +49,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 486291c92b24780f143000ba6efa515796909b4525588261c5e360386db7ded7 Forward the decoded workflow request and its two originals to the impact reader.
 pub fn query(root: &std::path::Path, input: impl std::io::Read) -> Result<Value, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
