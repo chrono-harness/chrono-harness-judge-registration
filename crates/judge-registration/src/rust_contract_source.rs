@@ -286,7 +286,7 @@ mod native {
                         .is_some_and(|n| spelling(n, source) == "&")
                 }
                 "exists" => !next.is_some_and(|s| s.starts_with('|')),
-                "proof" => next == Some("."),
+                "proof" => matches!(next, Some("." | "," | ")" | "}")),
                 "global" => next == Some("=="),
                 "open" | "closed" => !matches!(next, Some("spec" | "proof" | "exec" | "fn")),
                 "matches" => matches!(next, Some("!" | "}")),

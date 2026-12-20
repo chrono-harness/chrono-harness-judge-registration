@@ -102,6 +102,33 @@ pub fn unaffected(global: usize, files_only: bool) -> (ok: bool)
     }
 
     #[test]
+    fn proof_can_be_borrowed_passed_and_returned_as_an_identifier() {
+        for example in [
+            r#"pub open spec fn same(value: &bool) -> bool { *value }
+pub open spec fn observed(proof: bool) -> bool { same(&proof) }
+pub fn check(b: bool) -> (ok: bool)
+    ensures ok == observed(b),
+{ b }"#,
+            r#"pub fn check(b: bool) -> (ok: Option<bool>)
+    ensures ok == Some(b),
+{ let proof = b; Some(proof) }"#,
+            r#"pub fn check(proof: bool) -> (ok: bool)
+    ensures ok == proof,
+{ proof }"#,
+        ] {
+            let source = format!("verus! {{\n{example}\n}}");
+            assert_eq!(check(&source, true), Ok(()), "{example}");
+            let missing = source
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("ensures"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let error = check(&missing, true).unwrap_err();
+            assert!(error.contains("check: missing"), "{error}");
+        }
+    }
+
+    #[test]
     fn proof_as_a_field_receiver_preserves_proof_blocks_and_functions() {
         let source = r#"verus! {
 pub struct Value { pub report: bool }
