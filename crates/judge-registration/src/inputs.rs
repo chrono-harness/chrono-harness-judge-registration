@@ -17,12 +17,18 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+#[cfg(not(verus_keep_ghost))]
+use vstd::prelude::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bf34c2448ab63df7e9c4178047b4ff773f1e8c1aeb6a4ba20626bcf37be60842 Read the raw JSON version for select_snapshot_schema without a registry selection.
 pub fn snapshot_schema(config: &Value) -> &'static str {
     select_snapshot_schema(config["schema_version"].as_u64(), false)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 70272d50cd8bfdf438d1414453d0b992ad39f38e37518089770f9037c9a785cf Pass the registered JSON version and selector presence to select_snapshot_schema.
 pub fn snapshot_schema_for(r: &Registrations) -> &'static str {
     select_snapshot_schema(
         r.config()["schema_version"].as_u64(),
@@ -958,6 +964,7 @@ pub fn required_files(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 355cc3148575f926708f55796d46ed1aa692e8c11507b9d8fbaa6f83a53b4004 Supply the declared execution plan keys and unit binding to the unit-tests evidence protocol.
 fn assigned_plans(
     r: &Registrations,
     unit: &str,
@@ -1062,6 +1069,7 @@ pub fn required_plan_files(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary de554c1f73f16017615c030737583829545e3993c58f82a32945f5dd3278a7da Pass candidate plans and the registered base unit lookup to collection::assignments.
 fn unit_assignments(
     endpoint: &str,
     old: &Registrations,
@@ -1189,6 +1197,7 @@ pub fn endpoint_required_files(
 /// Produce an endpoint document for transport through a binary64 JCS judge.
 /// Only the typed file length needs a decimal string outside the safe range.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6de0a06cd252f507d46bac20d6135465165c601e88e7cf45ef5cb27ab50a6598 Project native endpoint JSON lengths with text_length and serialize the resulting exact evidence.
 pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, String> {
     for name in ["base", "candidate"] {
         let files = endpoints[name]["files"]
@@ -1199,7 +1208,7 @@ pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, S
                 let n = length
                     .as_u64()
                     .ok_or("invalid effective input file length")?;
-                if n > MAX_SAFE_LENGTH {
+                if text_length(n) {
                     *length = Value::String(n.to_string());
                 }
             }
@@ -1212,8 +1221,84 @@ pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, S
     )
 }
 
-#[cfg(not(verus_keep_ghost))]
-const MAX_SAFE_LENGTH: u64 = (1 << 53) - 1;
+verus! {
+/// A larger integer must be written as canonical decimal text.
+pub(crate) fn text_length(n: u64) -> (text: bool)
+    ensures text == (n > 9007199254740991),
+{
+    assert((1u64 << 53) == 9007199254740992u64) by(bit_vector);
+    n > (1u64 << 53) - 1
+}
+
+pub(crate) fn valid_length(exact: bool, number: Option<u64>, decimal: Option<(u64, bool)>)
+    -> (answer: Result<(), &'static str>)
+    ensures if (number matches Some(n) && n <= 9007199254740991)
+        || (exact && (decimal matches Some((n, true)) && n > 9007199254740991)) {
+        answer == Ok::<(), &str>(())
+    } else if exact {
+        answer matches Err(e) && e@ == "invalid exact effective input file length"@
+    } else {
+        answer matches Err(e) && e@ == "ambiguous legacy effective input length; regenerate from retained originals"@
+    },
+{
+    if let Some(n) = number { if !text_length(n) { return Ok(()); } }
+    if !exact {
+        return Err("ambiguous legacy effective input length; regenerate from retained originals");
+    }
+    if let Some((n, true)) = decimal { if text_length(n) { return Ok(()); } }
+    Err("invalid exact effective input file length")
+}
+
+pub(crate) fn identity_for<T, F, G>(exact: bool, scoped: F, legacy: G) -> (out: T)
+    where F: FnOnce() -> T, G: FnOnce() -> T,
+    requires exact ==> scoped.requires(()), !exact ==> legacy.requires(()),
+    ensures if exact { scoped.ensures((), out) } else { legacy.ensures((), out) },
+{
+    if exact { scoped() } else { legacy() }
+}
+
+pub(crate) fn project_file(required: bool, base: bool, retired: bool) -> (keep: bool)
+    ensures keep == (required && (!base || !retired)),
+{ required && !(base && retired) }
+
+/// Always close an opened retained reader. Preserve a validation failure if both fail.
+pub(crate) fn finish_validation<T, E, S, F>(
+    result: Result<T, E>, session: Option<S>, finish: F,
+) -> (out: Result<T, E>)
+    where F: FnOnce(S) -> Result<(), E>,
+    requires forall|s: S| session == Some(s) ==> #[trigger] finish.requires((s,)),
+    ensures match session {
+        None => out == result,
+        Some(s) => exists|closed: Result<(), E>| #[trigger] finish.ensures((s,), closed)
+            && out == match result {
+                Err(e) => Err::<T, E>(e),
+                Ok(_) => match closed { Ok(()) => result, Err(e) => Err::<T, E>(e) },
+            },
+    },
+{
+    let Some(s) = session else { return result; };
+    let closed = finish(s);
+    assert(finish.ensures((s,), closed));
+    match result {
+        Err(e) => Err(e),
+        Ok(value) => match closed { Ok(()) => Ok(value), Err(e) => Err(e) },
+    }
+}
+
+pub(crate) fn schema_pair(old: Option<u64>, new: Option<u64>) -> (out: &'static str)
+    ensures if (old matches Some(n) && 2 <= n <= 5) || (new matches Some(n) && 2 <= n <= 5) {
+        out@ == "chrono-effective-inputs/v2"@
+    } else { out@ == "chrono-effective-inputs/v1"@ },
+{
+    if let Some(n) = old {
+        if 2 <= n && n <= 5 { return "chrono-effective-inputs/v2"; }
+    }
+    if let Some(n) = new {
+        if 2 <= n && n <= 5 { return "chrono-effective-inputs/v2"; }
+    }
+    "chrono-effective-inputs/v1"
+}
+}
 #[cfg(not(verus_keep_ghost))]
 const EFFECTIVE_IDENTITY: &str = "chrono-effective-input-identity/v2";
 
@@ -1244,23 +1329,11 @@ fn check_effective_identity(evidence: &Value) -> Result<(), String> {
         let files = files.as_object().ok_or("invalid effective input files")?;
         for file in files.values() {
             if let Some(value) = file.get("length") {
-                if value.as_u64().is_some_and(|n| n <= MAX_SAFE_LENGTH) {
-                    continue;
-                }
-                if exact
-                    && value.as_str().is_some_and(|s| {
-                        s.parse::<u64>()
-                            .is_ok_and(|n| n > MAX_SAFE_LENGTH && s == n.to_string())
-                    })
-                {
-                    continue;
-                }
-                return Err(if exact {
-                    "invalid exact effective input file length"
-                } else {
-                    "ambiguous legacy effective input length; regenerate from retained originals"
-                }
-                .into());
+                let decimal = value
+                    .as_str()
+                    .filter(|_| exact)
+                    .and_then(|text| text.parse::<u64>().ok().map(|n| (n, text == n.to_string())));
+                valid_length(exact, value.as_u64(), decimal)?;
             }
         }
     }
@@ -1272,12 +1345,13 @@ fn check_effective_identity(evidence: &Value) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 70f4081e547790bdf70c410c002c9f9a088f6124bf3db7b0ac735a3c97ce4131 Serialize the identity_for choice with the registered digest protocol.
 fn effective_identity(schema: &str, endpoints: &Value, exact: bool) -> Result<String, String> {
-    if exact {
-        wire::digest(&(EFFECTIVE_IDENTITY, schema, endpoints))
-    } else {
-        wire::digest(endpoints)
-    }
+    identity_for(
+        exact,
+        || wire::digest(&(EFFECTIVE_IDENTITY, schema, endpoints)),
+        || wire::digest(endpoints),
+    )
 }
 
 /// Compare original per-unit evidence with the same projection of the current
@@ -1301,12 +1375,18 @@ pub fn project_effective(
             .as_object_mut()
             .ok_or("effective input files missing")?;
         for id in &required {
-            if !files.contains_key(id) && !(endpoint == "base" && retired.contains(id.as_str())) {
+            if !files.contains_key(id)
+                && project_file(true, endpoint == "base", retired.contains(id.as_str()))
+            {
                 return Err(format!("missing effective input {endpoint}: {id}"));
             }
         }
         files.retain(|id, _| {
-            required.contains(id) && !(endpoint == "base" && retired.contains(id.as_str()))
+            project_file(
+                required.contains(id),
+                endpoint == "base",
+                retired.contains(id.as_str()),
+            )
         });
     }
     projected["identity"] = json!(effective_identity(
@@ -1351,6 +1431,7 @@ pub fn validate_collection(
     validate(req, old, new)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3d90dbe5b53318ba2f206dfc556dbf55c1234a78e780526c754596fc2349de26 Pass imported artifacts and transport to validate_inner in retained mode.
 pub fn validate_retained_at(
     req: &Request,
     old: &Registrations,
@@ -1362,6 +1443,7 @@ pub fn validate_retained_at(
     validate_inner(req, old, new, Some((artifacts, root, transport)), false)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dedef7d015c271643125ae6cdbb1d36a604504989e1f01b449d193ced83173b2 Bind the native artifact store and reader to endpoint validation and finish_validation.
 fn validate_inner(
     req: &Request,
     old: &Registrations,
@@ -1375,11 +1457,7 @@ fn validate_inner(
     };
     let originals = artifacts.map(|(map, _, transport)| (map, transport));
     let result = validate_endpoints(req, old, new, originals, live, &mut store);
-    if let Some(mut session) = store.session {
-        let closed = session.finish();
-        return result.and_then(|value| closed.map(|()| value));
-    }
-    result
+    finish_validation(result, store.session, |mut session| session.finish())
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1611,14 +1689,12 @@ fn validate_endpoints(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f8308f54ffa6e39dd5c9d9d8c12472a016586ed2b8e5b74cac163d26fd690c54 Extract both JSON schema versions for schema_pair.
 fn effective_schema(old: &Registrations, new: &Registrations) -> &'static str {
-    if matches!(old.config()["schema_version"].as_u64(), Some(2..=5))
-        || matches!(new.config()["schema_version"].as_u64(), Some(2..=5))
-    {
-        "chrono-effective-inputs/v2"
-    } else {
-        "chrono-effective-inputs/v1"
-    }
+    schema_pair(
+        old.config()["schema_version"].as_u64(),
+        new.config()["schema_version"].as_u64(),
+    )
 }
 
 /// Consume retained facts through the same environment semantics as validation.

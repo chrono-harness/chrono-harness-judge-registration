@@ -386,6 +386,49 @@ fn omitted_units_skip_the_reader_and_declared_units_preserve_its_outcome() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn exact_lengths_and_schema_selection_preserve_wire_semantics() {
+    use registration::inputs::{schema_pair, valid_length, project_file, identity_for};
+    let max = 9007199254740991u64;
+    let large = 9007199254740992u64;
+    let safe = valid_length(false, Some(max), None);
+    let ambiguous = valid_length(false, Some(large), None);
+    let canonical = valid_length(true, None, Some((large, true)));
+    let padded = valid_length(true, None, Some((large, false)));
+    let small_text = valid_length(true, None, Some((max, true)));
+    assert(safe.is_ok() && canonical.is_ok());
+    assert(ambiguous.is_err() && padded.is_err() && small_text.is_err());
+    let old = schema_pair(Some(2), Some(1));
+    let new = schema_pair(Some(1), Some(5));
+    let legacy = schema_pair(None, Some(1));
+    assert(old@ == "chrono-effective-inputs/v2"@ && new@ == old@);
+    assert(legacy@ == "chrono-effective-inputs/v1"@);
+    let skipped = project_file(true, true, true);
+    let current = project_file(true, false, true);
+    let unrelated = project_file(false, false, false);
+    assert(!skipped && current && !unrelated);
+    let exact = || -> (v: u8) ensures v == 2, { 2 };
+    let unscoped = || -> (v: u8) ensures v == 1, { 1 };
+    let forbidden = || -> (v: u8) requires false, { 0 };
+    let v2 = identity_for(true, exact, forbidden);
+    let v1 = identity_for(false, forbidden, unscoped);
+    assert(v2 == 2 && v1 == 1);
+}
+
+#[cfg(verus_keep_ghost)]
+fn validation_keeps_the_original_failure_and_reports_a_lone_close_error() {
+    use registration::inputs::finish_validation;
+    let absent = |_s: u8| -> (v: Result<(), u8>) requires false, { Ok(()) };
+    let failed = |s: u8| -> (v: Result<(), u8>) ensures v == Err::<(), u8>(s), { Err(s) };
+    let success = |_s: u8| -> (v: Result<(), u8>) ensures v == Ok::<(), u8>(()), { Ok(()) };
+    let no_session = finish_validation(Ok(7u8), None, absent);
+    let good = finish_validation(Ok(7u8), Some(4u8), success);
+    let close_error = finish_validation(Ok(7u8), Some(4u8), failed);
+    let both = finish_validation(Err::<u8, _>(5u8), Some(4u8), failed);
+    assert(no_session == Ok::<u8,u8>(7) && good == no_session);
+    assert(close_error == Err::<u8,u8>(4) && both == Err::<u8,u8>(5));
+}
+
+#[cfg(verus_keep_ghost)]
 fn coverage_marks_required_rows_only_once() {
     use registration::input_coverage::admit_row;
     let not_registered = || -> (inserted: bool) requires false, { true };
