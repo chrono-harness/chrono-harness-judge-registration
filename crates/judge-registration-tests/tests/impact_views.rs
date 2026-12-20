@@ -87,7 +87,18 @@ fn projection_preserves_colliding_and_unique_test_definitions() {
         actions(new, "test:st2"),
         [("script:st2".into(), "script.st".into())]
     );
-    for (registrations, encoded) in [(load(&base), old), (load(&candidate), new)] {
+    let original = load(&base);
+    let repaired = load(&candidate);
+    let old_nodes = original.node_data();
+    assert!(old_nodes["test:t"].unique().is_none());
+    assert_eq!(original.test_bindings()["test:t"].len(), 2);
+    let mut new_nodes = repaired.node_data();
+    let single = new_nodes.get_mut("test:t").unwrap();
+    assert_eq!(single.unique().unwrap().identity, "project:t");
+    assert_eq!(repaired.test_bindings()["test:t"][0].operation, "execute.t");
+    single.definitions.clear();
+    assert!(single.unique().is_none());
+    for (registrations, encoded) in [(original, old), (repaired, new)] {
         for (id, view) in registrations.node_data() {
             let wire = &encoded["nodes"][&id]["definitions"];
             assert_eq!(
