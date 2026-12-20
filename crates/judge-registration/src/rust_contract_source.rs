@@ -9,6 +9,63 @@ pub fn accepts_declaration(contract: bool, scheduled: bool, boundary: bool, matc
 {
     if contract { scheduled && !boundary } else { boundary && matches }
 }
+
+fn comment_kind(kind: &str) -> (yes: bool)
+    ensures yes == (kind@ == "line_comment"@ || kind@ == "block_comment"@),
+{
+    kind == "line_comment" || kind == "block_comment"
+}
+
+fn spec_arguments(guard: &str, comma: &str, spec_name: &str, last_kind: &str) -> (yes: bool)
+    ensures yes == (guard@ == "verus_keep_ghost"@ && comma@ == ","@
+        && spec_name@ == "verus_spec"@ && last_kind@ == "token_tree"@),
+{
+    guard == "verus_keep_ghost" && comma == "," && spec_name == "verus_spec"
+        && last_kind == "token_tree"
+}
+
+pub(crate) fn substantive_token(t: &str) -> (yes: bool)
+    ensures yes == (t@ != "("@ && t@ != ")"@ && t@ != ","@ && t@ != "true"@),
+{
+    t != "(" && t != ")" && t != "," && t != "true"
+}
+
+pub(crate) fn begins_ensures(word: &str, previous: Option<&str>) -> (yes: bool)
+    ensures yes == (word@ == "ensures"@ && match previous {
+        None => true, Some(p) => p@ == "=>"@ || p@ == ","@,
+    }),
+{
+    word == "ensures" && match previous { None => true, Some(p) => p == "=>" || p == "," }
+}
+
+pub(crate) fn next_clause(word: &str) -> (yes: bool)
+    ensures yes == (word@ == "decreases"@ || word@ == "opens_invariants"@
+        || word@ == "no_unwind"@ || word@ == "returns"@),
+{
+    word == "decreases" || word == "opens_invariants" || word == "no_unwind" || word == "returns"
+}
+
+pub(crate) fn nonproduction(name: &str, single: Option<&str>) -> (skip: bool)
+    ensures skip == (name@ == "test"@ || (name@ == "cfg"@ && match single {
+        Some(t) => t@ == "test"@ || t@ == "verus_keep_ghost"@, None => false,
+    })),
+{
+    name == "test" || (name == "cfg" && match single {
+        Some(t) => t == "test" || t == "verus_keep_ghost", None => false,
+    })
+}
+
+fn excludes_token(t: &str) -> (excludes: bool)
+    ensures excludes == (t@ == "cfg"@ || t@ == "external"@ || t@ == "external_body"@ || t@ == "verify"@),
+{
+    t == "cfg" || t == "external" || t == "external_body" || t == "verify"
+}
+
+fn ghost_mode(t: &str) -> (skip: bool)
+    ensures skip == (t@ == "spec"@ || t@ == "proof"@),
+{
+    t == "spec" || t == "proof"
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -21,18 +78,22 @@ mod native {
     use std::collections::{HashMap, HashSet};
     use tree_sitter::{Language, Node, Parser, Tree};
 
+    // verus-boundary 24fba460a52778cbe2a67c48e52f46c895d260b779563a7e4498864bd56ac117 Enumerate named siblings through tree-sitter's node interface.
     fn named(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         std::iter::successors(node.named_child(0), Node::next_named_sibling)
     }
 
+    // verus-boundary 1c3fcfce68945ba1e33a76c9fc470d6793d94246c84159dcef192b44bfb51639 Borrow indexed children through the tree-sitter API.
     fn children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         (0..node.child_count()).filter_map(move |index| node.child(index))
     }
 
+    // verus-boundary c5f9811c54eff538f4b244483ca709c7940a172790068a5f97681f730ed5c882 Pass the parser's node kind to comment_kind.
     fn comment(node: Node<'_>) -> bool {
-        matches!(node.kind(), "line_comment" | "block_comment")
+        super::comment_kind(node.kind())
     }
 
+    // verus-boundary 3e99e227549d9f967a19cafb23bfaf6bb439024f1a09e759a28389f6736b59c4 Slice the original UTF-8 source by the byte range returned by tree-sitter.
     fn spelling<'s>(node: Node<'_>, source: &'s str) -> &'s str {
         &source[node.byte_range()]
     }
@@ -51,6 +112,7 @@ mod native {
         }
     }
 
+    // verus-boundary 46a58866267cc725cdd8b33a9af25ea2310b721cd28e3e22ca2e5d6bd7ef4829 Feed token lengths and original bytes into sha2 preserving the registered boundary digest format.
     fn hash_tokens(digest: &mut Sha256, node: Node<'_>, source: &str) {
         tokens(node, source, &mut |token| {
             digest.update((token.len() as u64).to_be_bytes());
@@ -58,12 +120,14 @@ mod native {
         });
     }
 
+    // verus-boundary a658b3451211977af6e4abd30fe4e17176aec6845abef75f6e976dae03211eff Collect parser token spellings as a native String.
     fn joined(node: Node<'_>, source: &str) -> String {
         let mut value = String::new();
         tokens(node, source, &mut |token| value.push_str(token));
         value
     }
 
+    // verus-boundary 5abe5a10f178b2cbc721af15f6792f1ac8523532de1dfd2eeee1452e65bdd675 Project the parser's delimited child list without comment_kind nodes.
     fn arguments(tree: Node<'_>) -> Vec<Node<'_>> {
         (1..tree.child_count().saturating_sub(1))
             .filter_map(|i| tree.child(i))
@@ -71,12 +135,14 @@ mod native {
             .collect()
     }
 
+    // verus-boundary 7272608eaeb828512b15b939a01d44ba8d8fdbf26be56b2287060b825218281b Read the tree-sitter arguments field or return an empty list when absent.
     fn attr_args(attr: Node<'_>) -> Vec<Node<'_>> {
         attr.child_by_field_name("arguments")
             .map(arguments)
             .unwrap_or_default()
     }
 
+    // verus-boundary 7e33cf2069c1136401176878c284e38282732122799f454fc1c3371f74b412fa Read the first named child from tree-sitter for the attribute name.
     fn attr_name(attr: Node<'_>, source: &str) -> String {
         attr.named_child(0)
             .map(|node| joined(node, source))
@@ -90,10 +156,12 @@ mod native {
         let args = attr_args(attr);
         match args.as_slice() {
             [guard, comma, spec, rest]
-                if spelling(*guard, source) == "verus_keep_ghost"
-                    && spelling(*comma, source) == ","
-                    && spelling(*spec, source) == "verus_spec"
-                    && rest.kind() == "token_tree" =>
+                if super::spec_arguments(
+                    spelling(*guard, source),
+                    spelling(*comma, source),
+                    spelling(*spec, source),
+                    rest.kind(),
+                ) =>
             {
                 Some(*rest)
             }
@@ -101,11 +169,10 @@ mod native {
         }
     }
 
+    // verus-boundary 370dffdb1ef3ce9af17559a629ed7d74bcc66efa1e4fed89ed5bc99d455134d6 Fold substantive_token over the native token callback.
     fn substantive(node: Node<'_>, source: &str) -> bool {
         let mut found = false;
-        tokens(node, source, &mut |t| {
-            found |= !matches!(t, "(" | ")" | "," | "true")
-        });
+        tokens(node, source, &mut |t| found |= super::substantive_token(t));
         found
     }
 
@@ -115,30 +182,30 @@ mod native {
         };
         let args = arguments(spec);
         let Some(pos) = args.iter().enumerate().position(|(i, n)| {
-            spelling(*n, source) == "ensures"
-                && (i == 0 || matches!(spelling(args[i - 1], source), "=>" | ","))
+            super::begins_ensures(
+                spelling(*n, source),
+                i.checked_sub(1).map(|j| spelling(args[j], source)),
+            )
         }) else {
             return false;
         };
         args[pos + 1..]
             .iter()
-            .take_while(|n| {
-                !matches!(
-                    spelling(**n, source),
-                    "decreases" | "opens_invariants" | "no_unwind" | "returns"
-                )
-            })
+            .take_while(|n| !super::next_clause(spelling(**n, source)))
             .any(|n| substantive(*n, source))
     }
 
     fn ghost_or_test(attr: Node<'_>, source: &str) -> bool {
-        match attr_name(attr, source).as_str() {
-            "test" => true,
-            "cfg" => {
-                matches!(attr_args(attr).as_slice(), [arg] if matches!(spelling(*arg,source), "test" | "verus_keep_ghost"))
+        let name = attr_name(attr, source);
+        let arg = if name == "cfg" {
+            match attr_args(attr).as_slice() {
+                [arg] => Some(spelling(*arg, source)),
+                _ => None,
             }
-            _ => false,
-        }
+        } else {
+            None
+        };
+        super::nonproduction(&name, arg)
     }
 
     fn can_exclude(attr: Node<'_>, source: &str) -> bool {
@@ -152,7 +219,7 @@ mod native {
                 args[comma + 1..].iter().any(|node| {
                     let mut excludes = false;
                     tokens(*node, source, &mut |token| {
-                        excludes |= matches!(token, "cfg" | "external" | "external_body" | "verify")
+                        excludes |= super::excludes_token(token)
                     });
                     excludes
                 })
@@ -171,14 +238,13 @@ mod native {
             .any(|n| substantive(n, source))
     }
 
+    // verus-boundary cd86f48b022f2d2cbd2b6436e1177bec86b5938178bc5b57adf214c2138b31e3 Read parser function modes and fold ghost_mode over their tokens.
     fn ghost_function(node: Node<'_>, source: &str) -> bool {
         named(node)
             .filter(|n| n.kind() == "function_mode")
             .any(|mode| {
                 let mut ghost = false;
-                tokens(mode, source, &mut |t| {
-                    ghost |= matches!(t, "spec" | "proof")
-                });
+                tokens(mode, source, &mut |t| ghost |= super::ghost_mode(t));
                 ghost
             })
     }
