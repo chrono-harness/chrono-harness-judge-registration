@@ -86,6 +86,22 @@ mod native {
     }
 
     #[test]
+    fn global_parameter_in_a_comparison_is_not_a_directive() {
+        let source = r#"verus! {
+pub fn unaffected(global: usize, files_only: bool) -> (ok: bool)
+    ensures ok == (global == 0 && files_only),
+{ global == 0 && files_only }
+}"#;
+        assert_eq!(check(source, true), Ok(()));
+        let missing = source.replace("ensures ok == (global == 0 && files_only),", "");
+        let error = check(&missing, true).unwrap_err();
+        assert!(error.contains("unaffected: missing"), "{error}");
+        let malformed = source.replace("global == 0 && files_only", "global ==");
+        let error = check(&malformed, true).unwrap_err();
+        assert!(error.contains("could not parse"), "{error}");
+    }
+
+    #[test]
     fn proof_as_a_field_receiver_preserves_proof_blocks_and_functions() {
         let source = r#"verus! {
 pub struct Value { pub report: bool }
