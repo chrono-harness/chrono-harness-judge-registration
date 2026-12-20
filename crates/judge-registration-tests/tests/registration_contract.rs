@@ -29,6 +29,42 @@ use vstd::prelude::*;
 use vstd::vpanic as panic;
 
 verus! {
+#[cfg(verus_keep_ghost)]
+fn fragment_identity_and_local_plan_selection() {
+    use super::registration::registrations::{
+        AssignmentError, RowIdentity, local_test, missing_profile, row_identity, unit_section,
+    };
+    proof {
+        reveal_strlit("owners"); reveal_strlit("test_costs"); reveal_strlit("project_edges");
+        reveal_strlit("scripts"); reveal_strlit("projects"); reveal_strlit("unknown");
+        reveal_strlit("chrono-ci-check/v3"); reveal_strlit("policy"); reveal_strlit("execution_units");
+    }
+    metadata_expect(matches!(row_identity("owners"), RowIdentity::Owner));
+    metadata_expect(matches!(row_identity("test_costs"), RowIdentity::Test));
+    metadata_expect(matches!(row_identity("project_edges"), RowIdentity::Edge));
+    metadata_expect(matches!(row_identity("scripts"), RowIdentity::Id { actions: true }));
+    metadata_expect(matches!(row_identity("projects"), RowIdentity::Id { actions: true }));
+    metadata_expect(matches!(row_identity("unknown"), RowIdentity::Id { actions: false }));
+    let standalone = unit_section(Some("chrono-ci-check/v3"));
+    let normal = unit_section(None);
+    metadata_expect(standalone == "policy");
+    metadata_expect(normal == "execution_units");
+    metadata_expect(unit_section(Some("unknown")) == normal);
+    metadata_expect(missing_profile(normal, false, Some("profile")).is_some());
+    metadata_expect(missing_profile(normal, true, Some("profile")).is_none());
+    metadata_expect(missing_profile(standalone, false, Some("profile")).is_none());
+    proof { reveal_strlit("test:first"); reveal_strlit("test:last"); }
+    let lookup = |s: &str| -> (found: bool)
+        ensures found == (s@ == "test:last"@),
+    { s == "test:last" };
+    let bad = local_test(None, lookup);
+    metadata_expect(matches!(bad, Err(AssignmentError::NotString)));
+    let absent = local_test(Some("test:first"), lookup);
+    metadata_expect(matches!(absent, Err(AssignmentError::NoLocalPlan(n)) if n == "test:first"));
+    let local = local_test(Some("test:last"), lookup);
+    metadata_expect(matches!(local, Ok(n) if n == "test:last"));
+}
+
 fn metadata_expect(accepted: bool)
     requires accepted,
 {
@@ -3096,6 +3132,23 @@ fn filemap_reads_edits_in_an_ordinary_directory() {
     assert_eq!(read(), json!({"files":[{"path":"guide.md"}]}));
     fs::remove_file(dir.path().join("filemap.template.json")).unwrap();
     assert_eq!(read(), json!({"files":[]}));
+    for name in ["filemap..json", "filemap.Δ.json"] {
+        let fragment = dir.path().join(name);
+        fs::write(&fragment, br#"{"files":[{"path":"appendix.md"}]}"#).unwrap();
+        assert_eq!(read(), json!({"files":[{"path":"appendix.md"}]}));
+        fs::remove_file(fragment).unwrap();
+    }
+}
+
+#[test]
+fn filemap_prefix_and_suffix_cannot_share_the_same_dot() {
+    let query = json!({"path":"FILEMAP.json","documents":{
+        "FILEMAP.json":{"files":[]},
+        "filemap.json":{"files":[{"path":"ignored.md"}]},
+        "filemap..json":{"files":[{"path":"selected.md"}]}
+    }});
+    let view = chrono_judge_registration::filemap_view(query.to_string().as_bytes()).unwrap();
+    assert_eq!(view["filemap"]["files"], json!([{"path":"selected.md"}]));
 }
 
 #[test]
