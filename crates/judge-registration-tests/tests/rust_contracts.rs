@@ -200,7 +200,13 @@ mod native {
                 "must compile its declared root lib.rs",
             ),
             (
-                json!(["--no-cheating", "--no-external-by-default", ROOT, "--no-verify", "--no-lifetime"]),
+                json!([
+                    "--no-cheating",
+                    "--no-external-by-default",
+                    ROOT,
+                    "--no-verify",
+                    "--no-lifetime"
+                ]),
                 "--no-verify restricts production verification",
             ),
             (
