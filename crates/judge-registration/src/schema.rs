@@ -242,6 +242,46 @@ fn require_schema_version(version: Option<u64>, versions: &[u64])
     Err("unsupported schema_version; migration evidence required")
 }
 
+/// None requests ordinary project lookup. An explicit mismatch is final.
+fn builtin_consumer(
+    consumer: &str,
+    facts_tool_matches: bool,
+    local: (Option<&str>, bool),
+    ci: (Option<&str>, bool),
+    participation: (Option<&str>, bool),
+) -> (bound: Option<bool>)
+    ensures bound == if consumer@ == "facts_git"@ { Some(facts_tool_matches) }
+        else if local.0 matches Some(s) && s@ == consumer@ { Some(local.1) }
+        else if ci.0 matches Some(s) && s@ == consumer@ { Some(ci.1) }
+        else if participation.0 matches Some(s) && s@ == consumer@ { Some(participation.1) }
+        else { None },
+{
+    if consumer == "facts_git" { Some(facts_tool_matches) }
+    else if matches!(local.0, Some(s) if s == consumer) { Some(local.1) }
+    else if matches!(ci.0, Some(s) if s == consumer) { Some(ci.1) }
+    else if matches!(participation.0, Some(s) if s == consumer) { Some(participation.1) }
+    else { None }
+}
+
+fn unique_tool_binding(count: usize, first: Option<&str>, tool: Option<&str>) -> (valid: bool)
+    ensures valid == (count == 1 && ((first, tool) matches (Some(a), Some(b)) && a@ == b@)),
+{
+    count == 1 && matches!((first, tool), (Some(a), Some(b)) if a == b)
+}
+
+fn version_receipt(fields: Option<usize>, ok: Option<bool>)
+    -> (result: std::result::Result<(), String>)
+    ensures
+        result.is_ok() == (fields == Some(1usize) && ok == Some(true)),
+        result matches Err(message) ==> message@ == "tool-version-v1 did not confirm the version contract"@,
+{
+    if fields == Some(1usize) && ok == Some(true) {
+        Ok(())
+    } else {
+        Err("tool-version-v1 did not confirm the version contract".to_string())
+    }
+}
+
 fn required_boolean(value: Option<bool>) -> (out: std::result::Result<(), String>)
     ensures
         out.is_ok() == value.is_some(),
@@ -441,6 +481,7 @@ pub use fields::*;
 #[path = "verified_reference_syntax.rs"]
 pub mod reference_syntax;
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3464e7004ac0f9a5160b2f0849e414e93e6b8bcdedfa16c9f77e95031222411f Serialize the compiler query and decode the runner's protocol response into the caller's type.
 fn compiler_query<T: serde::de::DeserializeOwned>(request: &Value) -> Result<T> {
     crate::runner_session::query("chrono-harness", "compiler-output-v1", None, request)
 }
@@ -688,6 +729,7 @@ pub(crate) fn edge(v: &Value, from: bool) -> Result {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c1cb3cf2042004dcd449b98d0cef86fad8ddf885b34e1dc5befffdae5eef9df5 Project the two unsigned JSON fields for registration_limits and copy its error text.
 pub(crate) fn protocol_limits(protocol: &Value) -> std::result::Result<(u64, u64), String> {
     registration_limits(
         protocol["timeout_seconds"].as_u64(),
@@ -714,6 +756,7 @@ pub(crate) fn installed_member_program<'a>(config: &'a Value, id: &str) -> Resul
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2fed152c828481480109acf8c38f9e5928b98a947c5f389fa413bcf5236e352d Send the version query and project the returned object size and boolean field to version_receipt.
 pub(crate) fn validate_tool_version(
     requirements: &Value,
     consumers: &[&str],
@@ -725,10 +768,7 @@ pub(crate) fn validate_tool_version(
         None,
         &serde_json::json!({"requirements":requirements,"consumers":consumers,"stdout":stdout}),
     )?;
-    if result != serde_json::json!({"ok":true}) {
-        return Err("tool-version-v1 did not confirm the version contract".into());
-    }
-    Ok(())
+    version_receipt(result.as_object().map(Map::len), result["ok"].as_bool())
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -742,21 +782,31 @@ pub(crate) fn version_consumers(config: &Value, projects: &Value) -> Result {
         };
         for requirement in array(requirements)? {
             let consumer = string(&requirement["consumer"])?;
-            let bound = if consumer == "facts_git" {
-                config["facts_git"]["tool"] == tool["id"]
-            } else if let Some(input) = [&inputs["local"], &inputs["ci"], &check["participation"]]
-                .into_iter()
-                .find(|input| input["operation"] == consumer)
-            {
-                input["tool"] == tool["id"]
+            let [local, ci, participation] =
+                [&inputs["local"], &inputs["ci"], &check["participation"]]
+                    .map(|input| (input["operation"].as_str(), input["tool"] == tool["id"]));
+            let bound = if let Some(bound) = builtin_consumer(
+                consumer,
+                config["facts_git"]["tool"] == tool["id"],
+                local,
+                ci,
+                participation,
+            ) {
+                bound
             } else {
                 if methods.is_none() {
                     methods = Some(crate::execution::methods(projects)?);
                 }
-                methods
+                let actions = methods
                     .as_ref()
                     .and_then(|m| m.get(consumer))
-                    .is_some_and(|actions| actions.len() == 1 && tool["id"] == actions[0].tool)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                unique_tool_binding(
+                    actions.len(),
+                    actions.first().map(|action| action.tool.as_str()),
+                    tool["id"].as_str(),
+                )
             };
             if !bound {
                 return Err(format!(
