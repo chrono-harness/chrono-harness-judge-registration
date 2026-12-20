@@ -32,6 +32,21 @@ mod rust_contracts;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn index_tags_do_not_hide_ordinary_entries() {
+    use registration::wire::check_index_tag;
+    broadcast use vstd::array::group_array_axioms;
+    expect(check_index_tag(&[b'S']));
+    expect(!check_index_tag(&[b'S', b'H']));
+    expect(!check_index_tag(&[b'H']));
+    expect(!check_index_tag(&[]));
+    expect(!check_index_tag(&[96u8]));
+    expect(check_index_tag(&[b'a']));
+    expect(check_index_tag(&[b'z']));
+    expect(check_index_tag(&[b'h', b'H']));
+    expect(!check_index_tag(&[b'{']));
+}
+
+#[cfg(verus_keep_ghost)]
 fn project_registry_schema_pairing_and_assertion_helpers() {
     use registration::schema::{
         AssertionOperationError, admit_assertion_operation, assertion_helper_owner,
