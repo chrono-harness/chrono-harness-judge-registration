@@ -29,6 +29,27 @@ mod native {
     const ROOT: &str = "lib.rs";
 
     #[test]
+    fn digest_text_and_commit_ids_have_distinct_zero_and_length_rules() {
+        use chrono_judge_registration::{facts::full_oid, wire::is_digest};
+
+        let zero = "0".repeat(64);
+        assert!(is_digest(&zero));
+        assert!(full_oid(&zero).is_err());
+        assert!(is_digest(&"0123456789abcdef".repeat(4)));
+        assert!(full_oid(&"a".repeat(40)).is_ok());
+        for invalid in [
+            "a".repeat(40),
+            "b".repeat(63),
+            "c".repeat(65),
+            format!("A{}", "0".repeat(63)),
+            format!("{}g", "0".repeat(63)),
+            format!("{}\u{e9}", "0".repeat(62)),
+        ] {
+            assert!(!is_digest(&invalid));
+        }
+    }
+
+    #[test]
     fn contract_candidates_need_a_complete_nonzero_lowercase_oid() {
         use chrono_judge_registration::facts::full_oid;
 

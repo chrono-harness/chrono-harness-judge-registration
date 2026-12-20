@@ -68,11 +68,6 @@ pub fn digest<T: Serialize>(value: &T) -> Result<String, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub fn is_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(is_lower_hex_digit)
-}
-
-#[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Scope {
@@ -333,5 +328,37 @@ fn is_lower_hex_digit(byte: u8) -> (valid: bool)
     ensures valid == (48 <= byte <= 57 || 97 <= byte <= 102),
 {
     (48 <= byte && byte <= 57) || (97 <= byte && byte <= 102)
+}
+
+pub open spec fn digest_text(text: Seq<char>) -> bool {
+    let bytes = vstd::utf8::encode_utf8(text);
+    &&& bytes.len() == 64
+    &&& forall|i: int| 0 <= i < bytes.len() ==> {
+        let b = #[trigger] bytes[i];
+        48 <= b <= 57 || 97 <= b <= 102
+    }
+}
+
+pub fn is_digest(value: &str) -> (valid: bool)
+    ensures valid == digest_text(value@),
+{
+    let bytes = value.as_bytes();
+    if bytes.len() != 64 {
+        return false;
+    }
+    for i in 0..bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(value@),
+            bytes.len() == 64,
+            forall|j: int| 0 <= j < i ==> {
+                let b = #[trigger] bytes@[j];
+                48 <= b <= 57 || 97 <= b <= 102
+            },
+    {
+        if !is_lower_hex_digit(bytes[i]) {
+            return false;
+        }
+    }
+    true
 }
 }
