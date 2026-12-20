@@ -4591,6 +4591,32 @@ fn current_documents() -> support::Values {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn schema_membership_preserves_the_rejected_value_and_version_precedence() {
+    use chrono_judge_registration::{Registrations, validate_projects};
+
+    let mut docs = current_documents();
+    let projects = docs.get_mut(support::PROJECTS).unwrap();
+    for status in ["active", "proposed"] {
+        projects["status"] = json!(status);
+        validate_projects(projects).unwrap();
+    }
+    projects["status"] = json!("Active");
+    assert_eq!(validate_projects(projects).unwrap_err(), "unsupported value Active");
+    projects["status"] = json!("active");
+    for version in [json!(0), json!(6), json!("5")] {
+        let config = docs.get_mut(support::CONFIG).unwrap();
+        config["schema_version"] = version;
+        config["status"] = json!("unknown");
+        let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+        assert!(error.ends_with("unsupported schema_version; migration evidence required"), "{error}");
+    }
+    docs.get_mut(support::CONFIG).unwrap()["schema_version"] = json!(5);
+    let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+    assert!(error.ends_with("unsupported value unknown"), "{error}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn current_judge_reports_missing_fields_in_order_before_unknown_fields() {
     use chrono_judge_registration::Registrations;
     let mut docs = current_documents();
