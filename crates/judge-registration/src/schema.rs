@@ -498,7 +498,9 @@ fn check_path(path: &str, usage: PathUse, context: &str) -> Result {
     let metadata = input.components().any(|part| {
         crate::verified_path_components::is_git_metadata(part.as_os_str().as_encoded_bytes())
     });
-    let normal = input.components().all(|part| matches!(part, Component::Normal(_)));
+    let normal = input
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
     admit_path(path, usage, metadata, normal).map_err(|reason| match reason {
         PathError::Metadata => format!("protected Git metadata path: {}", input.display()),
         PathError::Relative => format!("invalid relative path: {path:?}"),
