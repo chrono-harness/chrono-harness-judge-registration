@@ -5,6 +5,34 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// The configuration owns its own version. Other versions belong to the
+/// original documents named by that configuration.
+pub(crate) fn original_schema<'a, F>(
+    key: &str, effective: &'a str, declared: Option<&'a str>, lookup: F,
+) -> (result: std::result::Result<(&'a str, u64), &'static str>)
+    where F: FnOnce(&'a str) -> Option<u64>,
+    requires forall|path: &'a str| lookup.requires((path,)),
+    ensures
+        match (if key@ == "config"@ { Some(effective) } else { declared }) {
+            None => result matches Err(e) && e@ == "original registry path"@,
+            Some(path) => match result {
+                Ok(pair) => pair.0 == path && lookup.ensures((path,), Some(pair.1)),
+                Err(e) => e@ == "original schema version"@ && lookup.ensures((path,), None),
+            },
+        },
+{
+    let path = if key == "config" {
+        effective
+    } else {
+        let Some(declared) = declared else { return Err("original registry path"); };
+        declared
+    };
+    match lookup(path) {
+        Some(version) => Ok((path, version)),
+        None => Err("original schema version"),
+    }
+}
+
 /// Resolve a single definition without choosing a winner among colliding aliases.
 pub(crate) fn unique_definition<T>(definitions: &[T]) -> (selected: Option<&T>)
     ensures
@@ -1686,21 +1714,26 @@ impl Registrations {
             .collect()
     }
     /// Structurally validated values; semantic admissibility is still registration policy.
+    // verus-boundary 4a85f4dccc18e3ed4d2f258d39e384b186048d04f250836506370f88026db427 Borrow the validated JSON configuration for downstream policy readers.
     pub fn config(&self) -> &Value {
         &self.config
     }
     /// Stable CLI/profile entry identity supplied by the caller.
+    // verus-boundary 67b150081589aa395172823802246004ec7b61c7c182bfc790ebed6a83361185 Return the caller's stored entry path without resolving a platform.
     pub fn entry_path(&self) -> &str {
         &self.entry_path
     }
+    // verus-boundary df6cb494e392ff397a33232fec9021359bc811250ebc6472d92a291b90b602b7 Expose the original entry JSON without substituting its selected document.
     pub fn entry(&self) -> &Value {
         &self.entry
     }
     /// Direct policy path selected for this endpoint.
+    // verus-boundary a523483769286c719508e610a9fceffe5429f6daab70793cc082d2254edce99f Borrow the path already resolved by the configuration identity provider.
     pub fn effective_config_path(&self) -> &str {
         &self.effective_path
     }
     /// Selector binding metadata, when the entry was a platform map.
+    // verus-boundary 6ffe9588b4f744ae63896d5b25b526e01b3aef6b5fdd5aa5c45e3b771b73a092 Borrow the optional platform metadata from the identity response.
     pub fn selection(&self) -> Option<&Value> {
         self.selection.as_ref()
     }
@@ -1714,22 +1747,18 @@ impl Registrations {
         let config = v.get(&effective).ok_or("missing effective config")?;
         let mut out = BTreeMap::new();
         for key in ["config", "projects", "filemap", "judges", "workflow"] {
-            let path = if key == "config" {
-                effective.as_str()
-            } else {
-                config["registries"][key]
-                    .as_str()
-                    .ok_or("original registry path")?
-            };
-            let version = v
-                .get(path)
-                .and_then(|v| v["schema_version"].as_u64())
-                .ok_or("original schema version")?;
+            let (path, version) = original_schema(
+                key,
+                &effective,
+                config["registries"][key].as_str(),
+                |path| v.get(path).and_then(|doc| doc["schema_version"].as_u64()),
+            )?;
             out.insert(key.into(), (path.into(), version));
         }
         Ok(out)
     }
     /// Fixed original schema identities, before an explicit historical decoder.
+    // verus-boundary 8d2e0521876a5d68214bd0266d68eb81bbc7ecfb6e8f3b2b9f45af6e60b0bb74 Borrow the stored schema records for the historical impact response.
     pub fn original_schemas(&self) -> &BTreeMap<String, (String, u64)> {
         &self.original_schemas
     }
@@ -1768,15 +1797,19 @@ impl Registrations {
             "documents":documents, "warning_code":self.workflow()["mixed_change"]["code"],
         })
     }
+    // verus-boundary b286fc91b8aa887ff7112e2095b78e1ab33b35aab045ab99db6ca949e09c8a48 Borrow the validated JSON judge registry for protocol consumers.
     pub fn judges(&self) -> &Value {
         &self.judges
     }
+    // verus-boundary c349cde4665e926427c64597c15eeeb0cc503fe00c3dd5bffdfa917423d327b7 Forward the composed JSON project registry to execution consumers.
     pub fn projects(&self) -> &Value {
         &self.projects
     }
+    // verus-boundary be8ba16e4ef24e8c77b4d11dc94e9a3152259b2fc44763690257c447b2505ba7 Borrow the selected JSON filemap for downstream project and route views.
     pub fn filemap(&self) -> &Value {
         &self.filemap
     }
+    // verus-boundary 92a991e6dd13fb4bf9c1df9a9f659b58634182eb53de499fc6829149d173f254 Forward the admitted workflow document to protocol consumers.
     pub fn workflow(&self) -> &Value {
         &self.workflow
     }
