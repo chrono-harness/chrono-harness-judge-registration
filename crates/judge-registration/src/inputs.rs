@@ -1348,8 +1348,10 @@ pub(crate) fn check_identity_text(actual: Option<&str>, calculated: &str)
         out == Ok::<(), &str>(())
     } else { out matches Err(e) && e@ == "effective input identity mismatch"@ },
 {
-    if super::facts::matches_text(actual, calculated) { Ok(()) }
-    else { Err("effective input identity mismatch") }
+    match actual {
+        Some(text) if text == calculated => Ok(()),
+        _ => Err("effective input identity mismatch"),
+    }
 }
 
 pub(crate) fn start_projection<T, E, F>(available: bool, validate: F) -> (out: Result<Option<T>, E>)
