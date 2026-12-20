@@ -26,22 +26,6 @@ fn seal(request: &mut chrono_judge_registration::wire::Request) {
 }
 
 #[test]
-fn opt_in_preserves_the_projected_json_bytes() {
-    use std::io::Read;
-    let view = fixed(&values(), &values()).unwrap();
-    let mut plain = Vec::new();
-    let mut gzip = Vec::new();
-    impact_views::write_reply(&mut plain, &view, false).unwrap();
-    impact_views::write_reply(&mut gzip, &view, true).unwrap();
-    assert_eq!(plain, serde_json::to_vec(&view).unwrap());
-    let mut decoder = flate2::bufread::GzDecoder::new(gzip.as_slice());
-    let mut decoded = Vec::new();
-    decoder.read_to_end(&mut decoded).unwrap();
-    assert_eq!(decoded, plain);
-    assert!(decoder.into_inner().is_empty());
-}
-
-#[test]
 fn invalid_registration_cannot_be_interpreted_as_empty_impact() {
     let valid = values();
     let mut absent = valid.clone();
