@@ -210,7 +210,10 @@ mod native {
         host.projects["projects"][1]["actions"]["proof"]["argv"][2] = json!(ROOT);
         host.rejects("must compile its declared root tests.rs");
         let mut host = paired_host();
-        host.projects["projects"][1]["actions"]["proof"]["argv"][3] = json!("--no-verify");
+        host.projects["projects"][1]["actions"]["proof"]["argv"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("--no-verify"));
         host.rejects("--no-verify restricts production verification");
     }
 
