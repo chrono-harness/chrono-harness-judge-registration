@@ -167,6 +167,8 @@ pub fn root_ownership(
     tool: &str, action: &str, production: &str, dedicated: Option<&str>,
 ) -> (out: Option<RootOwner>)
     ensures
+        out.is_none() == (tool@ != "verus"@ || (action@ != production@
+            && !(dedicated matches Some(test) && action@ == test@))),
         out == Some(RootOwner::Production) <==> tool@ == "verus"@ && action@ == production@,
         out == Some(RootOwner::DedicatedTest) <==> tool@ == "verus"@ && action@ != production@
             && (dedicated matches Some(test) && action@ == test@),
