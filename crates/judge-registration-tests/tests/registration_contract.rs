@@ -122,9 +122,10 @@ fn registration_cli(root: &Path) -> Command {
 
 #[cfg(not(verus_keep_ghost))]
 fn closed_stdout() -> std::process::Stdio {
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    writer.into()
+    // The write must fail even if another child temporarily holds a peer descriptor.
+    let (_peer, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    writer.shutdown(std::net::Shutdown::Write).unwrap();
+    std::os::fd::OwnedFd::from(writer).into()
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -2770,6 +2771,10 @@ fn freeze_covers_removal_retargeting_thaw_and_refreeze() {
     run(&frozen, &thaw, &tree).unwrap();
     run(&thaw, &none, &changed).unwrap();
     run(&thaw, &frozen, &changed).unwrap();
+    let mut both = changed.clone();
+    both["api"]["mode"] = json!("100755");
+    assert!(run(&frozen, &thaw, &both).unwrap_err().contains("mode"));
+    check(&thaw, &thaw, "old", "new", |_| panic!("already thawed")).unwrap();
     for mode in ["120000", "100755"] {
         let mut replaced = tree.clone();
         replaced["api"]["mode"] = json!(mode);
@@ -2812,6 +2817,13 @@ fn freeze_compares_the_selected_spec_contract_by_identity() {
     next["requirements"][1]["behavior"] = json!("new write");
     next["requirements"].as_array_mut().unwrap().reverse();
     run(&next).unwrap();
+    let mut renamed = next.clone();
+    renamed["repository"] = json!("org/other");
+    renamed["requirements"][1]["behavior"] = json!("drift");
+    assert!(run(&renamed).unwrap_err().contains("repository changed"));
+    let mut blank = next.clone();
+    blank["requirements"][1]["acceptance"] = json!([]);
+    assert!(run(&blank).unwrap_err().contains("empty acceptance"));
     for (field, value) in [
         ("behavior", json!("drift")),
         ("acceptance", json!(["weaker"])),

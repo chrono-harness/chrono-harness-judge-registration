@@ -158,6 +158,31 @@ fn a_frozen_baseline_requires_comparison_even_during_thaw() {
     expect(matches!(transition(false, true, false), Action::Reject));
 }
 
+#[cfg(verus_keep_ghost)]
+fn frozen_target_requires_comparable_files_and_a_unique_requirement() {
+    use registration::freeze::{allowed_target, checked_file, checked_requirement,
+        regular_file, removal_allowed, unique_requirement, TargetError};
+    proof {
+        reveal_strlit("a"); reveal_strlit("b"); reveal_strlit("100644");
+        reveal_strlit("100755"); reveal_strlit("120000");
+    }
+    expect(regular_file("blob", "100755") && !regular_file("blob", "120000"));
+    expect(!removal_allowed(false, false) && removal_allowed(true, false));
+    let same = allowed_target("a", "a", false);
+    let unknown = allowed_target("b", "a", false);
+    expect(matches!(same, Err(TargetError::Source)));
+    expect(matches!(unknown, Err(TargetError::Unknown)));
+    let frozen = Some(("100644", "a"));
+    let change = checked_file(frozen, "100644", "b", false);
+    let selected = checked_file(frozen, "100644", "b", true);
+    let mode = checked_file(frozen, "100755", "b", true);
+    expect(change.is_err() && matches!(selected, Ok(true)) && mode.is_err());
+    let duplicate = unique_requirement(Some(1u8), true);
+    let accepted = checked_requirement(true, true, true, true);
+    let missing = checked_requirement(true, true, false, true);
+    expect(duplicate.is_err() && accepted.is_ok() && missing.is_err());
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn transition_reader_and_full_planning_preserve_bound_reader_and_retirement_order() {
     use registration::ci_transition::{TransitionReader, transition_reader, full_planning};
