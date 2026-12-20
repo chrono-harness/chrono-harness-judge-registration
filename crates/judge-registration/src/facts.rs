@@ -117,18 +117,44 @@ pub fn artifact_directories(config: &Value) -> Result<Vec<String>, String> {
     wire::evidence(json!({"operation":"artifact-directories","config":config}))
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub fn full_oid(oid: &str) -> Result<(), String> {
-    if matches!(oid.len(), 40 | 64)
-        && oid
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        && oid.bytes().any(|b| b != b'0')
-    {
-        Ok(())
-    } else {
-        Err("expected full nonzero lowercase commit OID".into())
+verus! {
+pub open spec fn lowercase_hex(b: u8) -> bool {
+    (48 <= b <= 57) || (97 <= b <= 102)
+}
+
+pub open spec fn full_commit(bytes: Seq<u8>) -> bool {
+    &&& bytes.len() == 40 || bytes.len() == 64
+    &&& forall|i: int| 0 <= i < bytes.len() ==> lowercase_hex(#[trigger] bytes[i])
+    &&& exists|i: int| 0 <= i < bytes.len() && #[trigger] bytes[i] != 48
+}
+
+pub fn full_oid(oid: &str) -> (result: Result<(), String>)
+    ensures
+        result.is_ok() == full_commit(vstd::utf8::encode_utf8(oid@)),
+        result.is_err() ==> result.unwrap_err()@ == "expected full nonzero lowercase commit OID"@,
+{
+    let bytes = oid.as_bytes();
+    let message = "expected full nonzero lowercase commit OID";
+    if bytes.len() != 40 && bytes.len() != 64 {
+        return Err(message.to_string());
     }
+    let mut nonzero = false;
+    for i in 0..bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(oid@),
+            bytes.len() == 40 || bytes.len() == 64,
+            message@ == "expected full nonzero lowercase commit OID"@,
+            forall|j: int| 0 <= j < i ==> lowercase_hex(#[trigger] bytes@[j]),
+            nonzero == (exists|j: int| 0 <= j < i && #[trigger] bytes@[j] != 48),
+    {
+        let b = bytes[i];
+        if !(b'0' <= b && b <= b'9' || b'a' <= b && b <= b'f') {
+            return Err(message.to_string());
+        }
+        nonzero = nonzero || b != b'0';
+    }
+    if nonzero { Ok(()) } else { Err(message.to_string()) }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
