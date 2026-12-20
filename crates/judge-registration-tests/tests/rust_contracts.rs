@@ -129,6 +129,62 @@ mod native {
         }
     }
 
+    fn paired_host() -> Host {
+        let mut host = Host::new();
+        std::fs::write(host.dir.path().join("tests.rs"), "mod page;").unwrap();
+        host.projects["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"api-tests", "kind":"test", "tests_for":"api", "language":"rust",
+                "actions":{"proof":{"operation":"test-proof","tool":"verus",
+                    "argv":["--no-cheating","--no-external-by-default","tests.rs"]}}
+            }));
+        host.map["execution_plans"]["test:api-tests"]["operations"] =
+            json!(["contracts", "prove", "test-proof"]);
+        host.map["files"][0]["verification"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"tests.rs","operation":"test-proof"}));
+        host
+    }
+
+    #[test]
+    fn production_module_can_also_be_required_by_its_dedicated_test() {
+        let mut host = paired_host();
+        for selected in [None, Some("api")] {
+            assert_eq!(host.check(selected).unwrap(), Vec::<String>::new());
+        }
+        host.map["files"][0]["verification"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        host.rejects("page.rs): register a production Verus root");
+    }
+
+    #[test]
+    fn additional_proof_requires_unique_reciprocal_pair_and_strict_scheduled_action() {
+        let mut host = paired_host();
+        host.projects["projects"][1]["tests_for"] = json!("other");
+        host.rejects("test-proof requires an unambiguous Verus action");
+        let mut host = paired_host();
+        let duplicate = host.projects["projects"][1].clone();
+        host.projects["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        host.rejects("test-proof requires an unambiguous Verus action");
+        let mut host = paired_host();
+        host.map["execution_plans"]["test:api-tests"]["operations"] = json!(["contracts", "prove"]);
+        host.rejects("schedule test-proof in test:api-tests");
+        let mut host = paired_host();
+        host.projects["projects"][1]["actions"]["proof"]["argv"][2] = json!(ROOT);
+        host.rejects("must compile its declared root tests.rs");
+        let mut host = paired_host();
+        host.projects["projects"][1]["actions"]["proof"]["argv"][3] = json!("--no-verify");
+        host.rejects("--no-verify restricts production verification");
+    }
+
     #[test]
     fn checkout_contracts_resolve_reservations_only_at_the_requested_commit() {
         let mut host = Host::new();
