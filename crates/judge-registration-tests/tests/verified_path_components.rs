@@ -563,6 +563,49 @@ fn workflow_reports_only_missing_baseline_tests() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn workflow_keeps_independent_reports_and_skips_inapplicable_work() {
+    use registration::workflow_views::{owner_report, test_reports, workflow_changes, TestChange};
+    let never = || -> (out: u8) requires false, { 0 };
+    let conflict = || -> (out: u8) ensures out == 3, { 3 };
+    let invalid = || -> (out: u8) ensures out == 8, { 8 };
+    let ordinary = test_reports(TestChange::Other, 2, never, never);
+    assert(ordinary == (None::<u8>, None::<u8>));
+    let retained = test_reports(TestChange::Present, 2, conflict, never);
+    assert(retained == (Some(3u8), None::<u8>));
+    let unique = test_reports(TestChange::Removed, 1, never, invalid);
+    assert(unique == (None::<u8>, Some(8u8)));
+    let both = test_reports(TestChange::Removed, 2, conflict, invalid);
+    assert(both == (Some(3u8), Some(8u8)));
+    let test = owner_report(true, false, never);
+    let retained_owner = owner_report(false, true, never);
+    let removed_owner = owner_report(false, false, invalid);
+    assert(test.is_none() && retained_owner.is_none() && removed_owner == Some(8u8));
+    let unit = workflow_changes(true, 7u8, never);
+    assert(unit == 7);
+    let full = workflow_changes(false, 7u8, invalid);
+    assert(full == 8);
+}
+
+#[cfg(verus_keep_ghost)]
+fn historical_owner_lookup_preserves_the_registry_and_kind() {
+    use registration::workflow_views::{owner_rows, Owner};
+    let project = |k: &'static str, p: &'static str, c: &'static str| -> (out: u8)
+        requires k@ == "project"@, p@ == "project:"@, c@ == "projects"@,
+        ensures out == 1, { 1 };
+    let script = |k: &'static str, p: &'static str, c: &'static str| -> (out: u8)
+        requires k@ == "script"@, p@ == "script:"@, c@ == "scripts"@,
+        ensures out == 2, { 2 };
+    let no_nodes = |_k: &'static str, _p: &'static str, _c: &'static str| -> (out: u8)
+        requires false, { 0 };
+    let no_judges = || -> (out: u8) requires false, { 0 };
+    let judges = || -> (out: u8) ensures out == 3, { 3 };
+    let a = owner_rows(Owner::Project, project, no_judges);
+    let b = owner_rows(Owner::Script, script, no_judges);
+    let c = owner_rows(Owner::Judge, no_nodes, judges);
+    assert(a == 1 && b == 2 && c == 3);
+}
+
+#[cfg(verus_keep_ghost)]
 fn collection_queries_require_both_the_checkout_and_the_collection_scope() {
     use registration::test_retirements::read_collection;
     let no_read = || -> (r: Result<u8, String>) requires false, { Ok(0) };

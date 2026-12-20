@@ -37,6 +37,70 @@ pub(crate) fn test_change<F>(node: &[u8], present: F) -> (change: TestChange)
     assert(present.ensures((), found));
     if found { TestChange::Present } else { TestChange::Removed }
 }
+
+/// A removed test can also be ambiguous. Preserve both observations independently.
+pub(crate) fn test_reports<A, R, F, G>(
+    change: TestChange, definitions: usize, ambiguity: F, retirement: G,
+) -> (reports: (Option<A>, Option<R>))
+    where F: FnOnce() -> A, G: FnOnce() -> R,
+    requires
+        change != TestChange::Other && definitions > 1 ==> ambiguity.requires(()),
+        change == TestChange::Removed ==> retirement.requires(()),
+    ensures
+        if change != TestChange::Other && definitions > 1 {
+            reports.0 matches Some(a) && ambiguity.ensures((), a)
+        } else { reports.0.is_none() },
+        if change == TestChange::Removed {
+            reports.1 matches Some(r) && retirement.ensures((), r)
+        } else { reports.1.is_none() },
+{
+    if matches!(change, TestChange::Other) { return (None, None); }
+    let conflict = if definitions > 1 { Some(ambiguity()) } else { None };
+    let removed = if matches!(change, TestChange::Removed) { Some(retirement()) } else { None };
+    (conflict, removed)
+}
+
+pub(crate) enum Owner { Project, Script, Judge }
+
+/// Historical project and script definitions come from nodes. Judges use registry order.
+pub(crate) fn owner_rows<T, F, G>(owner: Owner, nodes: F, judges: G) -> (rows: T)
+    where F: FnOnce(&'static str, &'static str, &'static str) -> T, G: FnOnce() -> T,
+    requires match owner {
+        Owner::Project => nodes.requires(("project", "project:", "projects")),
+        Owner::Script => nodes.requires(("script", "script:", "scripts")),
+        Owner::Judge => judges.requires(()),
+    },
+    ensures match owner {
+        Owner::Project => nodes.ensures(("project", "project:", "projects"), rows),
+        Owner::Script => nodes.ensures(("script", "script:", "scripts"), rows),
+        Owner::Judge => judges.ensures((), rows),
+    },
+{
+    match owner {
+        Owner::Project => nodes("project", "project:", "projects"),
+        Owner::Script => nodes("script", "script:", "scripts"),
+        Owner::Judge => judges(),
+    }
+}
+
+pub(crate) fn workflow_changes<T, F>(unit: bool, omitted: T, analyze: F) -> (changes: T)
+    where F: FnOnce() -> T,
+    requires !unit ==> analyze.requires(()),
+    ensures if unit { changes == omitted } else { analyze.ensures((), changes) },
+{
+    if unit { omitted } else { analyze() }
+}
+
+pub(crate) fn owner_report<T, F>(
+    test_owner: bool, still_declared: bool, report: F,
+) -> (out: Option<T>)
+    where F: FnOnce() -> T,
+    requires !test_owner && !still_declared ==> report.requires(()),
+    ensures if test_owner || still_declared { out.is_none() }
+        else { out matches Some(value) && report.ensures((), value) },
+{
+    if retired_owner(test_owner, still_declared) { Some(report()) } else { None }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -65,6 +129,7 @@ pub fn query(root: &std::path::Path, input: impl std::io::Read) -> Result<Value,
 
 #[cfg(not(verus_keep_ghost))]
 /// Defer individual declaration errors until workflow reaches the corresponding obligation.
+// verus-boundary fb93a705d41d6cd3ca817b37fe3dc2129524b90de7be316419feb21bca6ec4dc Enumerate native registry maps, supply JSON identities to test_reports and owner_report, and serialize their independent results.
 fn tested_changes(old: &Registrations, current: &Registrations) -> Value {
     let before = old.node_data();
     let after = current.node_data();
@@ -72,72 +137,61 @@ fn tested_changes(old: &Registrations, current: &Registrations) -> Value {
     let mut removed_tests = BTreeMap::new();
     for (node, group) in &before {
         let change = test_change(node.as_bytes(), || after.contains_key(node));
-        if matches!(change, TestChange::Other) {
-            continue;
-        }
-        if group.definitions.len() > 1 {
-            let ids: Vec<_> = group
-                .definitions
-                .iter()
-                .map(|d| d.identity.clone())
-                .collect();
-            ambiguities.insert(
-                node,
+        let (conflict, removed) = test_reports(
+            change,
+            group.definitions.len(),
+            || {
+                let ids: Vec<_> = group
+                    .definitions
+                    .iter()
+                    .map(|d| d.identity.clone())
+                    .collect();
                 json!({
                     "repaired":transition::ambiguity_repaired(current, node, &ids),"definitions":ids
-                }),
-            );
-        }
-        if matches!(change, TestChange::Removed) {
-            removed_tests.insert(
-                node,
-                transition::validate_test_retirement(old, current, node),
-            );
-        }
+                })
+            },
+            || transition::validate_test_retirement(old, current, node),
+        );
+        ambiguities.extend(conflict.map(|report| (node, report)));
+        removed_tests.extend(removed.map(|report| (node, report)));
     }
     let mut removed_owners = vec![];
-    for (collection, kind) in [
-        ("projects", "project"),
-        ("scripts", "script"),
-        ("judges", "judge"),
-    ] {
-        let old_rows: Vec<_> = if kind == "judge" {
-            old.judges()[collection]
-                .as_array()
-                .unwrap()
-                .iter()
-                .collect()
-        } else {
-            before
-                .iter()
-                .filter(|(id, _)| id.starts_with(&format!("{kind}:")))
-                .flat_map(|(_, node)| node.definitions.iter().map(|d| d.value))
-                .collect()
-        };
-        let rows = if kind == "judge" {
-            &current.judges()[collection]
-        } else {
-            &current.projects()[collection]
-        };
+    for owner in [Owner::Project, Owner::Script, Owner::Judge] {
+        let (kind, old_rows, rows) = owner_rows(
+            owner,
+            |kind, prefix, collection| {
+                let definitions: Vec<_> = before
+                    .iter()
+                    .filter(|(id, _)| id.starts_with(prefix))
+                    .flat_map(|(_, node)| node.definitions.iter().map(|d| d.value))
+                    .collect();
+                (kind, definitions, &current.projects()[collection])
+            },
+            || {
+                let definitions = old.judges()["judges"].as_array().unwrap().iter().collect();
+                ("judge", definitions, &current.judges()["judges"])
+            },
+        );
         let rows = rows.as_array().unwrap();
         for row in old_rows {
             let id = row["id"].as_str().unwrap();
-            if !retired_owner(
+            removed_owners.extend(owner_report(
                 row.get("tests_for").is_some(),
                 rows.iter().any(|r| r["id"] == id),
-            ) {
-                continue;
-            }
-            let replacement =
-                transition::retirement_declaration(current, kind, id).and_then(|decl| {
-                    let replacement = decl["replacement"].as_str();
-                    replacement_exists(
-                        replacement.is_some(),
-                        replacement.is_some_and(|name| rows.iter().any(|r| r["id"] == name)),
-                    )?;
-                    Ok(replacement)
-                });
-            removed_owners.push(json!({"kind":kind,"id":id,"replacement":replacement}));
+                || {
+                    let replacement = transition::retirement_declaration(current, kind, id)
+                        .and_then(|decl| {
+                            let replacement = decl["replacement"].as_str();
+                            replacement_exists(
+                                replacement.is_some(),
+                                replacement
+                                    .is_some_and(|name| rows.iter().any(|r| r["id"] == name)),
+                            )?;
+                            Ok(replacement)
+                        });
+                    json!({"kind":kind,"id":id,"replacement":replacement})
+                },
+            ));
         }
     }
     json!({"requests":transition::retirement_requests(current),"ambiguities":ambiguities,
@@ -145,6 +199,7 @@ fn tested_changes(old: &Registrations, current: &Registrations) -> Value {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 31e2624697828909d08538b56fe3dd802e45c439579a104926c95d11c7cf0167 Decode wire scope for workflow_changes and assemble its result with the original JSON registry views.
 pub(crate) fn project(
     req: &Request,
     old: &Registrations,
@@ -157,7 +212,7 @@ pub(crate) fn project(
         "judges":current.judges(), "workflow":current.workflow(),
         "methods":execution::methods(current.projects()),"test_operations":current.test_operations(),
         "effective_inputs":inputs::validate(req, old, current),
-        "changes":if unit { Value::Null } else { tested_changes(old,current) },
+        "changes":workflow_changes(unit, Value::Null, || tested_changes(old, current)),
         "conversion":view["conversion"]
     })
 }

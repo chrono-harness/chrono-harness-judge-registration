@@ -173,10 +173,16 @@ fn retained_environment_excludes_undeclared_entries_even_with_a_matching_digest(
 #[test]
 fn workflow_views_bind_originals_and_preserve_retirement_failures_until_demanded() {
     use chrono_judge_registration::wire::{Request, Status};
-    use chrono_registration_fixture::{PROJECTS, WORKFLOW};
-    let base = values();
+    use chrono_registration_fixture::{JUDGES, PROJECTS, WORKFLOW, script_pair};
+    let mut base = values();
+    script_pair(&mut base, "st");
     let mut current = base.clone();
     current.get_mut(PROJECTS).unwrap()["projects"] = json!([]);
+    current.get_mut(PROJECTS).unwrap()["scripts"] = json!([]);
+    current.get_mut(JUDGES).unwrap()["judges"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
     current.get_mut(WORKFLOW).unwrap()["retirements"] = json!([
         {"kind":"test","id":"t","replacement":"missing","reason":"exercise an unresolved replacement"}
     ]);
@@ -223,7 +229,15 @@ fn workflow_views_bind_originals_and_preserve_retirement_failures_until_demanded
             .unwrap()
             .contains("replacement missing/ambiguous")
     );
-    assert_eq!(full["changes"]["removed_owners"][0]["id"], "p");
+    let removed = full["changes"]["removed_owners"].as_array().unwrap();
+    assert_eq!(removed.len(), 3);
+    assert_eq!(removed[0]["kind"], "project");
+    assert_eq!(removed[0]["id"], "p");
+    assert_eq!(removed[1]["kind"], "script");
+    assert_eq!(removed[1]["id"], "s");
+    assert_eq!(removed[2]["kind"], "judge");
+    assert_eq!(removed[2]["id"], "filemap");
+    assert!(full["changes"]["removed_tests"]["test:st"]["Err"].is_string());
     assert!(
         full["changes"]["removed_owners"][0]["replacement"]["Err"]
             .as_str()
