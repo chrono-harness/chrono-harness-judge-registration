@@ -5,6 +5,22 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Resolve a single definition without choosing a winner among colliding aliases.
+pub(crate) fn unique_definition<T>(definitions: &[T]) -> (selected: Option<&T>)
+    ensures
+        selected.is_some() == (definitions.len() == 1),
+        selected matches Some(item) ==> *item == definitions@[0],
+{
+    if definitions.len() == 1 { Some(&definitions[0]) } else { None }
+}
+
+/// Missing historical actions must not hide ambiguous declarations.
+pub(crate) fn bindings_complete(definitions: usize, operations: usize) -> (keep: bool)
+    ensures keep == (definitions == operations),
+{
+    definitions == operations
+}
+
 /// Resolve the declared path first and keep the original document returned by that lookup.
 pub(crate) fn registered_document<'a, T, F>(path: Option<&str>, lookup: F)
     -> (answer: std::result::Result<&'a T, &'static str>)
@@ -1714,7 +1730,9 @@ impl Registrations {
         // An incomplete or ambiguous original definition must never turn a
         // remaining valid definition into a uniquely executable alias.
         let nodes = self.node_data();
-        bindings.retain(|test, bindings| nodes[test].definitions.len() == bindings.len());
+        bindings.retain(|test, bindings| {
+            bindings_complete(nodes[test].definitions.len(), bindings.len())
+        });
         bindings
     }
     pub(crate) fn test_operations(&self) -> BTreeMap<String, Vec<String>> {
@@ -1878,10 +1896,8 @@ pub struct NodeView<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl<'a> NodeView<'a> {
+    // verus-boundary 1369950368be1f830561c2750c0791505ebe08ccd3b4a3121f56944d2013e453 Borrow all native JSON node definitions for unique_definition.
     pub fn unique(&self) -> Option<&NodeDefinition<'a>> {
-        match self.definitions.as_slice() {
-            [definition] => Some(definition),
-            _ => None,
-        }
+        unique_definition(&self.definitions)
     }
 }

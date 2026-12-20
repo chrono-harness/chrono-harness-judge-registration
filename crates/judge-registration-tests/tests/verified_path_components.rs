@@ -3,6 +3,8 @@
 #[cfg(verus_keep_ghost)]
 mod git_facts;
 #[cfg(verus_keep_ghost)]
+mod impact_views;
+#[cfg(verus_keep_ghost)]
 #[path = "support/request_fixture.rs"]
 mod request_fixture;
 #[cfg(verus_keep_ghost)]
