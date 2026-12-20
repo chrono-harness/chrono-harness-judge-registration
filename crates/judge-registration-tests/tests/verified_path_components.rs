@@ -32,6 +32,20 @@ mod rust_contracts;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn registry_selection_requires_an_entry_and_preserves_the_supplied_binding() {
+    use registration::facts::{RegistrySource, registry_source};
+    let supplied = 71u8;
+    let absent = registry_source("entry", None, Some(&supplied));
+    let direct = registry_source("entry", Some(false), Some(&supplied));
+    let inferred = registry_source::<u8>("entry", Some(true), None);
+    let bound = registry_source("entry", Some(true), Some(&supplied));
+    assert(absent matches Err(e) && e@ == "missing configuration entry"@);
+    assert(direct matches Ok(RegistrySource::Direct(p)) && p@ == "entry"@);
+    assert(inferred matches Ok(RegistrySource::Select(None)));
+    assert(bound matches Ok(RegistrySource::Select(Some(value))) && *value == 71u8);
+}
+
+#[cfg(verus_keep_ghost)]
 fn index_tags_do_not_hide_ordinary_entries() {
     use registration::wire::check_index_tag;
     broadcast use vstd::array::group_array_axioms;

@@ -5,6 +5,28 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) enum RegistrySource<'a, T> {
+    Direct(&'a str),
+    Select(Option<&'a T>),
+}
+
+/// Only an entry with a schema delegates its identity to the runner.
+pub(crate) fn registry_source<'a, T>(
+    entry: &'a str, schema_present: Option<bool>, selection: Option<&'a T>,
+) -> (result: std::result::Result<RegistrySource<'a, T>, &'static str>)
+    ensures match schema_present {
+        None => result matches Err(e) && e@ == "missing configuration entry"@,
+        Some(false) => result matches Ok(RegistrySource::Direct(path)) && path == entry,
+        Some(true) => result matches Ok(RegistrySource::Select(source)) && source == selection,
+    },
+{
+    match schema_present {
+        None => Err("missing configuration entry"),
+        Some(false) => Ok(RegistrySource::Direct(entry)),
+        Some(true) => Ok(RegistrySource::Select(selection)),
+    }
+}
+
 pub(crate) open spec fn same_text(observed: Option<&str>, expected: &str) -> bool {
     match observed { Some(value) => value@ == expected@, None => false }
 }
@@ -34,6 +56,7 @@ impl InputViewIdentity<'_> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 034f462fb1b0c8be1882d0beeb6cc2e81b2c6c719060110623de25bab3cc893d Project the three JSON binding fields and request references into InputViewIdentity::matches.
 pub(crate) fn input_view_matches(view: &Value, request: &crate::wire::Request) -> bool {
     let expected = InputViewIdentity {
         base: &request.base.commit,
@@ -76,6 +99,7 @@ pub struct RegistrySnapshot {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ff7ac3040a289b83a6a64bc6cb6a083547da5b702432f09b1ffb591e1eb9d0aa Forward the public registry request without a prior selection.
 pub fn registry_identity(
     documents: &BTreeMap<String, Value>,
     entry: &str,
@@ -84,27 +108,34 @@ pub fn registry_identity(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary eacb8a588b0c67504cddeea0864fddcc2a25b4c4569f5778f93c1de961371e8c Read schema presence and encode the direct identity or runner request selected by registry_source.
 pub(crate) fn selected_registry_identity(
     documents: &BTreeMap<String, Value>,
     entry: &str,
     source_selection: Option<&Value>,
 ) -> Result<ConfigIdentity, String> {
-    let config = documents.get(entry).ok_or("missing configuration entry")?;
-    if config.get("schema").is_none() {
-        return Ok(ConfigIdentity {
-            entry_path: entry.into(),
-            effective_path: entry.into(),
+    let schema = documents
+        .get(entry)
+        .map(|config| config.get("schema").is_some());
+    match registry_source(entry, schema, source_selection)? {
+        RegistrySource::Direct(path) => Ok(ConfigIdentity {
+            entry_path: path.into(),
+            effective_path: path.into(),
             selection: None,
-        });
+        }),
+        RegistrySource::Select(source) => {
+            let mut query =
+                json!({"operation":"registry-identity","entry":entry,"documents":documents});
+            if let Some(selection) = source {
+                query["source_selection"] = selection.clone();
+            }
+            wire::evidence(query)
+        }
     }
-    let mut query = json!({"operation":"registry-identity","entry":entry,"documents":documents});
-    if let Some(selection) = source_selection {
-        query["source_selection"] = selection.clone();
-    }
-    wire::evidence(query)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c82f1bfc1bd95bf47cca2018cf5d6cb5849b23ec987b7aa7fa40096eebeb4821 Serialize the named base and candidate document maps for the wire digest.
 pub fn registry_digest(
     base: &BTreeMap<String, Value>,
     candidate: &BTreeMap<String, Value>,
@@ -113,6 +144,7 @@ pub fn registry_digest(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 219e58deb7ae504b1a8de9fbe791cb9bbcfe592135bec03dff1ebdb9c12f872b Forward the supplied JSON configuration to the runner artifact directory query.
 pub fn artifact_directories(config: &Value) -> Result<Vec<String>, String> {
     wire::evidence(json!({"operation":"artifact-directories","config":config}))
 }
@@ -174,6 +206,7 @@ pub fn full_oid(oid: &str) -> (result: Result<(), String>)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e37b8b9cb397ad30fcd917c2a59b525a5b90050b910046a71f62b53ccdc04ba7 Decode Git output with the standard UTF-8 decoder and map its error to the protocol diagnostic.
 pub fn utf8(bytes: Vec<u8>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "E_INPUT_UNSUPPORTED: non UTF-8 Git output".into())
 }

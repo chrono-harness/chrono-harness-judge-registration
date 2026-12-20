@@ -4034,6 +4034,33 @@ fn filemap_tree_view_is_explicit_and_preserves_the_legacy_view() {
 }
 
 #[test]
+fn registry_identity_keeps_the_entry_and_the_ordered_input_pair() {
+    use chrono_judge_registration::facts::{registry_digest, registry_identity, utf8};
+    let base = support::values();
+    let identity = registry_identity(&base, support::CONFIG).unwrap();
+    assert_eq!(identity.entry_path, support::CONFIG);
+    assert_eq!(identity.effective_path, support::CONFIG);
+    assert!(identity.selection.is_none());
+    assert_eq!(
+        registry_identity(&base, "missing.json").unwrap_err(),
+        "missing configuration entry"
+    );
+    let mut candidate = base.clone();
+    candidate.get_mut(support::FM).unwrap()["schema_version"] = json!(99);
+    let pair = registry_digest(&base, &candidate).unwrap();
+    assert_ne!(pair, registry_digest(&candidate, &base).unwrap());
+    assert_eq!(
+        pair,
+        wire::digest(&json!({"base":base,"candidate":candidate})).unwrap()
+    );
+    assert_eq!(utf8(vec![0xc3, 0xa9]).unwrap().as_bytes(), &[0xc3, 0xa9]);
+    assert_eq!(
+        utf8(vec![0xc3]).unwrap_err(),
+        "E_INPUT_UNSUPPORTED: non UTF-8 Git output"
+    );
+}
+
+#[test]
 fn original_registry_documents_and_versions_survive_loading() {
     let documents = support::values();
     let regs = support::load(&documents);
