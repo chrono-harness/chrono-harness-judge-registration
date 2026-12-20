@@ -47,7 +47,7 @@ fn accepts_installer(digest: &String) -> (accepted: bool)
 {
     *digest == "0c2d87b8ef7f4677b7063c02c10b7e71cd6e9d75e4f5a909c4aba6ca29c0964d".to_string()
 }
-fn deployed_setup() -> (&'static str, &'static str) {
+fn deployed_setup() -> (&'static str, &'static str, &'static str) {
     (
         concat!(
             include_str!("../../../.chrono-harness/install-tools.sh"),
@@ -55,15 +55,18 @@ fn deployed_setup() -> (&'static str, &'static str) {
             include_str!("../../../.chrono-harness/installer/request.json")
         ),
         include_str!("../../../.config/mise/conf.d/chrono-harness.toml"),
+        include_str!("../../../.chrono-harness/setup-maintenance.sh"),
     )
 }
 
-fn accepts_setup(installer: &String, manifest: &String) -> (accepted: bool)
+fn accepts_setup(installer: &String, manifest: &String, maintenance: &String) -> (accepted: bool)
     ensures accepted == (installer@ == "9ab1dfdbaf0c9a345559435a433d72aad32f83d23b5b660564b84423f73eb133"@
-        && manifest@ == "dc4a106e078c6ed891d7abdcb2a1d842ee55be43db74126849aec70823a81d9b"@),
+        && manifest@ == "dc4a106e078c6ed891d7abdcb2a1d842ee55be43db74126849aec70823a81d9b"@
+        && maintenance@ == "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d"@),
 {
     *installer == "9ab1dfdbaf0c9a345559435a433d72aad32f83d23b5b660564b84423f73eb133".to_string()
         && *manifest == "dc4a106e078c6ed891d7abdcb2a1d842ee55be43db74126849aec70823a81d9b".to_string()
+        && *maintenance == "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d".to_string()
 }
 
 pub fn deployed_roadmap() -> (&'static str, &'static str) {
@@ -97,7 +100,7 @@ fn checked_installer_is_the_deployed_installer() {
 fn checked_setup_matches_the_deployed_installer_and_manifest() {
     use sha2::{Digest, Sha256};
 
-    let (installer, manifest) = deployed_setup();
+    let (installer, manifest, maintenance) = deployed_setup();
     let digest = |source: &str| {
         Sha256::digest(source.as_bytes())
             .iter()
@@ -107,9 +110,27 @@ fn checked_setup_matches_the_deployed_installer_and_manifest() {
     let installer_digest = digest(installer);
     let manifest_digest = digest(manifest);
     let different = digest("");
-    assert!(accepts_setup(&installer_digest, &manifest_digest));
-    assert!(!accepts_setup(&different, &manifest_digest));
-    assert!(!accepts_setup(&installer_digest, &different));
+    let maintenance_digest = digest(maintenance);
+    assert!(accepts_setup(
+        &installer_digest,
+        &manifest_digest,
+        &maintenance_digest
+    ));
+    assert!(!accepts_setup(
+        &different,
+        &manifest_digest,
+        &maintenance_digest
+    ));
+    assert!(!accepts_setup(
+        &installer_digest,
+        &different,
+        &maintenance_digest
+    ));
+    assert!(!accepts_setup(
+        &installer_digest,
+        &manifest_digest,
+        &different
+    ));
 }
 
 #[cfg(not(verus_keep_ghost))]
