@@ -550,6 +550,43 @@ fn document_selection_preserves_a_known_document_and_requests_an_unknown_one() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn runner_requires_a_complete_line_and_no_trailing_bytes() {
+    use registration::runner_session::{response_body, session_end};
+    let empty = response_body(Vec::new());
+    let incomplete = response_body(vec![b'{', b'}']);
+    let complete = response_body(vec![b'{', b'}', b'\n']);
+    assert(empty.is_err() && incomplete.is_err());
+    assert(complete matches Ok(v) && v@ == seq![b'{', b'}']);
+    let never = || -> (s: String) requires false, { String::new() };
+    let failed = || -> (s: String) ensures s@ == "status"@, { "status".to_string() };
+    let clean = session_end(0, true, never);
+    let extra = session_end(1, false, never);
+    let error = session_end(0, false, failed);
+    assert(clean.is_ok());
+    assert(extra matches Err(e) && e@ == "E_PROTOCOL: trailing runner response"@);
+    assert(error matches Err(e) && e@ == "status"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn runner_query_preserves_child_failure_before_write_failure_and_decode() {
+    use registration::runner_session::{failure_message, query_result};
+    let child = || -> (e: u8) ensures e == 8, { 8 };
+    let unused = || -> (e: u8) requires false, { 0 };
+    let never = || -> (out: Result<u8, u8>) requires false, { Ok(0) };
+    let reply = || -> (out: Result<u8, u8>) ensures out == Ok::<u8, u8>(31), { Ok(31) };
+    let both = query_result(false, Err(5u8), child, never);
+    let write = query_result(true, Err(5u8), unused, never);
+    let good = query_result(true, Ok(()), unused, reply);
+    assert(both == Err::<u8, u8>(8) && write == Err::<u8, u8>(5) && good == Ok::<u8, u8>(31));
+    let fallback = || -> (s: String) ensures s@ == "status"@, { "status".to_string() };
+    let forbidden = || -> (s: String) requires false, { String::new() };
+    proof { reveal_strlit("original"); }
+    let status = failure_message(String::new(), fallback);
+    let detail = failure_message("original".to_string(), forbidden);
+    assert(status@ == "status"@ && detail@ == "original"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn command_record_keeps_the_unmodified_payload_after_one_header_line() {
     use registration::runner_session::command_input;
     broadcast use vstd::array::group_array_axioms;
