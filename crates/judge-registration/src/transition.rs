@@ -667,6 +667,26 @@ fn retained_conversion(
 }
 
 #[cfg(not(verus_keep_ghost))]
+pub fn replay_conversion_request(
+    report: &Value,
+    candidate: &Registrations,
+    replay: impl FnOnce(Value) -> Result<Value, String>,
+) -> Result<Value, String> {
+    // Runner expands compact records and binds each optional version probe to its process.
+    let mut evidence = replay(value!({
+        "operation":"retained-judges",
+        "request":report["request"],
+        "bindings":candidate.judges()["judges"],
+        "records":report["judges"],
+        "judge":"registration"
+    }))?;
+    if evidence["request"]["judge_id"] != "registration" {
+        return Err("E_COLLECTION_INPUT: original registration request".into());
+    }
+    Ok(evidence["request"].take())
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn read_retained_conversion(
     req: &Request,
     r: &Registrations,
@@ -721,27 +741,8 @@ fn read_retained_conversion(
         let c = &record["response"]["outputs"]["registration_view"]["conversion"];
         if !c.is_null() {
             let original: Request =
-                serde_json::from_value(report["request"].clone()).map_err(|e| e.to_string())?;
-            original.validate()?;
-            #[derive(serde::Deserialize)]
-            struct Observed {
-                record: ObservedRecord,
-                stdout_matches: bool,
-            }
-            #[derive(serde::Deserialize)]
-            struct ObservedRecord {
-                process: ProcessBinding,
-            }
-            #[derive(serde::Deserialize)]
-            struct ProcessBinding {
-                stdin_sha256: String,
-                sha256: String,
-            }
-            let observed: Observed =
-                crate::runner_session::Stream::with("judge-evidence-v1", None, |stream| {
-                    stream.exchange(&value!({"operation":"observe-record","record":record}))
-                })?;
-            let process = observed.record.process;
+                serde_json::from_value(replay_conversion_request(&report, r, wire::evidence)?)
+                    .map_err(|e| e.to_string())?;
             if original.base.commit != req.base.commit
                 || original.base.tree != req.base.tree
                 || original.candidate.commit != req.candidate.commit
@@ -755,10 +756,6 @@ fn read_retained_conversion(
                     })
                 || original.observations["registry_bindings"]
                     != req.observations["registry_bindings"]
-                || process.stdin_sha256 != wire::digest(&original)?
-                || !wire::is_digest(&process.sha256)
-                || record["judge_version_process"]["sha256"] != process.sha256
-                || !observed.stdout_matches
                 || c["process"]["cwd"] != serde_json::to_value(&original.candidate.root).unwrap()
             {
                 return Err("E_COLLECTION_INPUT: original conversion bootstrap binding".into());

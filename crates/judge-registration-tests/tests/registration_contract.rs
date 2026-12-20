@@ -4591,6 +4591,74 @@ fn current_documents() -> support::Values {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn conversion_replays_original_schedule_and_propagates_process_mismatches() {
+    use chrono_judge_registration::{Registrations, replay_conversion_request};
+    let docs = current_documents();
+    let candidate = Registrations::load(&docs, support::CONFIG).unwrap();
+    let image = "/installation/judge";
+    let digest = sha256(b"judge");
+    let request = json!({"judge_id":"registration","observations":{"registry_bindings":{"candidate":"path"}}});
+    let probe = json!({"executable":image,"argv":[image,"--version"],"sha256":digest,
+        "cwd":"/host","environment":{},"stdin_sha256":sha256(b""),"exit_code":0});
+    let report = json!({"request":request,"judges":[
+        {"id":"registration","process":{"executable":image,"sha256":digest,
+            "argv":[image,"--protocol","chrono-judge/v1"],"cwd":"/host","environment":{},
+            "stdin_sha256":wire::digest(&request).unwrap(),"judge_version_process":probe}},
+        {"id":"local","process":{"executable":"/host/local"}}
+    ]});
+    let replay = |source: &Value| {
+        replay_conversion_request(source, &candidate, |query| {
+            assert_eq!(query["operation"], "retained-judges");
+            assert_eq!(query["judge"], "registration");
+            assert_eq!(query["request"], request);
+            assert_eq!(query["bindings"], docs[support::JUDGES]["judges"]);
+            assert_eq!(query["records"], source["judges"]);
+            let process = &query["records"][0]["process"];
+            if process["judge_version_process"] != probe {
+                return Err("E_RETAINED_JUDGES: version process mismatch".into());
+            }
+            assert!(
+                query["records"][1]["process"]
+                    .get("judge_version_process")
+                    .is_none()
+            );
+            Ok(json!({"request":request,"status":"pass"}))
+        })
+    };
+    assert_eq!(replay(&report).unwrap(), request);
+    let mut missing = report.clone();
+    missing["judges"][0]["process"]
+        .as_object_mut()
+        .unwrap()
+        .remove("judge_version_process");
+    assert_eq!(
+        replay(&missing).unwrap_err(),
+        "E_RETAINED_JUDGES: version process mismatch"
+    );
+    missing["judges"][0]["judge_version_process"] = probe.clone();
+    assert!(replay(&missing).is_err());
+    for field in [
+        "sha256",
+        "executable",
+        "argv",
+        "cwd",
+        "environment",
+        "stdin_sha256",
+    ] {
+        let mut altered = report.clone();
+        altered["judges"][0]["process"]["judge_version_process"][field] = json!("substitution");
+        assert_eq!(
+            replay(&altered).unwrap_err(),
+            "E_RETAINED_JUDGES: version process mismatch"
+        );
+    }
+    for reply in [json!({}), json!({"request":{"judge_id":"other"}})] {
+        assert!(replay_conversion_request(&report, &candidate, |_| Ok(reply)).is_err());
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn current_declarations_reject_installation_identity_at_every_entry() {
     use chrono_judge_registration::Registrations;
     let docs = current_documents();
