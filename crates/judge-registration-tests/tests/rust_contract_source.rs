@@ -86,6 +86,34 @@ mod native {
     }
 
     #[test]
+    fn proof_as_a_field_receiver_preserves_proof_blocks_and_functions() {
+        let source = r#"verus! {
+pub struct Value { pub report: bool }
+pub open spec fn report_of(proof: &Value) -> bool { proof.report }
+proof fn lemma() ensures true {}
+pub fn observe(v: &Value) -> (b: bool)
+    ensures b == report_of(v),
+{
+    proof { lemma(); }
+    v.report
+}
+}"#;
+        assert_eq!(check(source, true), Ok(()));
+        let missing = source.replace("ensures b == report_of(v),", "");
+        assert!(
+            check(&missing, true)
+                .unwrap_err()
+                .contains("observe: missing")
+        );
+        let malformed = source.replace("proof.report", "proof.");
+        assert!(
+            check(&malformed, true)
+                .unwrap_err()
+                .contains("could not parse")
+        );
+    }
+
+    #[test]
     fn borrowing_a_variable_named_raw_keeps_pointer_syntax_distinct() {
         let source = r#"verus! {
 pub fn read_value(raw: bool) -> (v: bool)
