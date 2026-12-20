@@ -38,6 +38,25 @@ impl execution::OutputPaths for OnePrefix {
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn endpoint_registry_versions_and_plan_keys_are_checked_independently() {
+    use execution::{checked_versions, needs_plans, plan_key, project_size};
+    let mixed = checked_versions(Some(2), Some(1));
+    let reversed = checked_versions(Some(1), Some(2));
+    let missing = checked_versions(None, Some(1));
+    let future = checked_versions(Some(2), Some(3));
+    expect_protocol(mixed.is_ok() && reversed.is_ok() && missing.is_err() && future.is_err());
+    expect_protocol(needs_plans(Some(2), false));
+    expect_protocol(!needs_plans(Some(2), true) && !needs_plans(Some(1), false));
+    let at = project_size(32, 32);
+    let over = project_size(33, 32);
+    expect_protocol(at.is_ok() && over.is_err());
+    expect_protocol(plan_key(&[b't', b'e', b's', b't', b':', b'x']));
+    expect_protocol(!plan_key(&[b't', b'e', b's', b't', b':']));
+    expect_protocol(!plan_key(&[b't', b'e', b's', b't', b's', b':', b'x']));
+    expect_protocol(!plan_key(&[]));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn scheduling_resources_and_nested_outputs_use_distinct_overlap_rules() {
     use execution::claims_conflict;
     #[cfg(verus_keep_ghost)]
@@ -283,6 +302,12 @@ fn persisted_decimal_timeouts_match_original_numeric_plan_declarations() {
             read(json!({"test:ok":numbers})).unwrap()
         );
     }
+    assert!(
+        read(json!({"test:":plan}))
+            .unwrap_err()
+            .contains("invalid plan test:")
+    );
+    assert!(read(json!({"test:例":plan})).is_ok());
     for invalid in [
         "1",
         "9007199254740991",
