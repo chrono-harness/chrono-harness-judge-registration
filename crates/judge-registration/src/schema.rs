@@ -71,6 +71,49 @@ fn required_string(value: Option<&str>) -> (result: std::result::Result<&str, St
     }
 }
 
+fn supported_choice<'a>(text: &'a str, choices: &[&str]) -> (result: std::result::Result<(), &'a str>)
+    ensures
+        result.is_ok() == (exists|i: int| 0 <= i < choices.len() && #[trigger] choices@[i]@ == text@),
+        result matches Err(unsupported) ==> unsupported@ == text@,
+{
+    for i in 0..choices.len()
+        invariant forall|j: int| 0 <= j < i ==> #[trigger] choices@[j]@ != text@,
+    {
+        if choices[i] == text {
+            return Ok(());
+        }
+    }
+    Err(text)
+}
+
+fn require_schema_version(version: Option<u64>, versions: &[u64])
+    -> (result: std::result::Result<(), &'static str>)
+    ensures
+        result.is_ok() == (exists|i: int| 0 <= i < versions.len()
+            && version == Some(#[trigger] versions@[i])),
+        result matches Err(reason) ==> reason@ == "unsupported schema_version; migration evidence required"@,
+{
+    for i in 0..versions.len()
+        invariant forall|j: int| 0 <= j < i ==> version != Some(#[trigger] versions@[j]),
+    {
+        if version == Some(versions[i]) {
+            return Ok(());
+        }
+    }
+    Err("unsupported schema_version; migration evidence required")
+}
+
+fn required_boolean(value: Option<bool>) -> (out: std::result::Result<(), String>)
+    ensures
+        out.is_ok() == value.is_some(),
+        out matches Err(message) ==> message@ == "expected bool"@,
+{
+    match value {
+        Some(_) => Ok(()),
+        None => Err("expected bool".to_string()),
+    }
+}
+
 fn nullable_digest(null: bool, text: Option<&str>) -> (result: std::result::Result<(), String>)
     ensures
         result.is_ok() == (null || (text matches Some(s) && super::wire::digest_text(s@))),
@@ -392,12 +435,9 @@ fn unique(v: &Value, key: Option<&str>) -> Result {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 13607512f7475f3b010317a6fbdd39a838e706287b8503bc83f04c4beee6e057 Borrow the JSON string and format the unsupported value returned by supported_choice.
 fn choice(v: &Value, choices: &[&str]) -> Result {
-    let s = string(v)?;
-    if !choices.contains(&s) {
-        return Err(format!("unsupported value {s}"));
-    }
-    Ok(())
+    supported_choice(string(v)?, choices).map_err(|s| format!("unsupported value {s}"))
 }
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn path(v: &Value) -> Result {
@@ -447,28 +487,21 @@ fn number(v: &Value) -> Result {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 92eff96bfe45a9367e0eaa40081b2134e901f3d9dce5e7ed15a7294566a506aa serde_json exposes a boolean or the absence of that type to required_boolean.
 fn boolean(v: &Value) -> Result {
-    if v.is_boolean() {
-        Ok(())
-    } else {
-        Err("expected bool".into())
-    }
+    required_boolean(v.as_bool())
 }
 #[cfg(not(verus_keep_ghost))]
 fn common(v: &Value, fields: &[&str]) -> Result {
     common_versions(v, fields, &[1])
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 74e64f1a3e0853311f96675653597390057c468e51d1281bb09a96676a340510 Assemble the JSON field list and pass the unsigned version and status to the admission checks.
 fn common_versions(v: &Value, fields: &[&str], versions: &[u64]) -> Result {
     let mut required = vec!["schema_version", "status"];
     required.extend(fields);
     object(v, &required, &[])?;
-    if !v["schema_version"]
-        .as_u64()
-        .is_some_and(|n| versions.contains(&n))
-    {
-        return Err("unsupported schema_version; migration evidence required".into());
-    }
+    require_schema_version(v["schema_version"].as_u64(), versions)?;
     choice(&v["status"], &["active", "proposed"])
 }
 #[cfg(not(verus_keep_ghost))]
