@@ -34,7 +34,7 @@ pub fn admit_root(own_action: bool, scheduled: bool, strict: bool, partial: bool
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub use host::check;
+pub use host::{check, check_candidate};
 
 #[cfg(not(verus_keep_ghost))]
 mod host {
@@ -142,8 +142,12 @@ mod host {
     }
 
     fn selects_contracts(method: &Method, config: &str, unit: &str) -> bool {
+        let args = match method.argv.as_slice() {
+            [args @ .., flag, oid] if flag == "--candidate" && oid == "{candidate}" => args,
+            args => args,
+        };
         method.tool == "chrono-judge-registration"
-            && match method.argv.as_slice() {
+            && match args {
                 [cmd, path] => cmd == "rust-contracts" && path == config,
                 [cmd, path, id] => cmd == "rust-contracts" && path == config && id == unit,
                 _ => false,
@@ -329,11 +333,45 @@ mod host {
         Ok(errors)
     }
 
-    /// Read the checked-out candidate through the same FILEMAP composition as filemap-view-v1.
+    /// Hosts with only literal paths do not require a Git session.
     pub fn check(root: &Path, config: &str, unit: Option<&str>) -> Result<Vec<String>, String> {
+        check_candidate(root, config, unit, None)
+    }
+
+    fn candidate_tree(
+        root: &Path,
+        config: &str,
+        oid: &str,
+    ) -> Result<BTreeMap<String, crate::registrations::TreeMode>, String> {
+        crate::facts::full_oid(oid)?;
+        // A contract check has a single endpoint, shared by every profile.
+        let reader = crate::historical_git::InstalledGit::configured(root, oid, oid, config)?;
+        let result = reader
+            .checkout_excluding(root, oid, &[])
+            .and_then(|checkout| {
+                if checkout.head != oid
+                    || !checkout.tracked.is_empty()
+                    || checkout.index_flags.iter().any(|flag| flag.hides_changes())
+                {
+                    return Err("rust-contracts: checkout differs from fixed candidate".to_string());
+                }
+                reader.tree_modes("candidate")
+            });
+        crate::historical_git::complete_read(result, reader.finish(), |_| None::<()>).0
+    }
+
+    pub fn check_candidate(
+        root: &Path,
+        config: &str,
+        unit: Option<&str>,
+        candidate: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let tree = candidate
+            .map(|oid| candidate_tree(root, config, oid))
+            .transpose()?;
         let mut errors = BTreeSet::new();
         for (filemap, projects) in registries(root, config)? {
-            let (map, units) = read_contract_registries(root, &filemap, &projects)?;
+            let (map, units) = read_contract_registries(root, &filemap, &projects, tree.as_ref())?;
             errors.extend(check_view(root, config, unit, &map, &units)?);
         }
         Ok(errors.into_iter().collect())

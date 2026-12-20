@@ -81,6 +81,79 @@ mod native {
     }
 
     #[test]
+    fn checkout_contracts_resolve_reservations_only_at_the_requested_commit() {
+        let mut host = Host::new();
+        let root = host.dir.path();
+        let candidate = "a".repeat(40);
+        let bin = root.join(".chrono-harness/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(root.join(".chrono-harness/state")).unwrap();
+        std::fs::copy(
+            env!("CARGO_BIN_EXE_chrono-harness-test-cli"),
+            bin.join("chrono-harness"),
+        )
+        .unwrap();
+        let mut facts = json!({
+            "checkout":{"head":candidate,"tracked":[],"untracked":["bin/tool"],"index_flags":[]},
+            "candidate":{"entries":{SOURCE:{"mode":"100644"},ROOT:{"mode":"100644"},
+                "FILEMAP.json":{"mode":"100644"},"projects.json":{"mode":"100644"}}}
+        });
+        let run = |map: &Value, projects: &Value, facts: &Value, unit: Option<&str>, status| {
+            write(root, "FILEMAP.json", map);
+            write(root, "projects.json", projects);
+            write(root, ".chrono-harness/state/fixture-facts.json", facts);
+            let output = std::process::Command::new(env!("CHRONO_TEST_REGISTRATION"))
+                .current_dir(root)
+                .env("PATH", &bin)
+                .args(["rust-contracts", CONFIG])
+                .args(unit)
+                .args(["--candidate", &candidate])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(status), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        let mut map = json!({
+            "schema_version":2,"status":"active","test_costs":[],"project_edges":[],"cost_models":{},
+            "execution_plans":host.map["execution_plans"],"files":host.map["files"],
+            "reserved_files":[{"selector":{"directory":"proofs","suffix":".lean"},
+                "owner":"host","surface":"product","cost":"unmeasured","edges":[]}]
+        });
+        host.projects["projects"][0]["actions"]["contracts"]["argv"] = json!([
+            "rust-contracts",
+            CONFIG,
+            "api",
+            "--candidate",
+            "{candidate}"
+        ]);
+        run(&map, &host.projects, &facts, None, 0);
+        let mut modified = facts.clone();
+        modified["checkout"]["tracked"] = json!([SOURCE]);
+        assert!(run(&map, &host.projects, &modified, None, 2).contains("checkout"));
+        write(root, "filemap.extra.json", &json!({"files":[]}));
+        assert!(run(&map, &host.projects, &facts, None, 2).contains("missing regular candidate"));
+        facts["candidate"]["entries"]["filemap.extra.json"] = json!({"mode":"100644"});
+        let mut reserved = map["files"].as_array_mut().unwrap().remove(0);
+        reserved.as_object_mut().unwrap().remove("path");
+        reserved["selector"] = json!({"path":SOURCE});
+        reserved["cost"] = "unmeasured".into();
+        map["reserved_files"] = json!([reserved]);
+        run(&map, &host.projects, &facts, Some("api"), 0);
+        map["reserved_files"][0]["edges"] = json!([]);
+        assert!(run(&map, &host.projects, &facts, None, 1).contains("production owner"));
+        for mode in ["120000", "160000"] {
+            facts["candidate"]["entries"][SOURCE]["mode"] = mode.into();
+            assert!(run(&map, &host.projects, &facts, None, 2).contains("regular Git blob"));
+        }
+        map["files"] = host.map["files"].clone();
+        assert!(run(&map, &host.projects, &facts, None, 2).contains("overlaps literal"));
+        facts["checkout"]["head"] = "b".repeat(40).into();
+        assert!(run(&map, &host.projects, &facts, None, 2).contains("checkout"));
+        host.map = map;
+        assert!(host.check(None).unwrap_err().contains("fixed Git tree"));
+    }
+
+    #[test]
     fn reaches_only_scheduled_whole_unit_roots() {
         let mut host = Host::new();
         assert_eq!(host.check(None).unwrap(), Vec::<String>::new());

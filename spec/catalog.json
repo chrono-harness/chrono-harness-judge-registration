@@ -433,7 +433,8 @@
       "acceptance": [
         "Bind postconditions on ordinary Rust attributes and executable functions inside verus! to the current function. Locate missing contracts, ambiguous ownership, proofs excluded by conditional compilation and unscheduled roots.",
         "Bind external boundary reasons and token digests to the immediately following production function. Comments and formatting alone can leave the digest unchanged. Substantive changes invalidate it.",
-        "Full checks cover registered Rust production projects, scripts and mixed-language units. With a specified unit, parse only its registered production sources. Existing host Verus operations supply actual compilation evidence."
+        "Full checks cover registered Rust production projects, scripts and mixed-language units. With a specified unit, parse only its registered production sources. Existing host Verus operations supply actual compilation evidence.",
+        "For reserved_files, pass the full candidate commit with --candidate after the optional unit. Check the checkout and resolve against the fixed Git modes before applying the same contract checks to literal and reserved production sources. Reject missing or mismatched candidates."
       ],
       "requires": [
         "judge-registration/changed-consumer-validation"

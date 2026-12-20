@@ -103,6 +103,8 @@ Full registration transitions and ci-transition-v1 use the current judge on fixe
 
 Register `chrono-judge-registration rust-contracts .chrono-harness/config.json` in initial adoption and registry change plans. Append a production project or script ID for that unit's regular plan. Both commands read candidate sources from the repository root. Test edges from production files must reach the unit's proof plan and contract check.
 
+For a FILEMAP with `reserved_files`, append `"--candidate", "{candidate}"` to both argument lists, after the optional unit ID. The runner substitutes the full commit OID. For a direct check, pass `--candidate "$OID"` with the same fixed OID in a clean checkout. The command uses `chrono-harness git-facts-v1` to check the checkout and expand reservations from the candidate Git modes before checking production sources. Omitting the OID with reservations exits 2.
+
 Use `#[cfg_attr(verus_keep_ghost, verus_spec(...))]` or `verus! { ... }` for postconditions on the actual function. For functions limited to external calls or protocol forwarding, put `// verus-boundary <sha256> <reason>` immediately before the declaration. Diagnostics identify function and digest. Recheck the boundary after editing. Normal `chrono-harness check` runs registered whole-root proofs with `--no-cheating --no-external-by-default`. External I/O behavior tests check call results. The CLI exits 1 for reported contract violations and 2 for invocation errors.
 
 ## Query reference
