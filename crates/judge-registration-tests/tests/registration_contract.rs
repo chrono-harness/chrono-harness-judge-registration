@@ -4606,6 +4606,18 @@ fn schema_membership_preserves_the_rejected_value_and_version_precedence() {
         "unsupported value Active"
     );
     projects["status"] = json!("active");
+    // Only versions 3 through 5 admit facts_git. Check field errors before membership.
+    let config = docs.get_mut(support::CONFIG).unwrap();
+    config["schema_version"] = json!(6);
+    let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+    assert!(error.ends_with("unknown field facts_git"), "{error}");
+    let git = docs
+        .get_mut(support::CONFIG)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("facts_git")
+        .unwrap();
     for version in [json!(0), json!(6), json!("5")] {
         let config = docs.get_mut(support::CONFIG).unwrap();
         config["schema_version"] = version;
@@ -4617,6 +4629,7 @@ fn schema_membership_preserves_the_rejected_value_and_version_precedence() {
         );
     }
     docs.get_mut(support::CONFIG).unwrap()["schema_version"] = json!(5);
+    docs.get_mut(support::CONFIG).unwrap()["facts_git"] = git;
     let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
     assert!(error.ends_with("unsupported value unknown"), "{error}");
 }
@@ -4637,7 +4650,7 @@ fn filemap_classification_flag_distinguishes_false_from_non_booleans() {
     }
     for invalid in [json!("false"), json!(0), Value::Null] {
         filemap["require_new_file_classification"] = invalid;
-        assert_eq!(custody(&filemap).unwrap_err(), "expected bool");
+        assert_eq!(custody(&filemap).unwrap_err(), "filemap: expected bool");
     }
 }
 
