@@ -3416,6 +3416,51 @@ fn assert_tree_filemap_rejected(query: &Value) {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn impact_cli_opt_in_preserves_the_projected_json_bytes() {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    let root = TempDir::new().unwrap();
+    let docs = support::values()
+        .into_iter()
+        .map(|(k, v)| (k, v.to_string()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let query = json!({"operation":{"mode":"endpoints","base":"1".repeat(40),
+        "candidate":"2".repeat(40),"config":support::CONFIG}, "originals":[docs,docs]});
+    let run = |compressed| {
+        let mut command = registration_cli(root.path());
+        command.env_remove("CHRONO_IMPACT_VIEWS_GZIP");
+        if compressed {
+            command.env("CHRONO_IMPACT_VIEWS_GZIP", "1");
+        }
+        let mut child = command
+            .arg("impact-views-v1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(query.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        output.stdout
+    };
+    let plain = run(false);
+    let gzip = run(true);
+    let value: Value = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(value["commits"], json!(["1".repeat(40), "2".repeat(40)]));
+    let mut decoder = flate2::bufread::GzDecoder::new(gzip.as_slice());
+    let mut decoded = Vec::new();
+    decoder.read_to_end(&mut decoded).unwrap();
+    assert_eq!(decoded, plain);
+    assert!(decoder.into_inner().is_empty());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn full_transition_and_collection_expand_only_the_fixed_endpoints() {
     use chrono_judge_registration::{ci_transition, impact_views, wire::Request};
 

@@ -168,6 +168,11 @@ fn configuration_selects_first_exact_row_and_rejects_only_active_duplicates() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn collection_replies_keep_units_planning_or_original_error_and_match_scope() {
+    use registration::impact_views::gzip_reply;
+    expect(gzip_reply(Some("impact-views-v1"), true));
+    expect(!gzip_reply(Some("impact-views-v1"), false));
+    expect(!gzip_reply(Some("filemap-view-v1"), true));
+    expect(!gzip_reply(None, true));
     use registration::impact_views::{CollectionOutcome, collection_outcome, scope_matches, migration_units_match};
     expect(matches!(collection_outcome(Some(3u8), Err::<u8, _>(9u8)), CollectionOutcome::Needed(3)));
     expect(matches!(collection_outcome(None::<u8>, Err::<u8, _>(9u8)), CollectionOutcome::Error(9)));
