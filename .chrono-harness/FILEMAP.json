@@ -1450,10 +1450,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1475,10 +1471,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1500,10 +1492,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1525,10 +1513,6 @@
           {
             "path": "crates/judge-registration/src/execution.rs",
             "operation": "verify.registration-scheduling"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_scheduling.rs",
-            "operation": "verify.registration-scheduling-tests"
           }
         ]
       }
@@ -1550,10 +1534,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1575,10 +1555,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1600,10 +1576,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1625,10 +1597,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1650,10 +1618,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1675,10 +1639,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1700,10 +1660,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1725,10 +1681,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1750,10 +1702,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1773,8 +1721,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/judge-registration-tests/tests/verified_snapshot_records.rs",
-            "operation": "verify.registration-snapshot-records-tests"
+            "path": "crates/judge-registration/src/lib.rs",
+            "operation": "verify.registration-path-components"
           }
         ]
       }
@@ -1796,10 +1744,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1821,10 +1765,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1846,10 +1786,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1871,10 +1807,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1896,10 +1828,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1921,10 +1849,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1946,10 +1870,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1971,10 +1891,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -1996,10 +1912,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -2021,10 +1933,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -2046,10 +1954,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -2071,10 +1975,6 @@
           {
             "path": "crates/judge-registration/src/verified_input_coverage.rs",
             "operation": "verify.registration-input-coverage"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_input_coverage.rs",
-            "operation": "verify.registration-input-coverage-tests"
           }
         ]
       }
@@ -2096,10 +1996,6 @@
           {
             "path": "crates/judge-registration/src/verified_nodes.rs",
             "operation": "verify.registration-nodes"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_nodes.rs",
-            "operation": "verify.registration-nodes-tests"
           }
         ]
       }
@@ -2119,8 +2015,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/judge-registration-tests/tests/verified_snapshot_records.rs",
-            "operation": "verify.registration-snapshot-records-tests"
+            "path": "crates/judge-registration/src/lib.rs",
+            "operation": "verify.registration-path-components"
           }
         ]
       }
@@ -2142,10 +2038,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -2167,10 +2059,6 @@
           {
             "path": "crates/judge-registration/src/verified_readiness.rs",
             "operation": "verify.registration-readiness"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_readiness.rs",
-            "operation": "verify.registration-readiness-tests"
           }
         ]
       }
@@ -2190,8 +2078,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/judge-registration-tests/tests/reference_syntax.rs",
-            "operation": "verify.registration-reference-syntax-tests"
+            "path": "crates/judge-registration/src/lib.rs",
+            "operation": "verify.registration-path-components"
           }
         ]
       }
@@ -2213,10 +2101,6 @@
           {
             "path": "crates/judge-registration/src/execution.rs",
             "operation": "verify.registration-scheduling"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_scheduling.rs",
-            "operation": "verify.registration-scheduling-tests"
           }
         ]
       }
@@ -2236,12 +2120,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/judge-registration-tests/tests/verified_snapshot_header.rs",
-            "operation": "verify.registration-snapshot-header-tests"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_snapshot_records.rs",
-            "operation": "verify.registration-snapshot-records-tests"
+            "path": "crates/judge-registration/src/lib.rs",
+            "operation": "verify.registration-path-components"
           }
         ]
       }
@@ -2261,8 +2141,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/judge-registration-tests/tests/verified_snapshot_records.rs",
-            "operation": "verify.registration-snapshot-records-tests"
+            "path": "crates/judge-registration/src/lib.rs",
+            "operation": "verify.registration-path-components"
           }
         ]
       }
@@ -2284,10 +2164,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -2309,10 +2185,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }
@@ -2334,10 +2206,6 @@
           {
             "path": "crates/judge-registration/src/lib.rs",
             "operation": "verify.registration-path-components"
-          },
-          {
-            "path": "crates/judge-registration-tests/tests/verified_path_components.rs",
-            "operation": "verify.registration-path-components-tests"
           }
         ]
       }

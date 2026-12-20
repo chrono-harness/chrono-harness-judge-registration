@@ -149,13 +149,10 @@ pub(crate) fn registration_limits(time: Option<u64>, size: Option<u64>)
 }
 }
 
-#[cfg(not(verus_keep_ghost))]
 #[path = "verified_object_fields.rs"]
 mod fields;
-#[cfg(not(verus_keep_ghost))]
 pub use fields::*;
 
-#[cfg(not(verus_keep_ghost))]
 #[path = "verified_reference_syntax.rs"]
 pub mod reference_syntax;
 #[cfg(not(verus_keep_ghost))]
