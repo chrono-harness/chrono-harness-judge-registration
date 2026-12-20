@@ -102,7 +102,7 @@ roadmap_actions_lock: false
 strict_host_adapters: {}
 tool_install_channels: pinned
 tool_versions:
-    chrono-ci: v0.2.1
+    chrono-ci: v0.2.2
     chrono-judge-projects: v0.2.0
     chrono-judge-registration: v0.2.2
     chrono-judge-routes: v0.2.0
