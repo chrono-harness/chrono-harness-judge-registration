@@ -6,7 +6,7 @@ use vstd::prelude::*;
 
 verus! {
 spec fn option_name(arg: Seq<u8>, name: Seq<u8>) -> bool {
-    crate::verified_path_components::byte_prefix(arg, name)
+    super::verified_path_components::byte_prefix(arg, name)
         && (arg.len() == name.len() || arg[name.len() as int] == 61)
 }
 
@@ -14,7 +14,7 @@ fn named_option(arg: &[u8], name: &str) -> (yes: bool)
     ensures yes == option_name(arg@, vstd::utf8::encode_utf8(name@)),
 {
     let prefix = name.as_bytes();
-    crate::verified_path_components::has_byte_prefix(arg, prefix)
+    super::verified_path_components::has_byte_prefix(arg, prefix)
         && (arg.len() == prefix.len() || arg[prefix.len()] == b'=')
 }
 
