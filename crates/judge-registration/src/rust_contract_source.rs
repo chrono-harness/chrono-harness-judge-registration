@@ -239,6 +239,11 @@ mod native {
             let next = rest.next();
             let start = "verus!".len() + (node.start_byte() - base);
             let identifier = match spelling(node, source) {
+                "raw" if !matches!(next, Some("const" | "mut")) => {
+                    std::iter::successors(node.prev_sibling(), Node::prev_sibling)
+                        .find(|n| !comment(*n))
+                        .is_some_and(|n| spelling(n, source) == "&")
+                }
                 "exists" => !next.is_some_and(|s| s.starts_with('|')),
                 "open" | "closed" => !matches!(next, Some("spec" | "proof" | "exec" | "fn")),
                 "matches" => matches!(next, Some("!" | "}")),

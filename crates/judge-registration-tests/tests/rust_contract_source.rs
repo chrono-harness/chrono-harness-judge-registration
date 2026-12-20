@@ -86,6 +86,32 @@ mod native {
     }
 
     #[test]
+    fn borrowing_a_variable_named_raw_keeps_pointer_syntax_distinct() {
+        let source = r#"verus! {
+pub fn read_value(raw: bool) -> (v: bool)
+    ensures v == raw,
+{
+    let item = &raw;
+    *item
+}
+}"#;
+        assert_eq!(check(source, true), Ok(()));
+        let missing = source.replace("ensures v == raw,", "");
+        assert!(
+            check(&missing, true)
+                .unwrap_err()
+                .contains("read_value: missing")
+        );
+        let pointers = source.replace(
+            "let item",
+            "let mut n = 1u8; let a = &raw const n; let b = &raw mut n; let item",
+        );
+        assert_eq!(check(&pointers, true), Ok(()));
+        let bad = pointers.replace("const n", "const");
+        assert!(check(&bad, true).unwrap_err().contains("could not parse"));
+    }
+
+    #[test]
     fn distinguishes_boolean_bindings_from_verus_quantifiers() {
         let source = r#"verus! {
             fn allowed(exists: bool) -> (ok: bool)
