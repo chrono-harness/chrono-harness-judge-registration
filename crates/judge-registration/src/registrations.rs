@@ -512,13 +512,15 @@ fn assign_unit_tests(
             .iter()
             .enumerate()
         {
-            let name = local_test(test.as_str(), |id| fragment["execution_plans"].get(id).is_some())
-                .map_err(|error| match error {
-                    AssignmentError::NotString => format!("{location}/{index}: test must be a string"),
-                    AssignmentError::NoLocalPlan(name) => format!(
-                        "{location}/{index}: missing execution plan {name} in the same fragment"
-                    ),
-                })?;
+            let name = local_test(test.as_str(), |id| {
+                fragment["execution_plans"].get(id).is_some()
+            })
+            .map_err(|error| match error {
+                AssignmentError::NotString => format!("{location}/{index}: test must be a string"),
+                AssignmentError::NoLocalPlan(name) => format!(
+                    "{location}/{index}: missing execution plan {name} in the same fragment"
+                ),
+            })?;
             record(
                 origins,
                 "unit test",
