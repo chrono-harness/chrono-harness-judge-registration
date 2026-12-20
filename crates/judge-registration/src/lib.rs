@@ -20,7 +20,6 @@ pub mod freeze;
 pub(crate) mod historical_git;
 pub mod impact_views;
 pub(crate) mod input_coverage;
-#[cfg(not(verus_keep_ghost))]
 pub mod inputs;
 pub mod project_views;
 pub(crate) mod registrations;
