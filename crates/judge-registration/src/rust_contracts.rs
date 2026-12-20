@@ -40,6 +40,32 @@ fn is_partial(arg: &str) -> (partial: bool)
         || named_option(bytes, "--no-erasure-check")
 }
 
+/// Accept exactly the global or unit invocation, optionally bound to the candidate.
+fn selects_contracts(tool: &str, args: &[String], config: &str, unit: &str) -> (yes: bool)
+    ensures yes == (
+        tool@ == "chrono-judge-registration"@ && args.len() >= 2
+        && args[0]@ == "rust-contracts"@ && args[1]@ == config@
+        && (args.len() == 2
+            || (args.len() == 3 && args[2]@ == unit@)
+            || (args.len() == 4 && args[2]@ == "--candidate"@ && args[3]@ == "{candidate}"@)
+            || (args.len() == 5 && args[2]@ == unit@
+                && args[3]@ == "--candidate"@ && args[4]@ == "{candidate}"@))
+    ),
+{
+    if tool != "chrono-judge-registration" || args.len() < 2
+        || args[0].as_str() != "rust-contracts" || args[1].as_str() != config {
+        return false;
+    }
+    let len = args.len();
+    let end = if len >= 4 && args[len - 2].as_str() == "--candidate"
+        && args[len - 1].as_str() == "{candidate}" {
+        len - 2
+    } else {
+        len
+    };
+    end == 2 || (end == 3 && args[2].as_str() == unit)
+}
+
 /// A source belongs to each declared runtime consumer and to its named Rust owner.
 pub fn consumes_source(runtime_edge: bool, rust_unit: bool, owns_source: bool)
     -> (yes: bool)
@@ -73,7 +99,7 @@ pub use host::{check, check_candidate};
 
 #[cfg(not(verus_keep_ghost))]
 mod host {
-    use super::{RootError, admit_root, consumes_source, is_partial};
+    use super::{RootError, admit_root, consumes_source, is_partial, selects_contracts};
     use crate::execution::{self, Method, Plan};
     use crate::inputs::checked_path;
     use crate::{registrations::read_contract_registries, schema, wire};
@@ -162,19 +188,6 @@ mod host {
             })
     }
 
-    fn selects_contracts(method: &Method, config: &str, unit: &str) -> bool {
-        let args = match method.argv.as_slice() {
-            [args @ .., flag, oid] if flag == "--candidate" && oid == "{candidate}" => args,
-            args => args,
-        };
-        method.tool == "chrono-judge-registration"
-            && match args {
-                [cmd, path] => cmd == "rust-contracts" && path == config,
-                [cmd, path, id] => cmd == "rust-contracts" && path == config && id == unit,
-                _ => false,
-            }
-    }
-
     struct Registry<'a> {
         root: &'a Path,
         config: &'a str,
@@ -198,7 +211,7 @@ mod host {
             let operations: BTreeSet<_> = proofs.map(|m| m.operation.as_str()).collect();
             let policy_tests: BTreeSet<_> = self.plans.iter()
                 .filter(|(_, plan)| plan.operations.iter().any(|op| self.methods.get(op)
-                    .is_some_and(|methods| matches!(methods.as_slice(), [m] if selects_contracts(m, self.config, id)))))
+                    .is_some_and(|methods| matches!(methods.as_slice(), [m] if selects_contracts(&m.tool, &m.argv, self.config, id)))))
                 .map(|(name, _)| name.as_str()).collect();
             let mut bound = BTreeSet::new();
             let mut errors = Vec::new();
