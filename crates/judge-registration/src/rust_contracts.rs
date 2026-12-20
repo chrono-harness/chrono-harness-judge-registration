@@ -5,6 +5,41 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+spec fn option_name(arg: Seq<u8>, name: Seq<u8>) -> bool {
+    super::verified_path_components::byte_prefix(arg, name)
+        && (arg.len() == name.len() || arg[name.len() as int] == 61)
+}
+
+fn named_option(arg: &[u8], name: &str) -> (yes: bool)
+    ensures yes == option_name(arg@, vstd::utf8::encode_utf8(name@)),
+{
+    let prefix = name.as_bytes();
+    super::verified_path_components::has_byte_prefix(arg, prefix)
+        && (arg.len() == prefix.len() || arg[prefix.len()] == b'=')
+}
+
+fn is_partial(arg: &str) -> (partial: bool)
+    ensures partial == ({
+        let bytes = vstd::utf8::encode_utf8(arg@);
+        ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-root"@))
+        ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-module"@))
+        ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-only-module"@))
+        ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-function"@))
+        ||| option_name(bytes, vstd::utf8::encode_utf8("--no-verify"@))
+        ||| option_name(bytes, vstd::utf8::encode_utf8("--no-lifetime"@))
+        ||| option_name(bytes, vstd::utf8::encode_utf8("--no-erasure-check"@))
+    }),
+{
+    let bytes = arg.as_bytes();
+    named_option(bytes, "--verify-root")
+        || named_option(bytes, "--verify-module")
+        || named_option(bytes, "--verify-only-module")
+        || named_option(bytes, "--verify-function")
+        || named_option(bytes, "--no-verify")
+        || named_option(bytes, "--no-lifetime")
+        || named_option(bytes, "--no-erasure-check")
+}
+
 /// A source belongs to each declared runtime consumer and to its named Rust owner.
 pub fn consumes_source(runtime_edge: bool, rust_unit: bool, owns_source: bool)
     -> (yes: bool)
@@ -38,7 +73,7 @@ pub use host::{check, check_candidate};
 
 #[cfg(not(verus_keep_ghost))]
 mod host {
-    use super::{RootError, admit_root, consumes_source};
+    use super::{RootError, admit_root, consumes_source, is_partial};
     use crate::execution::{self, Method, Plan};
     use crate::inputs::checked_path;
     use crate::{registrations::read_contract_registries, schema, wire};
@@ -91,20 +126,6 @@ mod host {
             return Err(format!("{config}: no registered platform profiles"));
         }
         Ok(pairs)
-    }
-
-    fn is_partial(arg: &str) -> bool {
-        let option = arg.split('=').next().unwrap_or(arg);
-        matches!(
-            option,
-            "--verify-root"
-                | "--verify-module"
-                | "--verify-only-module"
-                | "--verify-function"
-                | "--no-verify"
-                | "--no-lifetime"
-                | "--no-erasure-check"
-        )
     }
 
     fn root_diagnostic(

@@ -154,6 +154,33 @@ mod native {
     }
 
     #[test]
+    fn partial_verification_options_require_an_exact_name() {
+        let mut host = Host::new();
+        for flag in [
+            "--verify-root",
+            "--verify-module",
+            "--verify-only-module",
+            "--verify-function",
+            "--no-verify",
+            "--no-lifetime",
+            "--no-erasure-check",
+        ] {
+            for arg in [flag.to_owned(), format!("{flag}=name=other")] {
+                host.projects["projects"][0]["actions"]["verus"]["argv"] =
+                    json!(["--no-cheating", "--no-external-by-default", ROOT, arg]);
+                host.rejects("restricts production verification");
+            }
+            host.projects["projects"][0]["actions"]["verus"]["argv"] = json!([
+                "--no-cheating",
+                "--no-external-by-default",
+                ROOT,
+                format!("{flag}-other")
+            ]);
+            assert!(host.check(None).unwrap().is_empty(), "{flag}");
+        }
+    }
+
+    #[test]
     fn reaches_only_scheduled_whole_unit_roots() {
         let mut host = Host::new();
         assert_eq!(host.check(None).unwrap(), Vec::<String>::new());
