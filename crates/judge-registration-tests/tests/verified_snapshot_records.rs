@@ -574,6 +574,59 @@ fn canonical_json_and_file_identity_share_the_published_digest_format() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn projection_checks_the_header_and_each_endpoint_before_the_identity() {
+    use chrono_judge_registration::inputs;
+    use chrono_registration_fixture::{load, values};
+    use serde_json::{Value, json};
+
+    let registrations = load(&values());
+    let project =
+        |value: &Value| inputs::project_effective(value, &registrations, &registrations, None);
+    assert_eq!(project(&Value::Null).unwrap(), Value::Null);
+    let mut evidence = json!({"identity_schema": null, "identity": "wrong"});
+    assert_eq!(
+        project(&evidence).unwrap_err(),
+        "missing effective input schema"
+    );
+    evidence["schema"] = json!("unknown");
+    assert_eq!(
+        project(&evidence).unwrap_err(),
+        "unknown effective input schema"
+    );
+    evidence["schema"] = json!("chrono-effective-inputs/v2");
+    assert_eq!(
+        project(&evidence).unwrap_err(),
+        "unknown effective input identity schema"
+    );
+    evidence["identity_schema"] = json!("chrono-effective-input-identity/v2");
+    assert_eq!(
+        project(&evidence).unwrap_err(),
+        "effective input files missing"
+    );
+    evidence["endpoints"] = json!({"base":{"files":[]}, "candidate":{}});
+    assert_eq!(
+        project(&evidence).unwrap_err(),
+        "invalid effective input files"
+    );
+    evidence["endpoints"]["base"]["files"] = json!({});
+    assert_eq!(
+        project(&evidence).unwrap_err(),
+        "effective input files missing"
+    );
+    evidence["endpoints"]["candidate"]["files"] = json!({"data":{"length":"09007199254740992"}});
+    assert_eq!(
+        project(&evidence).unwrap_err(),
+        "invalid exact effective input file length"
+    );
+    evidence["endpoints"]["candidate"]["files"] = json!({});
+    assert_eq!(
+        project(&evidence).unwrap_err(),
+        "effective input identity mismatch"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn effective_projection_preserves_the_full_retained_blob_length() {
     use chrono_judge_registration::{inputs, wire};
     use chrono_registration_fixture::{CONFIG, load, values};
