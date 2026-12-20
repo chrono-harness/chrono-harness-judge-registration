@@ -60,12 +60,12 @@ fn deployed_setup() -> (&'static str, &'static str, &'static str) {
 }
 
 fn accepts_setup(installer: &String, manifest: &String, maintenance: &String) -> (accepted: bool)
-    ensures accepted == (installer@ == "1250477b5e9383fc78d4218ad4b23e3f5b193a8dfac6fba1cdb02de6b87b12ca"@
-        && manifest@ == "f5847f74d54f0848ce4f05a84b97678bd43afca4ee1ba126499f48d149505d8f"@
+    ensures accepted == (installer@ == "6e2354014970bd91c97fc467f69a9fe25acd2ea731e4756d4d94c38c1f3bdf31"@
+        && manifest@ == "5d6a19cd22c8c621fab3d836999f7ecb9de505d770f5a34a134b8f47c107c59a"@
         && maintenance@ == "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d"@),
 {
-    *installer == "1250477b5e9383fc78d4218ad4b23e3f5b193a8dfac6fba1cdb02de6b87b12ca".to_string()
-        && *manifest == "f5847f74d54f0848ce4f05a84b97678bd43afca4ee1ba126499f48d149505d8f".to_string()
+    *installer == "6e2354014970bd91c97fc467f69a9fe25acd2ea731e4756d4d94c38c1f3bdf31".to_string()
+        && *manifest == "5d6a19cd22c8c621fab3d836999f7ecb9de505d770f5a34a134b8f47c107c59a".to_string()
         && *maintenance == "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d".to_string()
 }
 
