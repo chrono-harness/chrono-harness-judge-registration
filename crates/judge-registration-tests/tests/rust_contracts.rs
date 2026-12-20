@@ -188,6 +188,22 @@ mod native {
         for (args, expected) in [
             (json!(["--no-cheating", ROOT]), "both strict Verus flags"),
             (
+                json!(["--no-cheating-extra", "--no-external-by-default", ROOT]),
+                "both strict Verus flags",
+            ),
+            (
+                json!(["--no-cheating", "--no-external-by-default", ROOT, ROOT]),
+                "must compile its declared root lib.rs",
+            ),
+            (
+                json!(["--no-cheating", "--no-external-by-default", "lib.rs.tmp"]),
+                "must compile its declared root lib.rs",
+            ),
+            (
+                json!(["--no-cheating", "--no-external-by-default", ROOT, "--no-verify", "--no-lifetime"]),
+                "--no-verify restricts production verification",
+            ),
+            (
                 json!([
                     "--no-cheating",
                     "--no-external-by-default",

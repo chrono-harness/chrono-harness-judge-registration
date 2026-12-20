@@ -18,17 +18,19 @@ fn named_option(arg: &[u8], name: &str) -> (yes: bool)
         && (arg.len() == prefix.len() || arg[prefix.len()] == b'=')
 }
 
+spec fn partial_option(arg: Seq<char>) -> bool {
+    let bytes = vstd::utf8::encode_utf8(arg);
+    ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-root"@))
+    ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-module"@))
+    ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-only-module"@))
+    ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-function"@))
+    ||| option_name(bytes, vstd::utf8::encode_utf8("--no-verify"@))
+    ||| option_name(bytes, vstd::utf8::encode_utf8("--no-lifetime"@))
+    ||| option_name(bytes, vstd::utf8::encode_utf8("--no-erasure-check"@))
+}
+
 fn is_partial(arg: &str) -> (partial: bool)
-    ensures partial == ({
-        let bytes = vstd::utf8::encode_utf8(arg@);
-        ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-root"@))
-        ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-module"@))
-        ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-only-module"@))
-        ||| option_name(bytes, vstd::utf8::encode_utf8("--verify-function"@))
-        ||| option_name(bytes, vstd::utf8::encode_utf8("--no-verify"@))
-        ||| option_name(bytes, vstd::utf8::encode_utf8("--no-lifetime"@))
-        ||| option_name(bytes, vstd::utf8::encode_utf8("--no-erasure-check"@))
-    }),
+    ensures partial == partial_option(arg@),
 {
     let bytes = arg.as_bytes();
     named_option(bytes, "--verify-root")
@@ -38,6 +40,89 @@ fn is_partial(arg: &str) -> (partial: bool)
         || named_option(bytes, "--no-verify")
         || named_option(bytes, "--no-lifetime")
         || named_option(bytes, "--no-erasure-check")
+}
+
+fn contains_argument(args: &[String], name: &str) -> (found: bool)
+    ensures found == (exists|i: int| 0 <= i < args.len() && #[trigger] args@[i]@ == name@),
+{
+    for i in 0..args.len()
+        invariant forall|j: int| 0 <= j < i ==> #[trigger] args@[j]@ != name@,
+    {
+        if args[i].as_str() == name {
+            return true;
+        }
+    }
+    false
+}
+
+fn strict_flags(args: &[String]) -> (ok: bool)
+    ensures ok == (
+        (exists|i: int| 0 <= i < args.len() && #[trigger] args@[i]@ == "--no-cheating"@)
+        && (exists|i: int| 0 <= i < args.len()
+            && #[trigger] args@[i]@ == "--no-external-by-default"@)
+    ),
+{
+    contains_argument(args, "--no-cheating") && contains_argument(args, "--no-external-by-default")
+}
+
+fn first_partial(args: &[String]) -> (pos: Option<usize>)
+    ensures match pos {
+        Some(i) => i < args.len() && partial_option(args[i as int]@)
+            && forall|j: int| 0 <= j < i ==> !partial_option(#[trigger] args@[j]@),
+        None => forall|j: int| 0 <= j < args.len() ==> !partial_option(#[trigger] args@[j]@),
+    },
+{
+    for i in 0..args.len()
+        invariant forall|j: int| 0 <= j < i ==> !partial_option(#[trigger] args@[j]@),
+    {
+        if is_partial(args[i].as_str()) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+spec fn rust_path(path: Seq<char>) -> bool {
+    let s = vstd::utf8::encode_utf8(path);
+    s.len() >= 3 && s[s.len() - 3] == 46 && s[s.len() - 2] == 114 && s[s.len() - 1] == 115
+}
+
+fn is_rust_path(path: &str) -> (yes: bool)
+    ensures yes == rust_path(path@),
+{
+    let s = path.as_bytes();
+    let n = s.len();
+    n >= 3 && s[n - 3] == b'.' && s[n - 2] == b'r' && s[n - 1] == b's'
+}
+
+/// The declared root must be the sole Rust source, including repeated arguments.
+fn single_root(args: &[String], path: &str) -> (yes: bool)
+    ensures yes == (
+        rust_path(path@)
+        && (exists|i: int| 0 <= i < args.len() && #[trigger] args@[i]@ == path@)
+        && (forall|i: int| 0 <= i < args.len() && rust_path(#[trigger] args@[i]@) ==>
+            args@[i]@ == path@
+            && forall|j: int| 0 <= j < i ==> !rust_path(#[trigger] args@[j]@))
+    ),
+{
+    let mut seen = false;
+    for i in 0..args.len()
+        invariant
+            seen ==> rust_path(path@),
+            seen == (exists|j: int| 0 <= j < i && rust_path(#[trigger] args@[j]@)),
+            forall|j: int| 0 <= j < i && rust_path(#[trigger] args@[j]@) ==>
+                args@[j]@ == path@
+                && forall|k: int| 0 <= k < j ==> !rust_path(#[trigger] args@[k]@),
+    {
+        let arg = args[i].as_str();
+        if is_rust_path(arg) {
+            if seen || arg != path {
+                return false;
+            }
+            seen = true;
+        }
+    }
+    seen
 }
 
 /// Accept exactly the global or unit invocation, optionally bound to the candidate.
@@ -99,7 +184,10 @@ pub use host::{check, check_candidate};
 
 #[cfg(not(verus_keep_ghost))]
 mod host {
-    use super::{RootError, admit_root, consumes_source, is_partial, selects_contracts};
+    use super::{
+        RootError, admit_root, consumes_source, contains_argument, first_partial, is_rust_path,
+        selects_contracts, single_root, strict_flags,
+    };
     use crate::execution::{self, Method, Plan};
     use crate::inputs::checked_path;
     use crate::{registrations::read_contract_registries, schema, wire};
@@ -162,16 +250,10 @@ mod host {
         test: &str,
     ) -> Option<String> {
         let argv = action.map_or(&[][..], |m| m.argv.as_slice());
-        let scheduled = plan.is_some_and(|p| p.operations.iter().any(|item| item == op));
-        let strict = ["--no-cheating", "--no-external-by-default"]
-            .iter()
-            .all(|flag| argv.iter().any(|a| a == flag));
-        let partial = argv.iter().find(|a| is_partial(a));
-        let same = argv
-            .iter()
-            .filter(|s| s.ends_with(".rs"))
-            .map(String::as_str)
-            .eq([path]);
+        let scheduled = plan.is_some_and(|p| contains_argument(&p.operations, op));
+        let strict = strict_flags(argv);
+        let partial = first_partial(argv);
+        let same = single_root(argv, path);
         admit_root(action.is_some(), scheduled, strict, partial.is_some(), same)
             .err()
             .map(|reason| match reason {
@@ -182,7 +264,7 @@ mod host {
                 RootError::WeakFlags => format!("{op} must use both strict Verus flags"),
                 RootError::Partial => format!(
                     "{op}: {} restricts production verification",
-                    partial.unwrap()
+                    argv[partial.unwrap()]
                 ),
                 RootError::WrongRoot => format!("{op} must compile its declared root {path}"),
             })
@@ -295,7 +377,7 @@ mod host {
         let mut sources = Vec::new();
         for file in schema::array(&filemap["files"])? {
             let path = schema::string(&file["path"])?;
-            if file["surface"] == "product" && path.ends_with(".rs") {
+            if file["surface"] == "product" && is_rust_path(path) {
                 sources.push(file);
             }
         }
