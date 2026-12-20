@@ -28,6 +28,34 @@ mod native {
     const SOURCE: &str = "page.rs";
     const ROOT: &str = "lib.rs";
 
+    #[test]
+    fn contract_candidates_need_a_complete_nonzero_lowercase_oid() {
+        use chrono_judge_registration::facts::full_oid;
+
+        for length in [40, 64] {
+            for valid in [
+                format!("1{}", "0".repeat(length - 1)),
+                format!("{}f", "0".repeat(length - 1)),
+                "0123456789abcdef".repeat(4)[..length].to_owned(),
+            ] {
+                assert_eq!(full_oid(&valid), Ok(()));
+            }
+            for invalid in [
+                "0".repeat(length),
+                "a".repeat(length - 1),
+                "a".repeat(length + 1),
+                format!("{}A", "a".repeat(length - 1)),
+                format!("g{}", "a".repeat(length - 1)),
+                format!("{}\u{e9}", "a".repeat(length - 2)),
+            ] {
+                assert_eq!(
+                    full_oid(&invalid).unwrap_err(),
+                    "expected full nonzero lowercase commit OID"
+                );
+            }
+        }
+    }
+
     fn write(root: &Path, path: &str, value: &Value) {
         std::fs::write(root.join(path), serde_json::to_vec(value).unwrap()).unwrap();
     }
