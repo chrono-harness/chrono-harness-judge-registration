@@ -4601,18 +4601,44 @@ fn schema_membership_preserves_the_rejected_value_and_version_precedence() {
         validate_projects(projects).unwrap();
     }
     projects["status"] = json!("Active");
-    assert_eq!(validate_projects(projects).unwrap_err(), "unsupported value Active");
+    assert_eq!(
+        validate_projects(projects).unwrap_err(),
+        "unsupported value Active"
+    );
     projects["status"] = json!("active");
     for version in [json!(0), json!(6), json!("5")] {
         let config = docs.get_mut(support::CONFIG).unwrap();
         config["schema_version"] = version;
         config["status"] = json!("unknown");
         let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
-        assert!(error.ends_with("unsupported schema_version; migration evidence required"), "{error}");
+        assert!(
+            error.ends_with("unsupported schema_version; migration evidence required"),
+            "{error}"
+        );
     }
     docs.get_mut(support::CONFIG).unwrap()["schema_version"] = json!(5);
     let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
     assert!(error.ends_with("unsupported value unknown"), "{error}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn filemap_classification_flag_distinguishes_false_from_non_booleans() {
+    let mut filemap = support::values().remove(support::FM).unwrap();
+    filemap["schema_version"] = json!(2);
+    filemap["execution_plans"] = json!({});
+    let custody = |filemap: &Value| {
+        let request = json!({"operation":"custody-filemap","filemap":filemap});
+        chrono_judge_registration::worktree::query(request.to_string().as_bytes())
+    };
+    for flag in [false, true] {
+        filemap["require_new_file_classification"] = json!(flag);
+        custody(&filemap).unwrap();
+    }
+    for invalid in [json!("false"), json!(0), Value::Null] {
+        filemap["require_new_file_classification"] = invalid;
+        assert_eq!(custody(&filemap).unwrap_err(), "expected bool");
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
