@@ -75,7 +75,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 #[cfg(not(verus_keep_ghost))]
-type Result<T> = std::result::Result<T, String>;
+type Result<T, E = String> = std::result::Result<T, E>;
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) struct Stream {
