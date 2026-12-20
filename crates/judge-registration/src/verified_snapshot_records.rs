@@ -79,6 +79,14 @@ pub fn installed_program_link(present:bool, host_bin:bool, registered_program:bo
     present && host_bin && registered_program
 }
 
+pub fn omit_baseline_installation(
+    present: bool, host_bin: bool, registered: bool, relative_to_tool: bool,
+) -> (omit: bool)
+    ensures omit == (relative_to_tool || (present && host_bin && registered)),
+{
+    relative_to_tool || installed_program_link(present, host_bin, registered)
+}
+
 /// Legacy snapshot eligibility.
 pub fn installed_input_pin(
     digest: Option<&str>, present: bool, host_bin: bool, registered_program: bool,

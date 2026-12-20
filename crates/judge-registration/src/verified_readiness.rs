@@ -156,6 +156,35 @@ pub fn endpoint_snapshot_matches(
     }
 }
 
+pub(crate) fn capture_projection(baseline: bool, endpoint: Option<(&str, &str, &str, bool)>)
+    -> (out: Result<bool, &'static str>)
+    ensures match endpoint {
+        None => if baseline {
+            out matches Err(message) && message@ == "E_CAPTURE_PLAN: missing base endpoint"@
+        } else {
+            out == Ok::<_, &str>(false)
+        },
+        Some((base, candidate, commit, fixed)) => if baseline && base@ == commit@ && base@ != candidate@ && fixed
+        {
+            out == Ok::<_, &str>(true)
+        } else {
+            out matches Err(message) && message@ == "E_CAPTURE_PLAN: baseline requires the fixed base endpoint"@
+        },
+    },
+{
+    match endpoint {
+        None if !baseline => Ok(false),
+        None => Err("E_CAPTURE_PLAN: missing base endpoint"),
+        Some((base, candidate, commit, fixed)) => {
+            if baseline && fresh_base(base == commit, base != candidate, fixed) {
+                Ok(true)
+            } else {
+                Err("E_CAPTURE_PLAN: baseline requires the fixed base endpoint")
+            }
+        }
+    }
+}
+
 pub fn fresh_base(matches_base: bool, distinct: bool, fixed: bool) -> (allowed: bool)
     ensures allowed == (matches_base && distinct && fixed),
 {

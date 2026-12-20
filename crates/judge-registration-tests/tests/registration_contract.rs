@@ -4496,6 +4496,24 @@ fn capture_plan_resolves_only_pinned_external_program_inputs() {
     let projected = collect(&baseline).unwrap();
     assert_eq!(projected["required"], json!([]));
     assert!(projected.get("installed_paths").is_none());
+    for (base, candidate, flag) in [
+        (old.clone(), old.clone(), true),
+        (old.clone(), new.clone(), false),
+        ("A".repeat(40), new.clone(), true),
+        (old.clone(), "B".repeat(64), true),
+        ("a".repeat(39), new.clone(), true),
+        (old.clone(), "b".repeat(65), true),
+    ] {
+        baseline["baseline"] = json!(flag);
+        baseline["endpoint"] = json!({"base":base,"candidate":candidate,"commit":base});
+        assert_eq!(
+            collect(&baseline).unwrap_err(),
+            "E_CAPTURE_PLAN: baseline requires the fixed base endpoint"
+        );
+    }
+    let base = "a".repeat(64);
+    baseline["endpoint"] = json!({"base":base,"candidate":"b".repeat(64),"commit":base});
+    assert_eq!(collect(&baseline).unwrap(), projected);
     assert!(collect(&q).unwrap_err().contains("digest differs"));
     q["required"] = json!([]);
     let skipped = collect(&q).unwrap();

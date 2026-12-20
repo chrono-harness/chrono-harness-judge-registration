@@ -493,14 +493,14 @@ fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<S
     let cfg = r.config();
     for input in cfg["environment"]["inputs"].as_array().unwrap() {
         let location = input["location"].as_str().unwrap();
-        let installed = installed_program_link(
+        if omit_baseline_installation(
             input["presence"] == "present",
             Path::new(location).parent() == Some(Path::new(".chrono-harness/bin")),
             cfg["tools"]
                 .as_array()
                 .is_some_and(|tools| tools.iter().any(|tool| tool["program"] == location)),
-        );
-        if installed || input.get("relative_to_tool").is_some() {
+            input.get("relative_to_tool").is_some(),
+        ) {
             required.remove(input["id"].as_str().unwrap());
         }
     }
@@ -548,24 +548,15 @@ fn resolve_capture(
         }
         None => required_files(&endpoint, scope.as_ref())?,
     };
-    if query.baseline || query.endpoint.is_some() {
-        let ids = query
-            .endpoint
-            .ok_or("E_CAPTURE_PLAN: missing base endpoint")?;
-        if !query.baseline
-            || !crate::verified_readiness::fresh_base(
-                ids.base == ids.commit,
-                ids.base != ids.candidate,
-                [&ids.base, &ids.candidate].iter().all(|id| {
-                    matches!(id.len(), 40 | 64)
-                        && id
-                            .bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                }),
-            )
-        {
-            return Err("E_CAPTURE_PLAN: baseline requires the fixed base endpoint".into());
-        }
+    let ids = query.endpoint.as_ref().map(|id| {
+        (
+            id.base.as_str(),
+            id.candidate.as_str(),
+            id.commit.as_str(),
+            facts::valid_oid(&id.base, false) && facts::valid_oid(&id.candidate, false),
+        )
+    });
+    if crate::verified_readiness::capture_projection(query.baseline, ids)? {
         baseline_files(&endpoint, &mut required);
     }
     let mut installed_paths = BTreeMap::new();
