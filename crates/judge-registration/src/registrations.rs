@@ -1494,16 +1494,18 @@ impl Registrations {
         crate::execution::scheduling(s.filemap(), s.projects(), &s.config()["artifacts"])?;
         Ok(s)
     }
+    // verus-boundary b6fdf4e0a10485b6204958354ba5d501736937243b0afc27e1aeaf2f05334922 Read both JSON versions and format their locations around the verified rejection reason.
     pub(crate) fn require_versions(&self, historical: bool) -> Result<()> {
         let config = &self.config["schema_version"];
         let judges = &self.judges["schema_version"];
-        if !schema::accepts_registry_pair(config.as_u64(), judges.as_u64(), historical) {
-            return Err(format!(
-                "{}#/schema_version={config}, {}#/schema_version={judges}: migrate active config to v5 and judges to v2 together",
-                self.effective_path, self.config["registries"]["judges"]
-            ));
-        }
-        Ok(())
+        schema::admit_registry_pair(config.as_u64(), judges.as_u64(), historical).map_err(
+            |reason| {
+                format!(
+                    "{}#/schema_version={config}, {}#/schema_version={judges}: {reason}",
+                    self.effective_path, self.config["registries"]["judges"]
+                )
+            },
+        )
     }
 
     /// Keep original shards and root declarations for a document-only consumer.

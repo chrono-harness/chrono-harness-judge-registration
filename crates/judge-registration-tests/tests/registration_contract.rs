@@ -4591,6 +4591,31 @@ fn current_documents() -> support::Values {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn current_judge_reports_missing_fields_in_order_before_unknown_fields() {
+    use chrono_judge_registration::Registrations;
+    let mut docs = current_documents();
+    let binding = &mut docs.get_mut(support::JUDGES).unwrap()["judges"][0];
+    let object = binding.as_object_mut().unwrap();
+    let modes = object.remove("modes").unwrap();
+    let after = object.remove("after").unwrap();
+    object.insert("extra".into(), Value::Null);
+    for (field, original, expected) in [
+        ("modes", modes, "missing field modes"),
+        ("after", after, "missing field after"),
+    ] {
+        let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+        assert!(
+            error.contains("/judges/0") && error.ends_with(expected),
+            "{error}"
+        );
+        docs.get_mut(support::JUDGES).unwrap()["judges"][0][field] = original;
+    }
+    let error = Registrations::load(&docs, support::CONFIG).err().unwrap();
+    assert!(error.ends_with("unknown field extra"), "{error}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn current_declarations_reject_installation_identity_at_every_entry() {
     use chrono_judge_registration::Registrations;
     let docs = current_documents();
