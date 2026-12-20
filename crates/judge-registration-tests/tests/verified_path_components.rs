@@ -386,6 +386,29 @@ fn omitted_units_skip_the_reader_and_declared_units_preserve_its_outcome() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn input_projection_checks_the_source_before_reading_required_files() {
+    use registration::inputs::{endpoint_files, missing_required_file, start_projection};
+    let unused = || -> (r: Result<u8, u8>) requires false, { Ok(0) };
+    let invalid = || -> (r: Result<u8, u8>) ensures r == Err::<u8, u8>(13), { Err(13) };
+    let valid = || -> (r: Result<u8, u8>) ensures r == Ok::<u8, u8>(17), { Ok(17) };
+    let null = start_projection(false, unused);
+    let failed = start_projection(true, invalid);
+    let checked = start_projection(true, valid);
+    assert(null == Ok::<Option<u8>, u8>(None) && failed == Err::<Option<u8>, u8>(13));
+    assert(checked == Ok::<Option<u8>, u8>(Some(17)));
+    let optional = endpoint_files::<u8>(false, None);
+    let mandatory = endpoint_files::<u8>(true, None);
+    let malformed = endpoint_files::<u8>(false, Some(None));
+    assert(optional == Ok::<Option<u8>, &str>(None));
+    assert(mandatory matches Err(e) && e@ == "effective input files missing"@);
+    assert(malformed matches Err(e) && e@ == "invalid effective input files"@);
+    let retired = missing_required_file(false, true, true);
+    let active = missing_required_file(false, false, true);
+    let present = missing_required_file(true, false, false);
+    assert(!retired && active && !present);
+}
+
+#[cfg(verus_keep_ghost)]
 fn exact_lengths_and_schema_selection_preserve_wire_semantics() {
     use registration::inputs::{schema_pair, valid_length, project_file, identity_for};
     let max = 9007199254740991u64;

@@ -1298,35 +1298,97 @@ pub(crate) fn schema_pair(old: Option<u64>, new: Option<u64>) -> (out: &'static 
     }
     "chrono-effective-inputs/v1"
 }
+
+/// An absent identity schema selects the legacy format. An explicit null does not.
+pub(crate) fn identity_header<'a>(
+    schema: Option<&'a str>, identity: Option<Option<&str>>,
+) -> (out: Result<(&'a str, bool), &'static str>)
+    ensures match schema {
+        None => out matches Err(e) && e@ == "missing effective input schema"@,
+        Some(name) => if name@ != "chrono-effective-inputs/v1"@ && name@ != "chrono-effective-inputs/v2"@ {
+            out matches Err(e) && e@ == "unknown effective input schema"@
+        } else if identity.is_none() {
+            out == Ok::<_, &str>((name, false))
+        } else if identity matches Some(Some(tag)) && tag@ == "chrono-effective-input-identity/v2"@ {
+            out == Ok::<_, &str>((name, true))
+        } else { out matches Err(e) && e@ == "unknown effective input identity schema"@ },
+    },
+{
+    let Some(name) = schema else { return Err("missing effective input schema"); };
+    if name != "chrono-effective-inputs/v1" && name != "chrono-effective-inputs/v2" {
+        return Err("unknown effective input schema");
+    }
+    match identity {
+        None => Ok((name, false)),
+        Some(Some(tag)) if tag == "chrono-effective-input-identity/v2" => Ok((name, true)),
+        _ => Err("unknown effective input identity schema"),
+    }
+}
+
+pub(crate) fn endpoint_files<T>(exact: bool, files: Option<Option<T>>)
+    -> (out: Result<Option<T>, &'static str>)
+    ensures match files {
+        Some(Some(map)) => out == Ok::<_, &str>(Some(map)),
+        Some(None) => out matches Err(e) && e@ == "invalid effective input files"@,
+        None => if exact { out matches Err(e) && e@ == "effective input files missing"@ }
+            else { out == Ok::<_, &str>(None) },
+    },
+{
+    match files {
+        Some(Some(map)) => Ok(Some(map)),
+        Some(None) => Err("invalid effective input files"),
+        None if exact => Err("effective input files missing"),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn check_identity_text(actual: Option<&str>, calculated: &str)
+    -> (out: Result<(), &'static str>)
+    ensures if actual matches Some(text) && text@ == calculated@ {
+        out == Ok::<(), &str>(())
+    } else { out matches Err(e) && e@ == "effective input identity mismatch"@ },
+{
+    if super::facts::matches_text(actual, calculated) { Ok(()) }
+    else { Err("effective input identity mismatch") }
+}
+
+pub(crate) fn start_projection<T, E, F>(available: bool, validate: F) -> (out: Result<Option<T>, E>)
+    where F: FnOnce() -> Result<T, E>,
+    requires available ==> validate.requires(()),
+    ensures if available {
+        exists|checked: Result<T, E>| #[trigger] validate.ensures((), checked)
+            && out == match checked { Ok(value) => Ok(Some(value)), Err(e) => Err(e) }
+    } else { out == Ok(None) },
+{
+    if !available { return Ok(None); }
+    let checked = validate();
+    assert(validate.ensures((), checked));
+    match checked { Ok(value) => Ok(Some(value)), Err(e) => Err(e) }
+}
+
+pub(crate) fn missing_required_file(present: bool, base: bool, retired: bool) -> (missing: bool)
+    ensures missing == (!present && (!base || !retired)),
+{
+    !present && project_file(true, base, retired)
+}
 }
 #[cfg(not(verus_keep_ghost))]
 const EFFECTIVE_IDENTITY: &str = "chrono-effective-input-identity/v2";
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 63501cc7173915bd622ce5988d9b9befc01bc6fec9c54798826e897ffd5a489e Project raw JSON fields and decimal parsing into identity_header, endpoint_files, valid_length and check_identity_text.
 fn check_effective_identity(evidence: &Value) -> Result<(), String> {
-    let schema = evidence["schema"]
-        .as_str()
-        .ok_or("missing effective input schema")?;
-    if !matches!(
-        schema,
-        "chrono-effective-inputs/v1" | "chrono-effective-inputs/v2"
-    ) {
-        return Err("unknown effective input schema".into());
-    }
-    let exact = match evidence.get("identity_schema") {
-        None => false,
-        Some(value) if value == EFFECTIVE_IDENTITY => true,
-        _ => return Err("unknown effective input identity schema".into()),
-    };
+    let (schema, exact) = identity_header(
+        evidence["schema"].as_str(),
+        evidence.get("identity_schema").map(Value::as_str),
+    )?;
     let endpoints = &evidence["endpoints"];
     for name in ["base", "candidate"] {
-        let Some(files) = endpoints[name].get("files") else {
-            if exact {
-                return Err("effective input files missing".into());
-            }
+        let Some(files) =
+            endpoint_files(exact, endpoints[name].get("files").map(Value::as_object))?
+        else {
             continue;
         };
-        let files = files.as_object().ok_or("invalid effective input files")?;
         for file in files.values() {
             if let Some(value) = file.get("length") {
                 let decimal = value
@@ -1338,10 +1400,7 @@ fn check_effective_identity(evidence: &Value) -> Result<(), String> {
         }
     }
     let calculated = effective_identity(schema, endpoints, exact)?;
-    if evidence["identity"] != calculated {
-        return Err("effective input identity mismatch".into());
-    }
-    Ok(())
+    check_identity_text(evidence["identity"].as_str(), &calculated).map_err(str::to_owned)
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1357,17 +1416,19 @@ fn effective_identity(schema: &str, endpoints: &Value, exact: bool) -> Result<St
 /// Compare original per-unit evidence with the same projection of the current
 /// collection obligations, retaining exact environment and endpoint bindings.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c8c86a75d73af41b810e285ebc29105086fad6770a3c6d63140d6f6530868232 Load native endpoint obligations, project the JSON maps using the validated selection, and serialize the recomputed identity.
 pub fn project_effective(
     evidence: &Value,
     old: &Registrations,
     new: &Registrations,
     scope: Option<&crate::wire::Scope>,
 ) -> Result<Value, String> {
-    if evidence.is_null() {
+    let Some(mut projected) = start_projection(!evidence.is_null(), || {
+        check_effective_identity(evidence).map(|()| evidence.clone())
+    })?
+    else {
         return Ok(Value::Null);
-    }
-    check_effective_identity(evidence)?;
-    let mut projected = evidence.clone();
+    };
     let retired = retired_machine_inputs(old, new);
     for endpoint in ["base", "candidate"] {
         let required = endpoint_required_files(endpoint, old, new, scope)?;
@@ -1375,9 +1436,11 @@ pub fn project_effective(
             .as_object_mut()
             .ok_or("effective input files missing")?;
         for id in &required {
-            if !files.contains_key(id)
-                && project_file(true, endpoint == "base", retired.contains(id.as_str()))
-            {
+            if missing_required_file(
+                files.contains_key(id),
+                endpoint == "base",
+                retired.contains(id.as_str()),
+            ) {
                 return Err(format!("missing effective input {endpoint}: {id}"));
             }
         }
