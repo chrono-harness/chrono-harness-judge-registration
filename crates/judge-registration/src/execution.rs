@@ -31,9 +31,91 @@ pub struct Plan {
 
 pub use self::verified_scheduling::Bounds;
 
+verus! {
+pub fn plan_key(key: &[u8]) -> (valid: bool)
+    ensures valid == (key@.len() > 5 && key@[0] == b't' && key@[1] == b'e'
+        && key@[2] == b's' && key@[3] == b't' && key@[4] == b':'),
+{
+    key.len() > 5 && key[0] == b't' && key[1] == b'e'
+        && key[2] == b's' && key[3] == b't' && key[4] == b':'
+}
+
+fn decimal_matches(seconds: u64, encoded: &str, canonical: &str) -> (exact: bool)
+    ensures exact == (seconds > 9007199254740991 && encoded@ == canonical@),
+{
+    verified_scheduling::decimal_timeout(seconds) && encoded == canonical
+}
+
+fn check_plan(
+    ops: &[String], global: Bounds, overrides: &[(&String, &Bounds)], limit: usize,
+) -> (out: Result<(), &'static str>)
+    ensures
+        out.is_ok() == (ops@.len() > 0
+            && verified_scheduling::admitted_operations(ops@, ops@.len() as int)
+            && global.admitted(limit)
+            && forall|i: int| 0 <= i < overrides.len() ==> verified_scheduling::permitted_override(
+                ops@, *#[trigger] overrides@[i].0, *overrides@[i].1, limit)),
+        out matches Err(e) ==> e@ == "E_EXECUTION_PLAN: invalid operations or bounds"@,
+{
+    if verified_scheduling::valid_plan(ops, global, overrides, limit) { Ok(()) }
+    else { Err("E_EXECUTION_PLAN: invalid operations or bounds") }
+}
+
+fn registered_conflict<T, F>(left: Option<&T>, right: Option<&T>, compare: F) -> (out: bool)
+    where F: FnOnce(&T, &T) -> bool,
+    requires forall|a: &T, b: &T| left == Some(a) && right == Some(b)
+        ==> #[trigger] compare.requires((a, b)),
+    ensures match (left, right) {
+        (Some(a), Some(b)) => compare.ensures((a, b), out),
+        _ => !out,
+    },
+{
+    match (left, right) {
+        (Some(a), Some(b)) => compare(a, b),
+        _ => false,
+    }
+}
+
+pub fn project_size(bytes: usize, limit: usize) -> (out: Result<(), &'static str>)
+    ensures if bytes <= limit { out.is_ok() }
+        else { out matches Err(e) && e@ == "E_PROTOCOL: request read/bound"@ },
+{
+    if bytes > limit { Err("E_PROTOCOL: request read/bound") } else { Ok(()) }
+}
+
+pub fn checked_versions(files: Option<u64>, projects: Option<u64>)
+    -> (out: Result<(), &'static str>)
+    ensures if (files == Some(1) || files == Some(2))
+        && (projects == Some(1) || projects == Some(2)) { out.is_ok() }
+        else { out matches Err(e) && e@ == "unsupported registry version"@ },
+{
+    if matches!(files, Some(1 | 2)) && matches!(projects, Some(1 | 2)) {
+        Ok(())
+    } else {
+        Err("unsupported registry version")
+    }
+}
+
+pub fn needs_plans(files: Option<u64>, scheduled: bool) -> (needed: bool)
+    ensures needed == (files == Some(2) && !scheduled),
+{
+    !scheduled && files == Some(2)
+}
+
+fn project_bindings<T, F, G>(version: Option<u64>, current: F, fallback: G) -> (out: T)
+    where F: FnOnce() -> T, G: FnOnce() -> T,
+    requires version == Some(2) ==> current.requires(()),
+        version != Some(2) ==> fallback.requires(()),
+    ensures if version == Some(2) { current.ensures((), out) } else { fallback.ensures((), out) },
+{
+    if version == Some(2) { current() } else { fallback() }
+}
+}
+
 /// FILEMAP can persist a wide timeout as a canonical decimal string so its
 /// original bytes also work with JCS-based registry identity producers.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dccdf016ca2006d8865f4bac3b52f8ebb9e7422b4507dfac5597ad8384af67a6 Deserialize numeric or text JSON and supply Rust's parsed and formatted decimal to decimal_matches.
 pub(crate) fn declared_timeout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -46,27 +128,26 @@ pub(crate) fn declared_timeout<'de, D: serde::Deserializer<'de>>(d: D) -> Result
         Timeout::Decimal(text) => text
             .parse::<u64>()
             .ok()
-            .filter(|n| verified_scheduling::decimal_timeout(*n) && n.to_string() == text)
+            .filter(|n| decimal_matches(*n, &text, &n.to_string()))
             .ok_or_else(|| serde::de::Error::custom("invalid exact timeout")),
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
 impl Plan {
+    // verus-boundary 831be1e22325475e4f73e3f79ca360b714096d95fc62cf9474f241ed3facff06 Project native operation bounds and the host size limit into check_plan, converting its error to String.
     pub fn validate(&self) -> Result<(), String> {
         let global = Bounds {
             timeout_seconds: self.timeout_seconds,
             output_limit_bytes: self.output_limit_bytes,
         };
-        if !verified_scheduling::valid_plan(
+        check_plan(
             &self.operations,
             global,
             &self.operation_bounds.iter().collect::<Vec<_>>(),
             crate::PROJECTS_INPUT_LIMIT,
-        ) {
-            return Err("E_EXECUTION_PLAN: invalid operations or bounds".into());
-        }
-        Ok(())
+        )
+        .map_err(String::from)
     }
 }
 
@@ -126,9 +207,12 @@ impl Scheduling {
         }
         Ok(())
     }
+    // verus-boundary 0f8c374faea07f06a935436ebdc1d48afc0cc98757ae19302377ef15f1a2e32b Read two registered BTreeMap entries and pass their claims to compare.
     pub fn conflicts(&self, a: &str, b: &str) -> bool {
-        let a = &self.claims[a];
-        let b = &self.claims[b];
+        Self::compare(&self.claims[a], &self.claims[b])
+    }
+    // verus-boundary b59f7721ac4cd59728cbc6057546497b748bfdee68921506e1b9c27d9a91da7e Borrow the native resource and output fields for claims_conflict using OS path components.
+    fn compare(a: &Claims, b: &Claims) -> bool {
         claims_conflict(
             &a.resources,
             &b.resources,
@@ -265,6 +349,7 @@ struct NativePaths;
 
 #[cfg(not(verus_keep_ghost))]
 impl OutputPaths for NativePaths {
+    // verus-boundary 13a59f397f457ef11c259a6d6f96a00d22b1d35ee45207612d081b4f132e1a5e Observe path containment using the native Path component rules.
     fn starts_with(&self, path: &String, ancestor: &String) -> bool {
         std::path::Path::new(path).starts_with(ancestor)
     }
@@ -324,7 +409,7 @@ pub fn plans(filemap: &Value) -> Result<BTreeMap<String, Plan>, String> {
     let plans: BTreeMap<String, Plan> = serde_json::from_value(filemap["execution_plans"].clone())
         .map_err(|e| format!("E_EXECUTION_PLAN: {e}"))?;
     for (test, plan) in &plans {
-        if !test.starts_with("test:") || test.len() == 5 {
+        if !plan_key(test.as_bytes()) {
             return Err(format!("E_EXECUTION_PLAN: invalid plan {test}"));
         }
         plan.validate().map_err(|e| format!("{e}: {test}"))?;
@@ -548,22 +633,25 @@ pub fn methods(projects: &Value) -> Result<BTreeMap<String, Vec<Method>>, String
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a475a828f4ed72f62a0056ea14f588229e6f130f2f9399d2e0954b7ab6eed2ee Read the JSON schema version and pass the two registry decoders to project_bindings.
 fn scoped_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBinding>>, String> {
-    if projects["schema_version"] == 2 {
-        crate::schema::project_bindings(projects)
-    } else {
-        test_bindings(projects)
-    }
+    project_bindings(
+        projects["schema_version"].as_u64(),
+        || crate::schema::project_bindings(projects),
+        || test_bindings(projects),
+    )
 }
 
 /// Check the execution declarations from one scoped endpoint before returning its bindings.
 /// The caller already owns the original plans, scheduling policy and reference declarations.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 66e9cac8bc526e07ae86473ecbd196345c6471c04c6d1bf9df7fcac8dd156072 Pass the native reader to the bindings-only protocol endpoint.
 pub fn scoped_execution(input: impl std::io::Read) -> Result<Value, String> {
     scoped_endpoint(input, false)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5fb0f48c19ed558e01549ceeb9df4911516f6e5febba7a672b7b7d915b3db4c4 Pass the native reader to the startup protocol endpoint.
 pub fn scoped_startup(input: impl std::io::Read) -> Result<Value, String> {
     scoped_endpoint(input, true)
 }
@@ -585,19 +673,16 @@ fn scoped_endpoint(input: impl std::io::Read, startup: bool) -> Result<Value, St
         artifacts,
     } = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     // The existing bindings interface limits the project document alone.
-    if projects.get().len() > crate::PROJECTS_INPUT_LIMIT {
-        return Err("E_PROTOCOL: request read/bound".into());
-    }
+    project_size(projects.get().len(), crate::PROJECTS_INPUT_LIMIT)?;
     let projects = crate::wire::json(projects.get().as_bytes())?;
-    if [&filemap, &projects]
-        .iter()
-        .any(|doc| !matches!(doc["schema_version"].as_u64(), Some(1 | 2)))
-    {
-        return Err("unsupported registry version".into());
-    }
+    let version = filemap["schema_version"].as_u64();
+    checked_versions(version, projects["schema_version"].as_u64())?;
     let bindings = scoped_bindings(&projects)?;
     // Scheduling validates its participating plans against the operation and artifact registrations.
-    if scheduling(&filemap, &projects, &artifacts)?.is_none() && filemap["schema_version"] == 2 {
+    if needs_plans(
+        version,
+        scheduling(&filemap, &projects, &artifacts)?.is_some(),
+    ) {
         plans(&filemap)?;
     }
     if let Some(declaration) = filemap.get("reference_syntax") {
@@ -684,6 +769,7 @@ impl ExecutionView {
 
 /// Interpret the declarations a route planner consumes before constructing its operation graph.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 75fe8b76bf0131f9db3d44c917ebe209af6108e070d4018753321d26ad8b31d6 Decode the request and serialize the validated plans with deferred method resolution.
 pub fn plan_declarations(input: impl std::io::Read) -> Result<Value, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -757,12 +843,13 @@ pub fn affected_plan<P: ClaimConflicts>(
 
 #[cfg(not(verus_keep_ghost))]
 impl ClaimConflicts for Option<&Scheduling> {
+    // verus-boundary 19212b95f6609c7e05641ec359e790b9421881490e705da8d6302891ed38878e Project optional policy entries into registered_conflict with the native claims adapter.
     fn overlaps(&self, left: &String, right: &String) -> bool {
-        self.is_some_and(|policy| {
-            policy.claims.contains_key(left)
-                && policy.claims.contains_key(right)
-                && policy.conflicts(left, right)
-        })
+        registered_conflict(
+            self.and_then(|policy| policy.claims.get(left)),
+            self.and_then(|policy| policy.claims.get(right)),
+            Scheduling::compare,
+        )
     }
 }
 
@@ -776,6 +863,7 @@ pub fn scheduling_tests(input: impl std::io::Read) -> Result<BTreeSet<String>, S
         operations: BTreeMap<String, Vec<String>>,
     }
     let [old, new]: [Endpoint; 2] = serde_json::from_reader(input).map_err(|e| e.to_string())?;
+    // verus-boundary c4b023de7d45437eadfbe03dcb617c07e655c475496f73e9d6ef731b26c8cc6e Borrow the native concurrency, resource and priority fields used by both endpoints.
     fn global(policy: &Scheduling) -> (usize, &[String], &[String]) {
         (policy.max_running, &policy.resources, &policy.priority)
     }
