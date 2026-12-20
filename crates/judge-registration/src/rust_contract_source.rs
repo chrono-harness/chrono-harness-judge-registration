@@ -229,6 +229,25 @@ mod native {
             .unwrap_or_default()
     }
 
+    // The Verus grammar treats "exists" as the start of a quantifier even
+    // when a Rust parameter of that name is used in an expression. Only
+    // disambiguate identifier tokens. Keep byte offsets into the original
+    // text for function names, boundary digests and diagnostics.
+    fn disambiguate_exists(node: Node<'_>, source: &str, base: usize, text: &mut str) {
+        if node.kind() == "identifier" && spelling(node, source) == "exists" {
+            let next = std::iter::successors(node.next_sibling(), Node::next_sibling)
+                .find(|n| !comment(*n));
+            if !next.is_some_and(|n| spelling(n, source).starts_with('|')) {
+                let start = node.start_byte() - base;
+                text[start..start + 1].make_ascii_uppercase();
+            }
+        } else if node.kind() == "token_tree" {
+            for child in named(node) {
+                disambiguate_exists(child, source, base, text);
+            }
+        }
+    }
+
     fn parse_verus_body(
         body: Node<'_>,
         source: &str,
@@ -252,7 +271,15 @@ mod native {
             }
         };
         let block = format!("verus!{{{inner}}}");
-        let tree = parse(tree_sitter_verus::LANGUAGE.into(), &block)?;
+        let mut tree = parse(tree_sitter_verus::LANGUAGE.into(), &block)?;
+        if tree.root_node().has_error() && inner.contains("exists") {
+            let mut grammar_input = block.clone();
+            let body_text = &mut grammar_input["verus!".len()..];
+            disambiguate_exists(body, source, body.start_byte(), body_text);
+            if grammar_input != block {
+                tree = parse(tree_sitter_verus::LANGUAGE.into(), &grammar_input)?;
+            }
+        }
         verify_parse(tree.root_node(), path, offset)?;
         if !named(tree.root_node()).any(|node| node.kind() == "verus_block") {
             return Err(format!(

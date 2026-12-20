@@ -86,6 +86,31 @@ mod native {
     }
 
     #[test]
+    fn distinguishes_boolean_bindings_from_verus_quantifiers() {
+        let source = r#"verus! {
+            fn allowed(exists: bool) -> (ok: bool)
+                ensures ok == !exists,
+            { !exists }
+            proof fn witness() ensures exists|n: int| n == 0 {
+                assert(exists|n: int| n == 0) by { assert(0int == 0); }
+            }
+        }"#;
+        assert_eq!(check(source, true), Ok(()));
+        let missing = source.replace("ensures ok == !exists,", "");
+        assert!(
+            check(&missing, true)
+                .unwrap_err()
+                .contains("allowed: missing")
+        );
+        let malformed = source.replace("!exists }", "! }");
+        assert!(
+            check(&malformed, true)
+                .unwrap_err()
+                .contains("could not parse")
+        );
+    }
+
+    #[test]
     fn parses_extensional_equality_inside_verus_macro_only() {
         let source = r#"mod rules { vstd::prelude::verus! {
             fn same(a: &[u8], b: &[u8]) -> (r: bool)
