@@ -37,12 +37,14 @@ pub fn json(bytes: &[u8]) -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 07e84e8af8a192d4d1a18cf88b8da235243cdbd3c171297d4a66008963552655 Pass a checked JSON value to the caller's serde target type.
 pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     serde_json::from_value(json(bytes)?).map_err(|e| e.to_string())
 }
 
 /// Retain the exact source of an embedded document until duplicate checking.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d880f5f0716a1388e47606b3b8a964c539a374f8637ec599f8c02af1f5817397 Keep the embedded JSON bytes intact for duplicate detection in decode.
 pub(crate) fn strict_value<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -53,16 +55,19 @@ where
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 66b381e028f50ec229f8aa8a11406c544d4d00cca84ae18259a06b490fc68441 Serialize the caller's value using the registered JSON canonicalization library.
 pub fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     serde_jcs::to_vec(value).map_err(|e| e.to_string())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 251cf83e68da8442af71e35b203bb173513102f9fa2aa494ffa3910d85a64ebf Encode the SHA-256 library result as hexadecimal for input receipts.
 pub fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 720d13be8dd41f5a660d66c3d186b8551a8cd6fc958b58168f4a11b1fc1273f6 Forward canonical JSON bytes to sha256 and propagate serialization errors.
 pub fn digest<T: Serialize>(value: &T) -> Result<String, String> {
     Ok(sha256(&canonical(value)?))
 }
@@ -87,24 +92,32 @@ pub struct Delta {
     pub new_mode: Option<String>,
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub struct IndexFlag {
     pub path: String,
     pub tag: String,
 }
 
-#[cfg(not(verus_keep_ghost))]
+pub(crate) open spec fn hidden_index_tag(tag: Seq<u8>) -> bool {
+    (tag.len() == 1 && tag[0] == 83) || (tag.len() > 0 && 97 <= tag[0] <= 122)
+}
+
+pub(crate) fn check_index_tag(bytes: &[u8]) -> (hidden: bool)
+    ensures hidden == hidden_index_tag(bytes@),
+{
+    (bytes.len() == 1 && bytes[0] == b'S')
+        || (bytes.len() > 0 && b'a' <= bytes[0] && bytes[0] <= b'z')
+}
+
 impl IndexFlag {
-    pub(crate) fn hides_changes(&self) -> bool {
-        self.tag == "S"
-            || self
-                .tag
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_lowercase)
+    pub(crate) fn hides_changes(&self) -> (hidden: bool)
+        ensures hidden == hidden_index_tag(vstd::utf8::encode_utf8(self.tag@)),
+    {
+        check_index_tag(self.tag.as_str().as_bytes())
     }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -177,6 +190,7 @@ pub struct Request {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 97d87c1af3e371c7263dbb8db020c212dd54e364ead836808eae7cd4002e8e48 Exchange one JSON operation on the runner's judge-evidence-v1 stream.
 pub fn evidence<T: serde::de::DeserializeOwned>(operation: Value) -> Result<T, String> {
     Stream::with("judge-evidence-v1", None, |stream| {
         stream.exchange(&operation)
@@ -185,6 +199,7 @@ pub fn evidence<T: serde::de::DeserializeOwned>(operation: Value) -> Result<T, S
 
 /// Ask the same installed runner that launches judges to verify the fixed binding.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e21a34535847255571ec9674a8dfaae27d6226dca938aa5c7ed9e71fa0943bea Send the original binding and root to the runner for path verification.
 pub(crate) fn bound_judge_path(root: &std::path::Path, binding: &Value) -> Result<PathBuf, String> {
     Stream::with("judge-evidence-v1", Some(root), |stream| {
         stream.exchange(&json!({"operation":"bound-judge-path","binding":binding}))
@@ -193,10 +208,12 @@ pub(crate) fn bound_judge_path(root: &std::path::Path, binding: &Value) -> Resul
 
 #[cfg(not(verus_keep_ghost))]
 impl Request {
+    // verus-boundary 5aefbf7fb7d83204b01865c2a53f25033c268e88d2e0c18b6947c4370fda57bc Send the normal request to the runner's validate-request operation.
     pub fn validate(&self) -> Result<(), String> {
         evidence(json!({"operation":"validate-request", "request":self}))
     }
 
+    // verus-boundary 88bb2208c473ba5b8b41f10c788d14c50a97f8c64185d761739c12cdc43801bd Copy request and judge identities into the normal protocol response.
     pub fn response(&self, status: Status) -> Response {
         Response::new(PROTOCOL, &self.request_id, &self.judge_id, status)
     }
@@ -223,10 +240,12 @@ pub struct InitialRequest {
 
 #[cfg(not(verus_keep_ghost))]
 impl InitialRequest {
+    // verus-boundary 17a63b9e2794fe482084c6502f112d5fff02abba640c7d761fb3d011ca9dbb3c Send the initial request to the runner's validate-initial-request operation.
     pub fn validate(&self) -> Result<(), String> {
         evidence(json!({"operation":"validate-initial-request", "request":self}))
     }
 
+    // verus-boundary 440b8eee4c50efa2ab83551576ecccb3ad78d079c9ecf49379d0b15be6017ee6 Copy initial request and judge identities into the initial protocol response.
     pub fn response(&self, status: Status) -> Response {
         Response::new(INITIAL_PROTOCOL, &self.request_id, &self.judge_id, status)
     }
@@ -247,6 +266,7 @@ pub struct Response {
 
 #[cfg(not(verus_keep_ghost))]
 impl Response {
+    // verus-boundary 086eae0f8e5fac0da1673e26ddabf6f6ba71b4ab692a0be1e45baa6a1d9219d4 Initialize a protocol message with caller-supplied identities and empty result collections.
     fn new(protocol: &str, request: &str, judge: &str, status: Status) -> Self {
         Self {
             protocol: protocol.to_owned(),
@@ -259,6 +279,7 @@ impl Response {
         }
     }
 
+    // verus-boundary 83194710303abac4159f0fadb2a58ba2379e23b29247fa1b36bd21072ffd1c49 Append the supplied finding and apply the verified with_finding severity ordering.
     pub(crate) fn add_finding(&mut self, severity: Status, finding: Finding) {
         self.status = self.status.with_finding(severity);
         self.findings.push(finding);
