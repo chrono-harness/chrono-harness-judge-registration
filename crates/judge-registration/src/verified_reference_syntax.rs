@@ -23,7 +23,9 @@ impl ReferenceDeclaration for ReferenceFields {
         (self.canonical, self.before@, self.after@, self.base)
     }
 
-    fn fields(&self) -> (out: (bool, &str, &str, u8)) {
+    fn fields(&self) -> (out: (bool, &str, &str, u8))
+        ensures (out.0, out.1@, out.2@, out.3) == (self.canonical, self.before@, self.after@, self.base),
+    {
         (self.canonical, self.before.as_str(), self.after.as_str(), self.base)
     }
 }
