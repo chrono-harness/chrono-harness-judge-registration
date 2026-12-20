@@ -3113,7 +3113,6 @@ fn filemap_reads_edits_in_an_ordinary_directory() {
     fs::create_dir(dir.path().join("nested")).unwrap();
     for ignored in [
         "notes.json",
-        "filemap.json",
         "Filemap.wrong.json",
         "filemap.wrong.json.bak",
         "nested/filemap.hidden.json",
@@ -3139,6 +3138,17 @@ fn filemap_reads_edits_in_an_ordinary_directory() {
         assert_eq!(read(), json!({"files":[{"path":"appendix.md"}]}));
         fs::remove_file(fragment).unwrap();
     }
+}
+
+#[test]
+fn filemap_prefix_and_suffix_cannot_share_the_same_dot() {
+    let query = json!({"path":"FILEMAP.json","documents":{
+        "FILEMAP.json":{"files":[]},
+        "filemap.json":{"files":[{"path":"ignored.md"}]},
+        "filemap..json":{"files":[{"path":"selected.md"}]}
+    }});
+    let view = chrono_judge_registration::filemap_view(query.to_string().as_bytes()).unwrap();
+    assert_eq!(view["filemap"]["files"], json!([{"path":"selected.md"}]));
 }
 
 #[test]
