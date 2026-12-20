@@ -3,6 +3,10 @@
 use vstd::prelude::*;
 
 verus! {
+fn version_matches(line: &String, expected: &String) -> (ok: bool)
+    ensures ok == (line@ == expected@),
+{ *line == *expected }
+
 fn missing_projects(code: i32, line: &String) -> (accepted: bool)
     ensures accepted == (code == 2 && line@ == "projects collection missing"@),
 { code == 2 && *line == "projects collection missing".to_string() }
@@ -14,7 +18,7 @@ fn installed(count: usize, fields: usize, path: &String, image: &String) -> (acc
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{installed, missing_projects};
+    use super::{installed, missing_projects, version_matches};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::symlink;
@@ -68,12 +72,36 @@ mod native {
         Ok(())
     }
 
-    fn registry(binary: &Path, temp: &Path, run: &mut Run<'_>) -> Result<()> {
-        std::io::stdout().write_all(&query(
+    fn package_version(binary: &Path, tag: Option<&str>, run: &mut Run<'_>) -> Result<String> {
+        let line = String::from_utf8(query(
             run,
             Command::new(binary).arg("--version"),
             Value::Null,
         )?)?;
+        let version = match tag {
+            Some(tag) => tag
+                .strip_prefix('v')
+                .ok_or("expected release tag")?
+                .split('-')
+                .next()
+                .unwrap(),
+            None => line
+                .strip_prefix("chrono-judge-registration ")
+                .and_then(|s| s.strip_suffix('\n'))
+                .ok_or("invalid version output")?,
+        };
+        let expected = format!("chrono-judge-registration {version}\n");
+        if version.is_empty() || !version_matches(&line, &expected) {
+            return Err(format!("expected {expected:?}, received {line:?}").into());
+        }
+        Ok(version.to_owned())
+    }
+
+    fn registry(binary: &Path, temp: &Path, tag: Option<&str>, run: &mut Run<'_>) -> Result<()> {
+        println!(
+            "chrono-judge-registration {}",
+            package_version(binary, tag, run)?
+        );
         let sample = json!({"projects":[],"scripts":[{"id":"example","actions":{"verify":{"operation":"example.check","tool":"python3","argv":["check.py"]}}}]});
         let methods = query(
             run,
@@ -102,7 +130,7 @@ mod native {
         Ok(())
     }
 
-    fn binding(binary: &Path, temp: &Path, run: &mut Run<'_>) -> Result<()> {
+    fn binding(binary: &Path, temp: &Path, tag: Option<&str>, run: &mut Run<'_>) -> Result<()> {
         let request = json!({"operation":"nonartifact-paths","config":{"artifacts":[{"path":".chrono-harness/state/"}]},"paths":["src/demo.rs",".chrono-harness/state/run"]});
         let output = query(run, Command::new(binary).arg("worktree-inputs-v1"), request)?;
         observe(&output, |row| row["paths"] == json!(["src/demo.rs"]))?;
@@ -118,12 +146,7 @@ mod native {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let version = query(run, Command::new(binary).arg("--version"), Value::Null)?;
-        let version = std::str::from_utf8(&version)?
-            .trim_end_matches('\n')
-            .rsplit(' ')
-            .next()
-            .unwrap();
+        let version = package_version(binary, tag, run)?;
         let request = json!({"operation":"bound-judge-path","binding":{"id":"initial-registration","executable":executable,
             "version":version,"sha256":digest,"argv":["--protocol","chrono-initial-judge/v1"],"selector":"every-initial","after":[],"modes":["inventory"]}});
         let out = query(
@@ -156,6 +179,11 @@ mod native {
     }
 
     pub fn run() -> Result<()> {
+        let tag = match env::var("GITHUB_EVENT_NAME")?.as_str() {
+            "push" => Some(env::var("GITHUB_REF_NAME")?),
+            "pull_request" => None,
+            _ => return Err("expected tag push or pull request".into()),
+        };
         let temp = PathBuf::from(env::var("RUNNER_TEMP")?);
         let dist = temp.join("dist");
         let package = dist.join(format!(
@@ -166,12 +194,12 @@ mod native {
             Some("build") => {
                 let binary = PathBuf::from(env::var("CARGO_TARGET_DIR")?)
                     .join("release/chrono-judge-registration");
-                registry(&binary, &temp, &mut execute)?;
+                registry(&binary, &temp, tag.as_deref(), &mut execute)?;
                 fs::create_dir(dist)?;
                 fs::copy(binary, package)?;
                 Ok(())
             }
-            Some("binding") => binding(&package, &temp, &mut execute),
+            Some("binding") => binding(&package, &temp, tag.as_deref(), &mut execute),
             _ => Err("expected build or binding".into()),
         }
     }
@@ -179,6 +207,28 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn mismatched_version_stops_before_any_other_query() {
+            for tag in ["v0.1.62", "v0.1.62-alpha.2"] {
+                let d = tempfile::tempdir().unwrap();
+                let result = registry(
+                    Path::new("/judge"),
+                    d.path(),
+                    Some(tag),
+                    &mut |cmd, data| {
+                        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--version"]);
+                        assert!(data.is_empty());
+                        Ok((0, b"chrono-judge-registration 0.1.61\n".to_vec(), vec![]))
+                    },
+                );
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("0.1.62") && error.contains("0.1.61"),
+                    "{error}"
+                );
+            }
+        }
+
         #[test]
         fn rejected_collection_must_keep_diagnostic_and_exit() {
             for (code, msg, ok) in [
@@ -188,29 +238,34 @@ mod native {
             ] {
                 let d = tempfile::tempdir().unwrap();
                 let mut commands = vec![];
-                let res = registry(Path::new("/judge"), d.path(), &mut |cmd, data| {
-                    assert_eq!(cmd.get_program(), "/judge");
-                    let op = cmd.get_args().next().unwrap().to_str().unwrap();
-                    commands.push(op.to_owned());
-                    if data == b"{}\n" {
-                        return Ok((code, vec![], msg.as_bytes().to_vec()));
-                    }
-                    if op == "--version" {
-                        assert!(data.is_empty());
-                        return Ok((0, vec![], vec![]));
-                    }
-                    let input: Value = serde_json::from_slice(data)?;
-                    assert_eq!(input["scripts"][0]["actions"]["verify"]["tool"], "python3");
-                    Ok((
-                        0,
-                        if op == "test-owners" {
-                            b"{}".to_vec()
-                        } else {
-                            br#"{"example.check":[{"owner":"script:example","operation":"example.check","tool":"python3","argv":["check.py"]}]}"#.to_vec()
-                        },
-                        vec![],
-                    ))
-                });
+                let res = registry(
+                    Path::new("/judge"),
+                    d.path(),
+                    Some("v1.2.3-alpha.1"),
+                    &mut |cmd, data| {
+                        assert_eq!(cmd.get_program(), "/judge");
+                        let op = cmd.get_args().next().unwrap().to_str().unwrap();
+                        commands.push(op.to_owned());
+                        if data == b"{}\n" {
+                            return Ok((code, vec![], msg.as_bytes().to_vec()));
+                        }
+                        if op == "--version" {
+                            assert!(data.is_empty());
+                            return Ok((0, b"chrono-judge-registration 1.2.3\n".to_vec(), vec![]));
+                        }
+                        let input: Value = serde_json::from_slice(data)?;
+                        assert_eq!(input["scripts"][0]["actions"]["verify"]["tool"], "python3");
+                        Ok((
+                            0,
+                            if op == "test-owners" {
+                                b"{}".to_vec()
+                            } else {
+                                br#"{"example.check":[{"owner":"script:example","operation":"example.check","tool":"python3","argv":["check.py"]}]}"#.to_vec()
+                            },
+                            vec![],
+                        ))
+                    },
+                );
                 assert_eq!(
                     commands,
                     [
@@ -235,7 +290,7 @@ mod native {
                 let binary = tmp.path().join("chrono-judge-registration-test");
                 fs::write(&binary, b"abc")?;
                 let mut calls = 0;
-                let result = binding(&binary, tmp.path(), &mut |cmd, input| {
+                let result = binding(&binary, tmp.path(), Some("v1.2.3"), &mut |cmd, input| {
                     calls += 1;
                     let op = cmd.get_args().next().unwrap().to_str().unwrap();
                     let bytes = match op {
