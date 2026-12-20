@@ -4927,6 +4927,22 @@ fn v4_tool_requirements_name_a_feature_and_a_consumer_of_that_tool() {
         {"consumer":"script.s","feature":"mapfile","minimum":"4.0.0"}
     ]);
     load(&docs).unwrap();
+    let mut duplicate = docs.clone();
+    duplicate.get_mut(support::PROJECTS).unwrap()["scripts"][1]["actions"]["execute"]["operation"] =
+        json!("script.s");
+    let error = load(&duplicate).err().unwrap();
+    assert!(
+        error.contains("version consumer script.s does not name a unique action"),
+        "{error}"
+    );
+    let mut wrong = docs.clone();
+    wrong.get_mut(support::CONFIG).unwrap()["tools"][0]["version_requirements"][0]["consumer"] =
+        json!("prepare.check.ci");
+    let error = load(&wrong).err().unwrap();
+    assert!(
+        error.contains("version consumer prepare.check.ci does not name a unique action"),
+        "{error}"
+    );
     for (field, value) in [
         ("consumer", "unregistered"),
         ("consumer", "facts_git"),
