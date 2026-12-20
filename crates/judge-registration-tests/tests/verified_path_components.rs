@@ -295,6 +295,11 @@ fn full_context_requires_fixed_identities_operation_and_supported_mode() {
     expect(!context_mode_matches(true, Some("check")));
     expect(!context_mode_matches(true, None));
     expect(admit_push_preparation(true, true, true, true, true));
+    expect(registration::admit_registered_push(true, true, true, true));
+    expect(!registration::admit_registered_push(false, true, true, true));
+    expect(!registration::admit_registered_push(true, false, true, true));
+    expect(!registration::admit_registered_push(true, true, false, true));
+    expect(!registration::admit_registered_push(true, true, true, false));
     expect(!admit_push_preparation(false, true, true, true, true));
     expect(!admit_push_preparation(true, false, true, true, true));
     expect(!admit_push_preparation(true, true, false, true, true));

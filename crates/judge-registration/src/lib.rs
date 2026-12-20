@@ -234,6 +234,13 @@ pub(crate) fn admit_push_preparation(
     scope_matches && context_matches && report_matches && detection_matches && event_matches
 }
 
+pub(crate) fn admit_registered_push(provider: bool, listed: bool, report: bool, detection: bool)
+    -> (accepted: bool)
+    ensures accepted == (provider && listed && report && detection),
+{
+    provider && listed && report && detection
+}
+
 pub fn admitted_registration<T>(passed: bool, completed: bool, output: T)
     -> (admitted: Option<T>)
     ensures admitted == if passed && completed { Some(output) } else { None },
@@ -255,9 +262,66 @@ fn validate_context_time(value: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Resolve an additional push target only from the fixed candidate's native CI provider.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 9325901395b01e4352aabfb4addf4785cd0dc07a00039cc8bf8c846fa07a75ac Read the candidate provider through bound Git and supply its push list and both raw byte digest comparisons to admit_registered_push.
+pub fn registered_push_ref(
+    config: &Value,
+    workflow: &Value,
+    report: &Value,
+    reference: &str,
+    read: impl FnOnce(&str) -> Result<Vec<u8>>,
+) -> Result<bool> {
+    let Some(target) = reference.strip_prefix("refs/heads/") else {
+        return Ok(false);
+    };
+    if target == schema::string(&workflow["target_branch"])? {
+        return Ok(true);
+    }
+    let prefix = schema::string(&workflow["integration_prefix"])?;
+    if prefix.is_empty() || !target.strip_prefix(prefix).is_some_and(|s| !s.is_empty()) {
+        return Ok(false);
+    }
+    let ci = &config["canonical_check"]["inputs"]["ci"];
+    let Some(argv) = ci["argv"].as_array() else {
+        return Ok(false);
+    };
+    if ci["operation"] != "prepare.check.ci"
+        || ci["tool"] != "chrono-ci"
+        || argv.first().and_then(Value::as_str) != Some("check-inputs")
+        || argv.get(1).and_then(Value::as_str) != Some("--config")
+        || argv.iter().skip(3).any(|arg| arg == "--config")
+    {
+        return Ok(false);
+    }
+    let path = argv
+        .get(2)
+        .and_then(Value::as_str)
+        .ok_or("missing CI provider path")?;
+    schema::literal_path(path)?;
+    let bytes = read(path)?;
+    let digest = sha256(&bytes);
+    let provider: Value = wire::decode(&bytes)?;
+    let collection = &provider["collection"];
+    Ok(admit_registered_push(
+        provider["schema"] == "chrono-github-units/v2"
+            && collection["schema"] == "chrono-github-ci/v4",
+        collection["push_branches"]
+            .as_array()
+            .is_some_and(|branches| branches.iter().any(|branch| branch == target)),
+        report["provider_sha256"] == digest,
+        report["detection"]["provider_sha256"] == digest,
+    ))
+}
+
 /// Read the two originals through the retained-artifacts protocol.
 #[cfg(not(verus_keep_ghost))]
-fn validate_native_push(req: &Request, target: &str) -> Result<()> {
+fn validate_native_push(
+    req: &Request,
+    reader: &historical_git::InstalledGit<'_>,
+    config: &Value,
+    workflow: &Value,
+) -> Result<()> {
     let preparation = &req.observations["preparation"]["result"];
     let evidence = &preparation["evidence"];
     let base = req.base.commit.as_str();
@@ -306,7 +370,13 @@ fn validate_native_push(req: &Request, target: &str) -> Result<()> {
         detection["schema"] == "chrono-ci-detection/v2" && matches_range(detection);
     let repository = schema::string(&detection["repository"])?;
     let event_matches = payload["repository"]["full_name"] == repository
-        && payload["ref"] == format!("refs/heads/{target}")
+        && registered_push_ref(
+            config,
+            workflow,
+            &report,
+            schema::string(&payload["ref"])?,
+            |path| reader.blob(&req.candidate.root, candidate, path),
+        )?
         && payload["before"] == base
         && payload["after"] == candidate
         && payload["created"] == false
@@ -727,7 +797,7 @@ fn evaluate(
         let config = &cv[&candidate_identity.effective_path];
         let workflow_path = schema::string(&config["registries"]["workflow"])?;
         let workflow = cv.get(workflow_path).ok_or("missing candidate workflow")?;
-        validate_native_push(req, schema::string(&workflow["target_branch"])?)?;
+        validate_native_push(req, reader, config, workflow)?;
     } else {
         if !context_mode_matches(context_v2, context["run_kind"].as_str()) {
             return Err("context v2 requires integration/delivery run_kind".into());

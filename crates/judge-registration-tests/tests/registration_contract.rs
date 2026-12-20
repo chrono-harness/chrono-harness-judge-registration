@@ -1818,6 +1818,53 @@ fn configure_unit(h: &mut Host) {
 }
 
 #[test]
+fn native_push_targets_require_exact_candidate_registration() {
+    use chrono_judge_registration::{registered_push_ref, wire::sha256};
+    let workflow = json!({"target_branch":"dev","integration_prefix":"integration-"});
+    let config = json!({"canonical_check":{"inputs":{"ci":{"operation":"prepare.check.ci",
+        "tool":"chrono-ci","argv":["check-inputs","--config",".chrono-harness/ci/github.json"]}}}});
+    let provider = json!({"schema":"chrono-github-units/v2","collection":{
+        "schema":"chrono-github-ci/v4","push_branches":["integration-checks","integration-","other"],
+        "pull_request_branches":["integration-pr"]}});
+    let bytes = serde_json::to_vec(&provider).unwrap();
+    let digest = sha256(&bytes);
+    let report = json!({"provider_sha256":digest,"detection":{"provider_sha256":digest}});
+    let admit = |cfg: &Value, report: &Value, target: &str| {
+        registered_push_ref(cfg, &workflow, report, target, |path| {
+            assert_eq!(path, ".chrono-harness/ci/github.json");
+            Ok(bytes.clone())
+        })
+        .unwrap()
+    };
+    let target = "refs/heads/integration-checks";
+    assert!(admit(&Value::Null, &Value::Null, "refs/heads/dev"));
+    assert!(admit(&config, &report, target));
+    for reference in [
+        "refs/tags/integration-checks",
+        "refs/heads/integration-",
+        "refs/heads/integration-pr",
+        "refs/heads/integration-checks-2",
+        "refs/heads/other",
+    ] {
+        assert!(!admit(&config, &report, reference));
+    }
+    for field in ["/provider_sha256", "/detection/provider_sha256"] {
+        let mut wrong = report.clone();
+        *wrong.pointer_mut(field).unwrap() = json!("0".repeat(64));
+        assert!(!admit(&config, &wrong, target));
+    }
+    let mut wrong = config.clone();
+    wrong["canonical_check"]["inputs"]["ci"]["argv"][0] = json!("generate");
+    assert!(!admit(&wrong, &report, target));
+    assert!(
+        registered_push_ref(&config, &workflow, &report, target, |_| Err(
+            "missing provider".into()
+        ))
+        .is_err()
+    );
+}
+
+#[test]
 fn registration_checks_native_push_preparation_for_unit_and_collection() {
     let mut h = Host::new();
     configure_unit(&mut h);
