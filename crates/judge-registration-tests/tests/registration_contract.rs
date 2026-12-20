@@ -372,9 +372,9 @@ fn execution_reports_bound_names_sizes_and_shared_assignments() {
     }
     for name in ["AZ.a_z-09", "", "bad name", "a/b", "aé"] {
         let mut units = original.clone();
-        let table = units["units"].as_object_mut().unwrap();
-        let item = table.remove("one").unwrap();
-        table.insert(name.into(), item);
+        units["units"][name] = json!({
+            "tests": [], "report_path": ".chrono-harness/state/third.json"
+        });
         let error = check(units);
         assert_eq!(error.is_none(), name == "AZ.a_z-09", "{name}: {error:?}");
     }
