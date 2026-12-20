@@ -7,6 +7,22 @@ use vstd::prelude::*;
 verus! {
 pub(crate) enum InputValidation { Collection, Live }
 
+impl InputValidation {
+    pub(crate) fn validate<T, C, L>(self, collect: C, live: L) -> (out: T)
+        where C: FnOnce() -> T, L: FnOnce() -> T,
+        requires match self {
+            Self::Collection => collect.requires(()),
+            Self::Live => live.requires(()),
+        },
+        ensures match self {
+            Self::Collection => collect.ensures((), out),
+            Self::Live => live.ensures((), out),
+        },
+    {
+        match self { Self::Collection => collect(), Self::Live => live() }
+    }
+}
+
 /// Routes also bind the request context before deciding how to validate retained inputs.
 pub(crate) fn input_validation(bound: bool, context: Option<&str>, expected: &str, collect: bool)
     -> (decision: Result<InputValidation, &'static str>)
@@ -35,6 +51,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, io::Read};
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dc5907e423f15acd867cc78a0feb4806c84d06e7e8e28d6cf1ec2abe1466390f Serialize the admitted config, FILEMAP and projects for the route planner.
 pub(crate) fn endpoint(r: &Registrations) -> Value {
     json!({"config":r.config(), "filemap":r.filemap(), "projects":r.projects()})
 }
@@ -67,6 +84,7 @@ struct Inputs {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2d769e76dd13e5ed54c37626e4d5c4f32b7fec1e4ac09225e8830935dd9c06df Decode the bound request and supply the native validators to InputValidation::validate.
 pub fn effective_inputs(input: impl Read) -> Result<Value, String> {
     let Inputs {
         request,
@@ -82,11 +100,9 @@ pub fn effective_inputs(input: impl Read) -> Result<Value, String> {
     )?;
     let (old, current) =
         transition::load_checkout_view(&request.candidate.root, &view, &request.config_path)?;
-    let effective = match validation {
-        InputValidation::Collection => {
-            inputs::validate_collection(&request, &old, &current, &selected)?
-        }
-        InputValidation::Live => inputs::validate(&request, &old, &current)?,
-    };
+    let effective = validation.validate(
+        || inputs::validate_collection(&request, &old, &current, &selected),
+        || inputs::validate(&request, &old, &current),
+    )?;
     Ok(json!({"request_id":request.request_id,"effective_inputs":effective}))
 }
