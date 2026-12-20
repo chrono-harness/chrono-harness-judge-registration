@@ -6,6 +6,30 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn required_string(value: Option<&str>) -> (result: std::result::Result<&str, String>)
+    ensures
+        result.is_ok() == (value matches Some(s) && s@.len() > 0),
+        result matches Ok(s) ==> value == Some(s),
+        result matches Err(message) ==> message@ == "expected nonempty string"@,
+{
+    match value {
+        Some(text) if !text.is_empty() => Ok(text),
+        _ => Err("expected nonempty string".to_string()),
+    }
+}
+
+fn nullable_digest(null: bool, text: Option<&str>) -> (result: std::result::Result<(), String>)
+    ensures
+        result.is_ok() == (null || (text matches Some(s) && super::wire::digest_text(s@))),
+        result matches Err(message) ==> message@ == "invalid SHA-256"@,
+{
+    if null || matches!(text, Some(s) if super::wire::is_digest(s)) {
+        Ok(())
+    } else {
+        Err("invalid SHA-256".to_string())
+    }
+}
+
 pub(crate) fn project_registry_languages(version: Option<u64>)
     -> (out: std::result::Result<bool, &'static str>)
     ensures match version {
@@ -250,10 +274,9 @@ pub fn object<'a>(
         .map_err(|error| object_error_parts(error).concat())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 826040f5642915a787c29ea44b710d0c0e7db4f7f9763440f701b1f696e4f56f serde_json borrows an optional string for the verified nonempty value check.
 pub fn string(v: &Value) -> Result<&str> {
-    v.as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("expected nonempty string".into())
+    required_string(v.as_str())
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn array(v: &Value) -> Result<&Vec<Value>> {
@@ -331,12 +354,9 @@ fn paths(v: &Value) -> Result {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0100ab6e0dc859acd423ec3487dc7e224f3e0ce05b513237a0ecf0ecdab0733d serde_json supplies the null flag and borrowed text to the verified digest check.
 fn hash(v: &Value) -> Result {
-    if v.is_null() || v.as_str().is_some_and(wire::is_digest) {
-        Ok(())
-    } else {
-        Err("invalid SHA-256".into())
-    }
+    nullable_digest(v.is_null(), v.as_str())
 }
 #[cfg(not(verus_keep_ghost))]
 fn number(v: &Value) -> Result {
