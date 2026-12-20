@@ -292,6 +292,38 @@ pub fn second(x: bool) -> (matches: bool) ensures matches == x, {
     }
 
     #[test]
+    fn inventories_only_explicit_standard_thread_local_data() {
+        let source = r#"#[cfg(not(verus_keep_ghost))]
+::std::thread_local! {
+    static VALUE: std::cell::Cell<u8> = std::cell::Cell::new(0);
+    static NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}"#;
+        assert_eq!(check(source, true), Ok(()));
+        let missing = format!("{source}\nfn outside() {{}}");
+        let errors = check(&missing, true).unwrap_err();
+        assert!(
+            errors.contains("src/example.rs:6: outside: missing"),
+            "{errors}"
+        );
+        for opaque in [
+            "::std::thread_local! {}".to_string(),
+            "::std::thread_local! { static VALUE: u8; }".to_string(),
+            source.replace("new(0)", "new({ mod hidden; 0 })"),
+            source.replace("new(0)", "new((|| 0)())"),
+            source.replace("::std::", ""),
+            source.replace("::std::", "other::"),
+            source.replace("new(0)", "new({ fn hidden() -> u8 { 0 } hidden() })"),
+            source.replace("new(0)", "new(other!())"),
+            source.replace("new(0)", "new(+)"),
+            source.replace("static VALUE", "const VALUE"),
+            source.replace("static VALUE", "fn hidden() {} static VALUE"),
+        ] {
+            let error = check(&opaque, true).unwrap_err();
+            assert!(error.contains("cannot enumerate"), "{opaque}: {error}");
+        }
+    }
+
+    #[test]
     fn refuses_unenumerable_sources_and_ambiguous_names() {
         for source in [
             "fn e(",
