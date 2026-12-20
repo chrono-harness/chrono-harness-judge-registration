@@ -322,9 +322,8 @@ fn git_metadata_cannot_be_registered_as_a_host_file_or_external_input() {
     assert!(Registrations::load(&values, support::CONFIG).is_ok());
 }
 
-#[test]
-fn execution_report_registration_preserves_path_boundaries() {
-    use chrono_judge_registration::Registrations;
+#[cfg(not(verus_keep_ghost))]
+fn report_documents() -> support::Values {
     let mut values = support::values();
     let config = values.get_mut(support::CONFIG).unwrap();
     config["schema_version"] = json!(3);
@@ -344,6 +343,57 @@ fn execution_report_registration_preserves_path_boundaries() {
         "collection_limits":{"manifest_bytes":1024,"report_bytes":1024},
         "report_path":".chrono-harness/state/collected.json"
     });
+    values
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn execution_reports_bound_names_sizes_and_shared_assignments() {
+    use chrono_judge_registration::Registrations;
+    let values = report_documents();
+    let check = |units: Value| {
+        let mut candidate = values.clone();
+        candidate.get_mut(support::CONFIG).unwrap()["execution_units"] = units;
+        Registrations::load(&candidate, support::CONFIG).err()
+    };
+    let original = &values[support::CONFIG]["execution_units"];
+    for key in ["manifest_bytes", "report_bytes"] {
+        for size in [1, 67_108_864] {
+            let mut units = original.clone();
+            units["collection_limits"][key] = json!(size);
+            assert_eq!(check(units), None);
+        }
+        for size in [json!(0), json!(67_108_865), json!("1")] {
+            let mut units = original.clone();
+            units["collection_limits"][key] = size;
+            let error = check(units).unwrap();
+            assert!(error.contains(key), "{error}");
+        }
+    }
+    for name in ["AZ.a_z-09", "", "bad name", "a/b", "aé"] {
+        let mut units = original.clone();
+        let table = units["units"].as_object_mut().unwrap();
+        let item = table.remove("one").unwrap();
+        table.insert(name.into(), item);
+        let error = check(units);
+        assert_eq!(error.is_none(), name == "AZ.a_z-09", "{name}: {error:?}");
+    }
+    for owners in [json!(["one"]), json!(["one", 2]), json!(["one", "two"])] {
+        let mut units = original.clone();
+        units["shared_operations"]["test.t"] = owners.clone();
+        let error = check(units);
+        assert_eq!(
+            error.is_none(),
+            owners == json!(["one", "two"]),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn execution_report_registration_preserves_path_boundaries() {
+    use chrono_judge_registration::Registrations;
+    let values = report_documents();
     for (collection, one, two, accepted) in [
         ("collected.json", "one.json", "two.json", true),
         ("collected.json", "unit", "unit-other", true),
