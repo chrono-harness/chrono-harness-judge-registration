@@ -250,7 +250,9 @@ mod native {
                 let (digest, length) = inputs::observe_file(&path)?
                     .ok_or_else(|| format!("missing SDK input: {}", path.display()))?;
                 alias.resolve(&location)?;
-                if input["sha256"].as_str() != Some(digest.as_str()) {
+                if config["schema_version"] != 5
+                    && input["sha256"].as_str() != Some(digest.as_str())
+                {
                     return Err(format!("SDK input digest differs: {}", path.display()));
                 }
                 Ok((serde_json::json!(alias), (digest, length)))
@@ -295,7 +297,7 @@ mod native {
         }
         let identity = inputs::observe_file(&path)?
             .ok_or_else(|| format!("missing Xcode tool: {}", path.display()))?;
-        if input["sha256"] != identity.0 {
+        if config["schema_version"] != 5 && input["sha256"] != identity.0 {
             return Err(format!("Xcode tool digest differs: {}", path.display()));
         }
         Ok((path, identity))

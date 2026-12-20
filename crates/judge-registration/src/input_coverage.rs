@@ -373,7 +373,7 @@ pub(crate) fn apply_project_declarations(
     }
     let version = config["schema_version"].as_u64();
     let closure = &mut config["input_closure"];
-    if version != Some(4) || closure["scope"] != "selected-tests" {
+    if !matches!(version, Some(4 | 5)) || closure["scope"] != "selected-tests" {
         return Err(format!(
             "{}#/test_input_closure requires selected-tests on the effective v4 config",
             declarations[0].0

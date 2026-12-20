@@ -96,17 +96,11 @@ fn migration_version(declaration: &Value, operation: &str, tool: &Tool) -> Resul
     let reject = |reason: &str| {
         format!(
             "E_TOOL_BINDING: migration {reason}; observation={}",
-            value!({"tool_id":declaration["id"],"expected_version":declaration["expected_version"],"tool":tool})
+            value!({"tool_id":declaration["id"],"tool":tool})
         )
     };
     if probe.exit_code != 0 || probe.failure.is_some() {
         return Err(reject("version probe failed"));
-    }
-    if declaration["expected_version"]
-        .as_str()
-        .is_some_and(|expected| expected != probe.stdout.trim_end())
-    {
-        return Err(reject("version mismatch"));
     }
     if let Some(requirements) = declaration.get("version_requirements") {
         crate::schema::validate_tool_version(requirements, &[operation], &probe.stdout)
@@ -754,7 +748,7 @@ fn read_retained_conversion(
                 || original.candidate.tree != req.candidate.tree
                 || original.registries.digest != req.registries.digest
                 || original.context.sha256 != req.context.sha256
-                || original.runner.sha256 != req.runner.sha256
+                || !wire::is_digest(&original.runner.sha256)
                 || original.scope
                     != Some(crate::wire::Scope::Unit {
                         unit: input.unit.clone(),
@@ -762,15 +756,8 @@ fn read_retained_conversion(
                 || original.observations["registry_bindings"]
                     != req.observations["registry_bindings"]
                 || process.stdin_sha256 != wire::digest(&original)?
-                || process.sha256
-                    != r.judges()["judges"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .find(|j| j["id"] == "registration")
-                        .ok_or("registration binding")?["sha256"]
-                        .as_str()
-                        .ok_or("registration pin")?
+                || !wire::is_digest(&process.sha256)
+                || record["judge_version_process"]["sha256"] != process.sha256
                 || !observed.stdout_matches
                 || c["process"]["cwd"] != serde_json::to_value(&original.candidate.root).unwrap()
             {
@@ -950,9 +937,7 @@ fn interpret_mode<'a>(
         .iter()
         .find(|t| t["id"] == method.tool)
         .ok_or("migration tool missing")?;
-    if new.config()["schema_version"] != 4 && t["expected_version"].is_null() {
-        return Err("E_TOOL_BINDING: migration tool requires a declared version".into());
-    }
+    new.require_versions(false)?;
     let argv: Vec<String> =
         serde_json::from_value(t["version_argv"].clone()).map_err(|e| e.to_string())?;
     let reader = get_reader()?;
@@ -990,7 +975,7 @@ fn interpret_mode<'a>(
             .any(|i| {
                 Path::new(i["location"].as_str().unwrap()).is_absolute()
                     && i["location"].as_str() == tool.path.to_str()
-                    && i["sha256"] == tool.sha256
+                    && i["presence"] == "present"
             });
         let candidate_file = tool
             .path

@@ -322,7 +322,9 @@ fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
                     .map_err(|e| e.to_string())?
                     .join(field(binding, "executable")?);
                 let image = fs::canonicalize(path).map_err(|e| e.to_string())?;
-                if binding["sha256"] != wire::sha256(&fs::read(&image).map_err(|e| e.to_string())?)
+                if binding.get("sha256").is_some()
+                    && binding["sha256"]
+                        != wire::sha256(&fs::read(&image).map_err(|e| e.to_string())?)
                 {
                     return Err("fixture: judge digest differs".into());
                 }
@@ -372,11 +374,13 @@ fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
             "validate-git-declaration" if query["config"]["facts_git"]["tool"].is_string() => {
                 Ok(Value::Null)
             }
-            "validate-preparation-declaration" if query["config"]["schema_version"] == 4 => {
+            "validate-preparation-declaration"
+                if matches!(query["config"]["schema_version"].as_u64(), Some(4 | 5)) =>
+            {
                 Ok(Value::Null)
             }
             "validate-initial-profile"
-                if query["profile"]["schema"] == "chrono-initial-check/v1" =>
+                if query["profile"]["schema"] == "chrono-initial-check/v2" =>
             {
                 Ok(Value::Null)
             }
@@ -426,7 +430,7 @@ fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
                 let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
                 let target = &query["documents"][entry.as_str().unwrap()]["platforms"][&platform];
                 Ok(
-                    json!({"entry_path":entry,"effective_path":target,"selection":{"path":entry,"platform":platform,"config_path":target}}),
+                    json!({"entry_path":entry,"effective_path":target,"selection":{"schema":"chrono-registry-selection/v1","path":entry,"platform":platform,"config_path":target}}),
                 )
             }
             "artifact-directories" => Ok(json!(
@@ -583,6 +587,13 @@ fn main() -> ExitCode {
             }
         }
         [op] if op == "record-command-v1" => record_classification(),
+        [op] if op == "check-unit-assignments-v1" => {
+            let query: Value = serde_json::from_reader(std::io::stdin()).unwrap();
+            assert_eq!(query["plans"], json!({}));
+            assert_eq!(query["execution_units"]["units"]["one"]["tests"], json!([]));
+            println!("null");
+            Ok(())
+        }
         [op] if op == "tool-version-v1" => version_contract(),
         [op] if op == "observed-tool-v1" => migration_tool(),
         [op] if op == "compiler-output-v1" => compiler_fixture(),

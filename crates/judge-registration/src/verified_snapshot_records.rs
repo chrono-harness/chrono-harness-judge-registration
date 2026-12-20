@@ -72,7 +72,14 @@ fn valid_blob_digest(bytes: &[u8]) -> (valid: bool)
     true
 }
 
-/// Only an explicitly present, pinned program in the host bin can use a final symlink.
+/// Directory containment is checked separately on the resolved target.
+pub fn installed_program_link(present:bool, host_bin:bool, registered_program:bool) -> (allowed:bool)
+    ensures allowed == (present && host_bin && registered_program),
+{
+    present && host_bin && registered_program
+}
+
+/// Legacy snapshot eligibility.
 pub fn installed_input_pin(
     digest: Option<&str>, present: bool, host_bin: bool, registered_program: bool,
 ) -> (pin: Option<&str>)
@@ -80,7 +87,7 @@ pub fn installed_input_pin(
         digest
     } else { None },
 {
-    if !present || !host_bin || !registered_program { return None; }
+    if !installed_program_link(present,host_bin,registered_program) { return None; }
     match digest {
         Some(digest) if valid_blob_digest(digest.as_bytes()) => Some(digest),
         _ => None,

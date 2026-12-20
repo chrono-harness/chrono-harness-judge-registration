@@ -771,10 +771,10 @@ fn retained_input_duplicates_check_each_descriptor_and_refresh_on_each_validatio
     fs::write(&live, original).unwrap();
     fs::write(root.join(blob), original).unwrap();
     let config = values.get_mut(config_path).unwrap();
-    config["environment"] = json!({"inherit":[],"values":{},"inputs":[{"id":"data","location":live,"sha256":sha256(original)}]});
+    config["environment"] = json!({"inherit":[],"values":{},"inputs":[{"id":"data","location":live,"presence":"present"}]});
     let digest = wire::digest(config).unwrap();
     let r = Registrations::load(&values, config_path).unwrap();
-    let snapshot = |commit: &str| json!({"schema":"chrono-input-snapshot/v1","commit":commit,"config_path":config_path,"config_digest":digest,"environment":{},"files":{"data":{"blob":blob,"sha256":sha256(original),"length":original.len()}}});
+    let snapshot = |commit: &str| json!({"schema":"chrono-input-snapshot/v2","commit":commit,"config_path":config_path,"config_digest":digest,"environment":{},"files":{"data":{"blob":blob,"sha256":sha256(original),"length":original.len()}}});
     let req: wire::Request = serde_json::from_value(json!({
         "protocol":"chrono-judge/v1","request_id":"","judge_id":"registration","mode":"evaluate",
         "base":{"commit":h.base,"tree":"c".repeat(40),"root":root},
@@ -991,18 +991,20 @@ impl Host {
         }
         let c = values.get_mut("config").unwrap();
         c["enforcement"] = "enabled".into();
-        c["runner"]["sha256"] =
-            sha256(&fs::read(root.join(".chrono-harness/bin/chrono-harness")).unwrap()).into();
-        c["input_closure"] = json!({"status":"declared-complete","unresolved":[]});
-        c["tools"] = json!([]);
+        c["schema_version"] = json!(5);
+        c["runner"] = json!({"path":".chrono-harness/bin/chrono-harness"});
+        c["facts_git"] = json!({"tool":"git"});
+        c["canonical_check"] = current_documents()[support::CONFIG]["canonical_check"].clone();
+        c["input_closure"] = json!({"status":"declared-complete","unresolved":[],"bindings":[{"id":"read","consumer":"judge:registration","kind":"git-facts","inputs":["tool:git","tool:sh"]}]});
+        c["tools"] = current_documents()[support::CONFIG]["tools"].clone();
         c["semantic_fields"] = json!([]);
-        c["environment"] = json!({"inherit":["PATH"],"values":{},"inputs":[]});
+        c["environment"] = json!({"inherit":[],"values":{},"inputs":[]});
         c["artifacts"] = json!([{"path":".chrono-harness/bin/","owner":"repository","kind":"executable","tracked":false},{"path":".chrono-harness/state/","owner":"repository","kind":"evidence","tracked":false}]);
         let j = values.get_mut("judges").unwrap();
         let mut reg = j["judges"][0].clone();
-        reg["sha256"] =
-            sha256(&fs::read(root.join(".chrono-harness/bin/chrono-judge-registration")).unwrap())
-                .into();
+        j["schema_version"] = json!(2);
+        reg.as_object_mut().unwrap().remove("sha256");
+        reg.as_object_mut().unwrap().remove("version");
         j["judges"] = json!([reg]);
         j["migration_validator"] = "registration".into();
         let p = values.get_mut("projects").unwrap();
@@ -1019,7 +1021,10 @@ impl Host {
             file(".chrono-harness/FILEMAP.json"),
             file(".chrono-harness/workflow.json")
         ]);
-        m["project_edges"] = json!([]);
+        m["project_edges"] = json!([
+            {"from":"tool:git","kind":"runtime-input","to":"judge:registration"},
+            {"from":"tool:sh","kind":"runtime-input","to":"judge:registration"}
+        ]);
         m["test_costs"] = json!([]);
         let w = values.get_mut("workflow").unwrap();
         w["stability"] = json!([]);
@@ -1086,8 +1091,24 @@ fn initial_host() -> Host {
             serde_json::from_slice(&fs::read(h.root().join(&path)).unwrap()).unwrap();
         v["status"] = json!("proposed");
         if name == "config" {
+            let current = current_documents();
+            for key in [
+                "schema_version",
+                "runner",
+                "canonical_check",
+                "facts_git",
+                "tools",
+            ] {
+                v[key] = current[support::CONFIG][key].clone();
+            }
             v["enforcement"] = json!("not-implemented");
             v["input_closure"] = json!({"status":"incomplete","unresolved":["toolchain"]});
+        }
+        if name == "judges" {
+            v["schema_version"] = json!(2);
+            for key in ["version", "sha256"] {
+                v["judges"][0].as_object_mut().unwrap().remove(key);
+            }
         }
         if name == "FILEMAP" {
             v["files"].as_array_mut().unwrap().extend([
@@ -1097,17 +1118,13 @@ fn initial_host() -> Host {
         }
         write(h.root(), &path, &v);
     }
-    let binary = h
-        .root()
-        .join(".chrono-harness/bin/chrono-judge-registration");
     write(
         h.root(),
         ".chrono-harness/initial.json",
         &json!({
-            "schema":"chrono-initial-check/v1", "host_config":".chrono-harness/config.json",
+            "schema":"chrono-initial-check/v2", "host_config":".chrono-harness/config.json",
             "timeout_seconds":30, "stdout_limit_bytes":1048576,
             "judges":[{"id":"initial-registration","executable":".chrono-harness/bin/chrono-judge-registration",
-                "sha256":sha256(&fs::read(binary).unwrap()),"version":fixture_registries()["judges"]["judges"][0]["version"],
                 "argv":["--protocol","chrono-initial-judge/v1"],"selector":"every-initial","after":[],"modes":["inventory"]}]
         }),
     );
@@ -1219,7 +1236,7 @@ fn initial_inventory_rejects_dirty_hidden_and_wrong_checkouts() {
 }
 
 #[test]
-fn initial_inventory_reads_its_pinned_installed_image() {
+fn initial_inventory_resolves_its_installed_image() {
     let host = initial_host();
     let installed = TempDir::new().unwrap();
     let name = "chrono-judge-registration";
@@ -1256,23 +1273,13 @@ fn selected_initial_inventory_keeps_entry_identity_and_runs_the_effective_policy
     let selector = ".chrono-harness/platforms.json";
     let git_image = fixture_git();
     let git_path = git_image.to_str().unwrap();
-    let git_version = String::from_utf8(
-        Command::new(git_path)
-            .arg("--version")
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim_end()
-    .to_string();
     let mut config: Value =
         serde_json::from_slice(&fs::read(h.root().join(".chrono-harness/config.json")).unwrap())
             .unwrap();
-    config["schema_version"] = 3.into();
     config["facts_git"] = json!({"tool":"git","input":"git-binary"});
-    config["tools"] = json!([{"id":"git","program":git_path,"resolution":"PATH-once","version_argv":["--version"],"expected_version":git_version}]);
-    config["environment"]["inputs"] = json!([{"id":"git-binary","location":git_path,"presence":"present","sha256":sha256(&fs::read(git_path).unwrap())}]);
+    config["tools"][0]["program"] = json!(git_path);
+    config["environment"]["inputs"] =
+        json!([{"id":"git-binary","location":git_path,"presence":"present"}]);
     config["canonical_check"]["argv"][3] = selector.into();
     write(h.root(), ".chrono-harness/config.json", &config);
     write(
@@ -1325,7 +1332,18 @@ fn paired_host(key: &str) -> Host {
         )
     };
     h.edit(".chrono-harness/config.json", |v| {
-        v["tools"] = json!([{"id":tool,"program":tool,"resolution":"PATH-once","version_argv":["--version"],"expected_version":"fixture-version"}]);
+        v["tools"].as_array_mut().unwrap().push(
+            json!({"id":tool,"program":tool,"resolution":"PATH-once","version_argv":["--version"]}),
+        );
+        v["input_closure"]["bindings"][0]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("tool:{tool}")));
+    });
+    h.edit(support::FM, |v| {
+        v["project_edges"].as_array_mut().unwrap().push(
+            json!({"from":format!("tool:{tool}"),"kind":"runtime-input","to":"judge:registration"}),
+        )
     });
     let mut files = Vec::new();
     for row in rows.as_array().unwrap() {
@@ -1510,6 +1528,7 @@ fn ignored_untracked_staged_and_wrong_checkout_fail() {
 #[test]
 fn selected_view_shares_equal_documents_and_rechecks_each_fixed_endpoint() {
     let mut host = Host::new();
+    configure_unit(&mut host);
     let entry = ".chrono-harness/config.json";
     let target = ".chrono-harness/host.json";
     let next_target = ".chrono-harness/next-host.json";
@@ -1586,7 +1605,7 @@ fn selected_view_shares_equal_documents_and_rechecks_each_fixed_endpoint() {
         .unwrap()
         .retain(|path, _| retained.iter().any(|p| **p == path));
     let mut scoped = request_fixture::sealed(&host, host.context(), false);
-    scoped["scope"] = json!({"kind":"unit","unit":"book"});
+    scoped["scope"] = json!({"kind":"unit","unit":"one"});
     scoped.as_object_mut().unwrap().remove("request_id");
     scoped["request_id"] = json!(chrono_judge_registration::wire::digest(&scoped).unwrap());
     let (exit, scoped_response) = request_fixture::invoke_request(&host, &scoped);
@@ -1662,11 +1681,36 @@ fn context_and_config_identity_mismatch() {
     assert!(r["outputs"].get("registration_view").is_none(), "{r:#}");
 }
 
+#[cfg(not(verus_keep_ghost))]
+fn configure_unit(h: &mut Host) {
+    std::os::unix::fs::symlink(
+        "chrono-harness",
+        h.root().join(".chrono-harness/bin/chrono-judge-routes"),
+    )
+    .unwrap();
+    h.edit(support::FM, |v| {
+        v["schema_version"] = json!(2);
+        v["execution_plans"] = json!({});
+    });
+    h.edit(support::CONFIG, |v| {
+        v["execution_units"] = json!({
+            "units":{"one":{"tests":[],"report_path":".chrono-harness/state/one.json"}},
+            "shared_operations":{},"collection_limits":{"manifest_bytes":1024,"report_bytes":1024},
+            "report_path":".chrono-harness/state/collected.json"
+        })
+    });
+}
+
 #[test]
 fn registration_checks_native_push_preparation_for_unit_and_collection() {
-    let h = Host::new();
+    let mut h = Host::new();
+    configure_unit(&mut h);
+    h.base = h.candidate.clone();
+    fs::write(h.root().join("document.txt"), "push").unwrap();
+    h.candidate = commit(h.root());
     let inputs = ".chrono-harness/state/push-inputs.json";
-    write(h.root(), inputs, &json!(null));
+    let captured = request_fixture::sealed(&h, h.context(), false);
+    write(h.root(), inputs, &captured["observations"]["retained"]);
     let context = json!({"schema_version":2,"run_kind":"push","operation":"validate.delta",
         "base":h.base,"dev_tip":h.base,"candidate":h.candidate,"retained_inputs":inputs});
     let native = request_fixture::sealed(&h, context.clone(), false);
@@ -1692,7 +1736,7 @@ fn registration_checks_native_push_preparation_for_unit_and_collection() {
         request_fixture::invoke_request(&h, &req)
     };
     for scope in [
-        json!({"kind":"unit","unit":"book"}),
+        json!({"kind":"unit","unit":"one"}),
         json!({"kind":"collect","manifest":".chrono-harness/state/collection.json"}),
     ] {
         let mut req = native.clone();
@@ -1930,7 +1974,8 @@ fn real_host_pseudo_script_and_tool_defects_are_concrete() {
 #[test]
 fn proposed_registries_cannot_pass_full_governance() {
     let mut h = Host::new();
-    let mut config = fixture_registries()["config"].clone();
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(h.root().join(support::CONFIG)).unwrap()).unwrap();
     config["status"] = json!("proposed");
     config["enforcement"] = json!("not-implemented");
     write(h.root(), ".chrono-harness/config.json", &config);
@@ -2034,7 +2079,6 @@ fn base_executable_binding_is_data_only() {
             .unwrap();
     h.edit(".chrono-harness/judges.json", |v| {
         v["judges"][0]["executable"] = ".chrono-harness/bin/nonexistent-old-judge".into();
-        v["judges"][0]["sha256"] = "a".repeat(64).into();
     });
     h.base = h.candidate.clone();
     h.edit(".chrono-harness/judges.json", |v| *v = original);
@@ -4357,30 +4401,15 @@ fn capture_plan_resolves_only_pinned_external_program_inputs() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
-fn v4_observed_versions_still_require_the_request_bound_git() {
+fn observed_versions_still_require_the_request_bound_git() {
     let mut host = Host::new();
-    let config_path = ".chrono-harness/config.json";
-    for schema in [4, 3] {
-        host.edit(config_path, |config| {
-            config["schema_version"] = json!(schema);
-            config["facts_git"] = json!({"tool":"git"});
-            config["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
-            if schema == 4 {
-                config["canonical_check"]["profile"] = json!(".chrono-harness/check.json");
-                config["canonical_check"]["inputs"] = json!({
-                    "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
-                    "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
-                });
-            } else {
-                let check = config["canonical_check"].as_object_mut().unwrap();
-                check.remove("profile");
-                check.remove("inputs");
-            }
-            config["tools"] = json!([
-                {"id":"git","program":"git","resolution":"PATH-once","version_argv":["--version"],"expected_version":null},
-                {"id":"sh","program":"sh","resolution":"PATH-once","version_argv":["--version"],"expected_version":null}
-            ]);
-        });
+    for schema in [5, 4, 3] {
+        if schema != 5 {
+            host.edit(support::CONFIG, |cfg| cfg["schema_version"] = json!(schema));
+            let (_, report) = host.run();
+            assert!(finding(&report, "E_SCHEMA"), "{report}");
+            continue;
+        }
         for binding in [Some("git"), Some("other-git"), None] {
             let mut request = request_fixture::sealed(&host, host.context(), false);
             let observation = binding.map(|tool| {
@@ -4407,12 +4436,8 @@ fn v4_observed_versions_still_require_the_request_bound_git() {
                                 == format!("tool \"{tool}\" has no expected version")
                     })
             };
-            assert_eq!(rejected("sh"), schema != 4, "{report}");
-            assert_eq!(
-                rejected("git"),
-                schema != 4 || binding != Some("git"),
-                "{report}"
-            );
+            assert!(!rejected("sh"), "{report}");
+            assert_eq!(rejected("git"), binding != Some("git"), "{report}");
             if binding == Some("git") {
                 assert_eq!(report["outputs"]["git_facts"], json!(observation));
             }
@@ -4436,13 +4461,21 @@ fn migration_uses_the_observed_tool_for_the_selected_script() {
     workflow["historical_profiles"] = json!([{
         "id":"test","script":"s","test":"st","mappings":[],"legacy_records":[],"ambiguities":[],
         "from_versions":{"config":1,"projects":1,"workflow":1,"filemap":1,"judges":1},
-        "to_versions":{"config":4,"projects":1,"workflow":3,"filemap":1,"judges":1}
+        "to_versions":{"config":5,"projects":1,"workflow":3,"filemap":1,"judges":2}
     }]);
+    docs.insert(
+        support::JUDGES.into(),
+        current_documents()[support::JUDGES].clone(),
+    );
     let cfg = docs.get_mut(support::CONFIG).unwrap();
-    cfg["schema_version"] = json!(4);
+    cfg["schema_version"] = json!(5);
+    cfg["runner"] = json!({"path":".chrono-harness/bin/chrono-harness"});
     cfg["facts_git"] = json!({"tool":"git"});
     cfg["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
-    cfg["tools"][0]["expected_version"] = Value::Null;
+    cfg["tools"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_version");
     cfg["canonical_check"]["profile"] = json!(".chrono-harness/check.json");
     cfg["canonical_check"]["inputs"] = json!({
         "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
@@ -4481,6 +4514,83 @@ fn migration_uses_the_observed_tool_for_the_selected_script() {
             let (_, _, view) = result.unwrap();
             assert_eq!(view["conversion"]["tool"]["version"]["stdout"], probe);
         }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn current_documents() -> support::Values {
+    let mut docs = support::values();
+    let cfg = docs.get_mut(support::CONFIG).unwrap();
+    cfg["schema_version"] = json!(5);
+    cfg["runner"] = json!({"path":".chrono-harness/bin/chrono-harness"});
+    cfg["input_closure"] = json!({"status":"incomplete","unresolved":["fixture"]});
+    cfg["facts_git"] = json!({"tool":"git"});
+    cfg["tools"] = json!([
+        {"id":"git","program":"git","resolution":"PATH-once","version_argv":["--version"]},
+        {"id":"sh","program":"sh","resolution":"PATH-once","version_argv":["--version"],
+         "version_requirements":[{"consumer":"prepare.check.local","feature":"pipefail","minimum":"3.0.0"}]}
+    ]);
+    cfg["environment"]["inputs"] = json!([{"id":"checker","location":".chrono-harness/bin/chrono-judge-registration","presence":"present"}]);
+    cfg["canonical_check"]["profile"] = json!(".chrono-harness/check.json");
+    cfg["canonical_check"]["inputs"] = json!({
+        "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
+        "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
+    });
+    let table = docs.get_mut(support::JUDGES).unwrap();
+    table["schema_version"] = json!(2);
+    for binding in table["judges"].as_array_mut().unwrap() {
+        binding.as_object_mut().unwrap().remove("version");
+        binding.as_object_mut().unwrap().remove("sha256");
+    }
+    docs
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn current_declarations_reject_installation_identity_at_every_entry() {
+    use chrono_judge_registration::Registrations;
+    let docs = current_documents();
+    let load = |data: &support::Values| Registrations::load(data, support::CONFIG);
+    load(&docs).unwrap();
+    for (document, pointer, field, value) in [
+        (support::CONFIG, "/runner", "sha256", Value::Null),
+        (support::CONFIG, "/runner", "version", json!("1.2.3")),
+        (support::CONFIG, "/tools/0", "expected_version", Value::Null),
+        (support::CONFIG, "/tools/0", "size", json!(45)),
+        (support::CONFIG, "/environment/inputs/0", "length", json!(1)),
+        (
+            support::CONFIG,
+            "/environment/inputs/0",
+            "sha256",
+            json!("a".repeat(64)),
+        ),
+        (
+            support::CONFIG,
+            "/environment/inputs/0",
+            "build_id",
+            json!("id"),
+        ),
+        (
+            support::JUDGES,
+            "/judges/0",
+            "sha256",
+            json!("b".repeat(64)),
+        ),
+        (support::JUDGES, "/judges/1", "version", Value::Null),
+    ] {
+        let mut mutated = docs.clone();
+        mutated
+            .get_mut(document)
+            .unwrap()
+            .pointer_mut(pointer)
+            .unwrap()[field] = value;
+        let err = load(&mutated)
+            .err()
+            .expect("forbidden installation identity");
+        assert!(
+            err.contains(document) && err.contains(pointer) && err.contains(field),
+            "{err}"
+        );
     }
 }
 

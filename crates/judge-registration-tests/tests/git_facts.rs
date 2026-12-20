@@ -1,10 +1,29 @@
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+fn declaration_versions_do_not_mix_history_with_execution() {
+    use super::registration::schema::accepts_registry_pair;
+    super::expect(accepts_registry_pair(Some(5), Some(2), false));
+    super::expect(!accepts_registry_pair(Some(4), Some(1), false));
+    super::expect(accepts_registry_pair(Some(4), Some(1), true));
+    super::expect(!accepts_registry_pair(Some(5), Some(1), true));
+    super::expect(!accepts_registry_pair(Some(4), Some(2), true));
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use super::*;
 
 #[path = "input_coverage.rs"]
+#[cfg(not(verus_keep_ghost))]
 mod input_coverage;
 
+#[cfg(not(verus_keep_ghost))]
 const CONFIG: &str = ".chrono-harness/config.json";
 
+#[cfg(not(verus_keep_ghost))]
 fn retained_input(root: &Path, path: &Path) -> Value {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -19,9 +38,11 @@ fn retained_input(root: &Path, path: &Path) -> Value {
     json!({"blob":blob,"sha256":digest,"length":bytes.len()})
 }
 
+#[cfg(not(verus_keep_ghost))]
 struct BoundHost {
     host: Host,
 }
+#[cfg(not(verus_keep_ghost))]
 impl BoundHost {
     fn new() -> Self {
         let mut h = Host::new();
@@ -31,20 +52,21 @@ impl BoundHost {
         let program = state.join("chosen Git λ");
         let trace = state.join("chosen-git.trace");
         let real = super::fixture_git();
-        let version = Command::new(&real).arg("--version").output().unwrap();
-        assert!(version.status.success());
         fs::copy(&real, &program).unwrap();
         let mut config: Value =
             serde_json::from_slice(&fs::read(root.join(CONFIG)).unwrap()).unwrap();
-        config["schema_version"] = json!(3);
+        config["schema_version"] = json!(5);
         config["facts_git"] = json!({"tool":"facts-git","input":"facts-git-bytes"});
         config["tools"] = json!([{"id":"facts-git","program":program,"resolution":"PATH-once",
-            "version_argv":["--version"],"expected_version":String::from_utf8(version.stdout).unwrap().trim()}]);
+            "version_argv":["--version"]}]);
+        for mode in ["local", "ci"] {
+            config["canonical_check"]["inputs"][mode]["tool"] = json!("facts-git");
+        }
         config["environment"] = json!({"inherit":[],"values":{"PATH":std::env::var("PATH").unwrap(),
             "CHRONO_FACTS_TRACE":trace,"BOUND_FACTS_VALUE":"declared",
             "CHRONO_TEST_GIT_PROFILE":"registration","FACTS_GIT_MODE":"pass",
             "GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null"},
-            "inputs":[{"id":"facts-git-bytes","location":program,"presence":"present","sha256":sha256(&fs::read(&program).unwrap())}]});
+            "inputs":[{"id":"facts-git-bytes","location":program,"presence":"present"}]});
         config["input_closure"] = json!({
             "status": "declared-complete",
             "unresolved": [],
@@ -92,6 +114,7 @@ impl BoundHost {
 
 // Retain each endpoint's own configuration. Adopting coverage must not rewrite
 // the old v3 config or require executing the previous judge binary.
+#[cfg(not(verus_keep_ghost))]
 fn run_with_endpoint_inputs(h: &BoundHost) -> (i32, Value) {
     let snapshot = |oid: &str| {
         let config: Value =

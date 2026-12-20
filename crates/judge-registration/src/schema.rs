@@ -30,6 +30,17 @@ fn nullable_digest(null: bool, text: Option<&str>) -> (result: std::result::Resu
     }
 }
 
+pub(crate) fn accepts_registry_pair(config:Option<u64>, judges:Option<u64>, historical:bool) -> (valid:bool)
+    ensures valid == ((config == Some(5u64) && judges == Some(2u64))
+        || (historical && judges == Some(1u64) && (config matches Some(c) && 1 <= c <= 4))),
+{
+    match (config, judges) {
+        (Some(5), Some(2)) => true,
+        (Some(c), Some(1)) => historical && 1 <= c && c <= 4,
+        _ => false,
+    }
+}
+
 pub(crate) fn project_registry_languages(version: Option<u64>)
     -> (out: std::result::Result<bool, &'static str>)
     ensures match version {
@@ -543,22 +554,24 @@ pub fn config(v: &Value) -> Result {
         "environment",
         "input_closure",
     ];
-    if matches!(v["schema_version"].as_u64(), Some(3 | 4)) {
+    let current = v["schema_version"] == 5;
+    if matches!(v["schema_version"].as_u64(), Some(3..=5)) {
         fields.push("facts_git");
-        wire::evidence::<()>(
-            serde_json::json!({"operation":"validate-git-declaration","config":v}),
-        )?;
         if let Some(units) = v.get("execution_units") {
             fields.push("execution_units");
             validate_execution_units(units)?;
         }
     }
-    common_versions(v, &fields, &[1, 2, 3, 4])?;
+    common_versions(v, &fields, &[1, 2, 3, 4, 5])?;
     choice(&v["enforcement"], &["enabled", "not-implemented"])?;
-    object(&v["runner"], &["path", "version", "sha256"], &[])?;
+    if current {
+        object(&v["runner"], &["path"], &[]).map_err(|e| format!("#/runner: {e}"))?;
+    } else {
+        object(&v["runner"], &["path", "version", "sha256"], &[])?;
+        string(&v["runner"]["version"])?;
+        hash(&v["runner"]["sha256"])?;
+    }
     path(&v["runner"]["path"])?;
-    string(&v["runner"]["version"])?;
-    hash(&v["runner"]["sha256"])?;
     let registries = object(
         &v["registries"],
         &["judges", "projects", "filemap", "workflow"],
@@ -571,17 +584,13 @@ pub fn config(v: &Value) -> Result {
             return Err("duplicate registry path".into());
         }
     }
-    if v["schema_version"] == 4 {
-        wire::evidence::<()>(
-            serde_json::json!({"operation":"validate-preparation-declaration","config":v}),
-        )?;
-    } else {
+    if !current && v["schema_version"] != 4 {
         object(&v["canonical_check"], &["operation", "argv"], &[])?;
     }
     choice(&v["canonical_check"]["operation"], &["validate.delta"])?;
     strings(&v["canonical_check"]["argv"])?;
     unique(&v["tools"], Some("id"))?;
-    for t in array(&v["tools"])? {
+    for (index, t) in array(&v["tools"])?.iter().enumerate() {
         let required = [
             "id",
             "program",
@@ -589,7 +598,10 @@ pub fn config(v: &Value) -> Result {
             "version_argv",
             "expected_version",
         ];
-        if v["schema_version"] == 4 {
+        if current {
+            object(t, &required[..4], &["version_requirements"])
+                .map_err(|e| format!("#/tools/{index}: {e}"))?;
+        } else if v["schema_version"] == 4 {
             object(
                 t,
                 &required[..4],
@@ -647,7 +659,7 @@ pub fn config(v: &Value) -> Result {
     object(
         &v["environment"],
         &["inherit", "values", "inputs"],
-        if v["schema_version"] == 4 {
+        if current || v["schema_version"] == 4 {
             &["credential_environment"]
         } else {
             &[]
@@ -663,11 +675,12 @@ pub fn config(v: &Value) -> Result {
         }
     }
     unique(&v["environment"]["inputs"], Some("id"))?;
-    for i in array(&v["environment"]["inputs"])? {
-        if matches!(v["schema_version"].as_u64(), Some(2 | 3 | 4)) {
+    for (index, i) in array(&v["environment"]["inputs"])?.iter().enumerate() {
+        if matches!(v["schema_version"].as_u64(), Some(2..=5)) {
             choice(&i["presence"], &["present", "absent"])?;
             if i["presence"] == "absent" {
-                object(i, &["id", "location", "presence"], &[])?;
+                object(i, &["id", "location", "presence"], &[])
+                    .map_err(|e| format!("#/environment/inputs/{index}: {e}"))?;
             } else {
                 let optional: &[&str] = if v["schema_version"] == 4 {
                     &[
@@ -681,8 +694,23 @@ pub fn config(v: &Value) -> Result {
                 } else {
                     &[]
                 };
-                object(i, &["id", "location", "presence", "sha256"], optional)?;
-                hash(&i["sha256"])?;
+                if current {
+                    object(
+                        i,
+                        &["id", "location", "presence"],
+                        &[
+                            "relative_to_tool",
+                            "relative_to_sysroot",
+                            "sdk_alias",
+                            "xcrun_tool",
+                            "system_alias",
+                        ],
+                    )
+                    .map_err(|e| format!("#/environment/inputs/{index}: {e}"))?;
+                } else {
+                    object(i, &["id", "location", "presence", "sha256"], optional)?;
+                    hash(&i["sha256"])?;
+                }
                 if let Some(tool) = i.get("xcrun_tool") {
                     if tool.as_bool() != Some(true)
                         || !matches!(i["location"].as_str(), Some("clang" | "ld"))
@@ -703,10 +731,10 @@ pub fn config(v: &Value) -> Result {
                     if i.get("relative_to_tool").is_some()
                         || i.get("relative_to_sysroot").is_some()
                         || i.get("sdk_alias").is_some()
-                        || i["length"].as_u64().is_none()
+                        || (!current && i["length"].as_u64().is_none())
                     {
                         return Err(format!(
-                            "{location}: Linux system alias requires its own origin and byte length"
+                            "{location}: Linux system alias requires its own origin"
                         ));
                     }
                     crate::system_alias::SystemAlias::parse(alias, Some("linux-x86_64"))
@@ -729,9 +757,14 @@ pub fn config(v: &Value) -> Result {
                 if let Some(sysroot) = i.get("relative_to_sysroot") {
                     let location = string(&i["location"])?;
                     (|| {
-                        object(sysroot, &["tool", "toolchain", "target"], &[])?;
-                        if i.get("relative_to_tool").is_some() || i["length"].as_u64().is_none() {
-                            return Err("sysroot input requires its own origin and a length".into());
+                        let fields: &[&str] = if current {&["target"]} else {&["target","toolchain"]};
+                        if current {
+                            object(sysroot, &["tool","target"], &[])?;
+                        } else {
+                            object(sysroot, &["tool", "toolchain", "target"], &[])?;
+                        }
+                        if i.get("relative_to_tool").is_some() || (!current && i["length"].as_u64().is_none()) {
+                            return Err("sysroot input requires its own origin".into());
                         }
                         let tool = string(&sysroot["tool"])?;
                         if !matches!(installed_member_program(v, tool)?, ".chrono-harness/bin/verus" | ".chrono-harness/bin/rustc") {
@@ -739,7 +772,7 @@ pub fn config(v: &Value) -> Result {
                                 "sysroot input requires the registered Verus launcher or native Rust compiler".into()
                             );
                         }
-                        for field in ["toolchain", "target"] {
+                        for &field in fields {
                             if !string(&sysroot[field])?.bytes().all(|b| {
                                 b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
                             }) || matches!(sysroot[field].as_str(), Some("." | ".."))
@@ -765,12 +798,20 @@ pub fn config(v: &Value) -> Result {
             path(&i["location"])?;
         }
     }
+    if current {
+        for operation in [
+            "validate-git-declaration",
+            "validate-preparation-declaration",
+        ] {
+            wire::evidence::<()>(serde_json::json!({"operation":operation,"config":v}))?;
+        }
+    }
     input_closure(&v["input_closure"], v["schema_version"].as_u64())
 }
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
-    let closure_optional = if matches!(version, Some(3 | 4)) {
+    let closure_optional = if matches!(version, Some(3..=5)) {
         vec!["bindings", "coverage", "scope"]
     } else {
         vec![]
@@ -778,7 +819,7 @@ pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
     object(closure, &["status", "unresolved"], &closure_optional)?;
     choice(&closure["status"], &["incomplete", "declared-complete"])?;
     strings(&closure["unresolved"])?;
-    if matches!(version, Some(3 | 4))
+    if matches!(version, Some(3..=5))
         && closure["status"] == "declared-complete"
         && closure.get("bindings").is_none()
     {
@@ -796,7 +837,7 @@ pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
     }
     if let Some(scope) = closure.get("scope") {
         if scope != "selected-tests"
-            || version != Some(4)
+            || !matches!(version, Some(4 | 5))
             || closure["status"] != "incomplete"
             || !closure["bindings"].is_array()
             || !closure["coverage"].is_object()
@@ -1227,18 +1268,30 @@ pub fn filemap(v: &Value) -> Result {
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn judges(v: &Value) -> Result {
-    common(v, &["migration_validator", "judges"])?;
+    common_versions(v, &["migration_validator", "judges"], &[1, 2])?;
     string(&v["migration_validator"])?;
     unique(&v["judges"], Some("id"))?;
-    for binding in array(&v["judges"])? {
+    let mut bindings = array(&v["judges"])?.to_vec();
+    for (index, binding) in bindings.iter_mut().enumerate() {
         path(&binding["executable"])?;
-        if string(&binding["version"])?.is_empty() {
-            return Err("empty judge version".into());
+        if v["schema_version"] == 1 {
+            string(&binding["version"])?;
+            hash(&binding["sha256"])?;
+            let fields = binding.as_object_mut().ok_or("expected judge object")?;
+            fields.remove("version");
+            fields.remove("sha256");
         }
-        hash(&binding["sha256"])?;
+        judge_fields(binding).map_err(|e| format!("#/judges/{index}: {e}"))?;
     }
-    wire::evidence::<()>(
-        serde_json::json!({"operation":"validate-schedule","bindings":v["judges"]}),
+    wire::evidence::<()>(serde_json::json!({"operation":"validate-schedule","bindings":bindings}))?;
+    Ok(())
+}
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn judge_fields(binding: &Value) -> Result {
+    object(
+        binding,
+        &["id", "executable", "argv", "selector", "modes", "after"],
+        &[],
     )?;
     Ok(())
 }

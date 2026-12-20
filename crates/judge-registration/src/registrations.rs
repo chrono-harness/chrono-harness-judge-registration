@@ -1373,7 +1373,7 @@ impl Registrations {
             .get(&identity.effective_path)
             .ok_or("missing effective config")?
             .clone();
-        schema::config(&config).map_err(|e| format!("config: {e}"))?;
+        schema::config(&config).map_err(|e| format!("config: {}: {e}", identity.effective_path))?;
         let platform = identity
             .selection
             .as_ref()
@@ -1480,13 +1480,32 @@ impl Registrations {
             ("filemap", &s.filemap, schema::filemap),
             ("workflow", &s.workflow, schema::workflow),
         ] {
-            check(v).map_err(|e| format!("{name}: {e}"))?;
+            check(v).map_err(|e| {
+                if name == "judges" && config["schema_version"] == 5 {
+                    format!("{name}: {}: {e}", config["registries"][name])
+                } else {
+                    format!("{name}: {e}")
+                }
+            })?;
         }
+        s.require_versions(true)?;
         schema::version_consumers(s.config(), s.projects())?;
         s.filemap = crate::select_filemap(&s.filemap, Some(&s.effective_path))?;
         crate::execution::scheduling(s.filemap(), s.projects(), &s.config()["artifacts"])?;
         Ok(s)
     }
+    pub(crate) fn require_versions(&self, historical: bool) -> Result<()> {
+        let config = &self.config["schema_version"];
+        let judges = &self.judges["schema_version"];
+        if !schema::accepts_registry_pair(config.as_u64(), judges.as_u64(), historical) {
+            return Err(format!(
+                "{}#/schema_version={config}, {}#/schema_version={judges}: migrate active config to v5 and judges to v2 together",
+                self.effective_path, self.config["registries"]["judges"]
+            ));
+        }
+        Ok(())
+    }
+
     /// Keep original shards and root declarations for a document-only consumer.
     /// Materialize only the rows admitted from this endpoint's reserved paths.
     pub fn documents_for_routes(

@@ -189,7 +189,8 @@ fn endpoint_version_accepts_matching_inputs_and_reports_the_selected_requirement
     }
     expect(policy::admit_endpoint_snapshot_version(None, false, None).is_ok());
     expect(policy::admit_endpoint_snapshot_version(Some(1), true, None).is_ok());
-    expect(policy::admit_endpoint_snapshot_version(Some(5), false, None).is_ok());
+    expect_snapshot_error(policy::admit_endpoint_snapshot_version(Some(5), false, None), "config v2 requires snapshot v2");
+    expect(policy::admit_endpoint_snapshot_version(Some(5), true, Some("chrono-input-snapshot/v3")).is_ok());
     expect(policy::admit_endpoint_snapshot_version(Some(2), false, Some("chrono-input-snapshot/v2")).is_ok());
     expect(policy::admit_endpoint_snapshot_version(Some(3), true, Some("chrono-input-snapshot/v3")).is_ok());
     expect_snapshot_error(policy::admit_endpoint_snapshot_version(Some(4), false, None), "config v2 requires snapshot v2");
@@ -324,7 +325,7 @@ fn direct_snapshot_versions_two_three_and_four_select_v2() {
 }
 
 fn direct_unknown_snapshot_version_selects_v1(version: u64)
-    requires version != 2, version != 3, version != 4,
+    requires version != 2, version != 3, version != 4, version != 5,
 {
     let actual = policy::select_snapshot_schema(Some(version), false);
     let exact = actual == "chrono-input-snapshot/v1";
@@ -338,7 +339,7 @@ fn direct_snapshot_missing_zero_one_five_and_maximum_select_v1() {
     expect(missing_ok);
     direct_unknown_snapshot_version_selects_v1(0);
     direct_unknown_snapshot_version_selects_v1(1);
-    direct_unknown_snapshot_version_selects_v1(5);
+    direct_unknown_snapshot_version_selects_v1(6);
     direct_unknown_snapshot_version_selects_v1(u64::MAX);
 }
 
