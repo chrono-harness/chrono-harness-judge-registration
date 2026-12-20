@@ -467,6 +467,9 @@ pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureQuery {
+    #[serde(default)]
+    baseline: bool,
+    endpoint: Option<CaptureEndpoint>,
     config: String,
     #[serde(deserialize_with = "crate::wire::strict_value")]
     documents: BTreeMap<String, Value>,
@@ -474,6 +477,33 @@ struct CaptureQuery {
     required: Option<std::collections::BTreeSet<String>>,
     #[serde(default, deserialize_with = "crate::wire::strict_value")]
     inherited_environment: Value,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureEndpoint {
+    base: String,
+    candidate: String,
+    commit: String,
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<String>) {
+    let cfg = r.config();
+    for input in cfg["environment"]["inputs"].as_array().unwrap() {
+        let location = input["location"].as_str().unwrap();
+        let installed = installed_program_link(
+            input["presence"] == "present",
+            Path::new(location).parent() == Some(Path::new(".chrono-harness/bin")),
+            cfg["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["program"] == location)),
+        );
+        if installed || input.get("relative_to_tool").is_some() {
+            required.remove(input["id"].as_str().unwrap());
+        }
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -505,7 +535,7 @@ fn resolve_capture(
 ) -> Result<Value, String> {
     let endpoint = Registrations::load(&query.documents, &query.config)?;
     let scope = query.unit.map(|unit| crate::wire::Scope::Unit { unit });
-    let required = match query.required {
+    let mut required = match query.required {
         Some(requested) => {
             if scope.is_some() {
                 return Err("E_CAPTURE_PLAN: unit and required are mutually exclusive".into());
@@ -518,6 +548,26 @@ fn resolve_capture(
         }
         None => required_files(&endpoint, scope.as_ref())?,
     };
+    if query.baseline || query.endpoint.is_some() {
+        let ids = query
+            .endpoint
+            .ok_or("E_CAPTURE_PLAN: missing base endpoint")?;
+        if !query.baseline
+            || !crate::verified_readiness::fresh_base(
+                ids.base == ids.commit,
+                ids.base != ids.candidate,
+                [&ids.base, &ids.candidate].iter().all(|id| {
+                    matches!(id.len(), 40 | 64)
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                }),
+            )
+        {
+            return Err("E_CAPTURE_PLAN: baseline requires the fixed base endpoint".into());
+        }
+        baseline_files(&endpoint, &mut required);
+    }
     let mut installed_paths = BTreeMap::new();
     let mut sysroots = Sysroots::default();
     let mut sdk = crate::sdk_alias::SdkLookup::default();
@@ -1077,6 +1127,9 @@ pub fn collection_required_files(
     }
     let mut files = required_plan_files(r, Some(&plans))?;
     if endpoint == "base" {
+        if new.config()["schema_version"] == 5 {
+            baseline_files(old, &mut files);
+        }
         let retired = retired_machine_inputs(old, new);
         files.retain(|id| !retired.contains(id.as_str()));
     }
@@ -1120,7 +1173,11 @@ pub fn endpoint_required_files(
         return required_files(new, scope);
     }
     let Some(crate::wire::Scope::Unit { unit }) = scope else {
-        return required_files(old, scope);
+        let mut files = required_files(old, scope)?;
+        if new.config()["schema_version"] == 5 {
+            baseline_files(old, &mut files);
+        }
+        return Ok(files);
     };
     // Candidate IDs need not exist historically. Project their declared plans
     // onto the base, retaining also any plans assigned to this ID at the base.
@@ -1131,7 +1188,11 @@ pub fn endpoint_required_files(
     if let Some(base) = base {
         selected.extend(base);
     }
-    required_plan_files(old, Some(&selected))
+    let mut files = required_plan_files(old, Some(&selected))?;
+    if new.config()["schema_version"] == 5 {
+        baseline_files(old, &mut files);
+    }
+    Ok(files)
 }
 
 /// Produce an endpoint document for transport through a binary64 JCS judge.

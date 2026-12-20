@@ -38,6 +38,7 @@
     "required": [
       "current_declarations_reject_installation_identity_at_every_entry",
       "conversion_replays_original_schedule_and_propagates_process_mismatches",
+      "capture_plan_resolves_only_pinned_external_program_inputs",
       "execution_plan_queries_enforce_operation_identity_and_both_resource_limits",
       "execution_plan_limits_are_inclusive_and_require_time_and_output",
       "classification_preparation_consumes_each_endpoint_and_starts_only_admitted_selectors",

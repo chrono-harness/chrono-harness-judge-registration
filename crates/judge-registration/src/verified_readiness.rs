@@ -156,6 +156,12 @@ pub fn endpoint_snapshot_matches(
     }
 }
 
+pub fn fresh_base(matches_base: bool, distinct: bool, fixed: bool) -> (allowed: bool)
+    ensures allowed == (matches_base && distinct && fixed),
+{
+    matches_base && distinct && fixed
+}
+
 /// A machine fingerprint can be retired only after its declaration has left
 /// the candidate. Repository and release inputs remain subject to custody.
 pub fn retired_machine_input(machine: bool, still_declared: bool) -> (retired: bool)

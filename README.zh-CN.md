@@ -1,5 +1,7 @@
 # chrono-harness-judge-registration
 
+新采集基线时，Inputs 向登记器传入 `baseline: true` 和带 `base`、`candidate`、`commit` 的 `endpoint`。采集提交必须等于基线且与候选不同。投影省去已登记的安装程序及相对安装成员，普通文件仍按原范围采集。复用旧结果仍须提供原始证据。
+
 [English](README.md) · [安装与检查](.chrono-harness/USAGE.zh-CN.md) · [中文规范](spec/catalog.zh-CN.json)
 
 验证项目登记、执行方法与消费合同。
