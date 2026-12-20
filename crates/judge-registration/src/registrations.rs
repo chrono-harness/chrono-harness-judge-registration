@@ -112,6 +112,93 @@ fn has_suffix(path: &str, suffix: &str) -> (yes: bool)
     tail == suffix
 }
 
+/// The prefix and suffix cannot share a dot, even when the middle is empty.
+pub(crate) fn matches_filemap(name: &str) -> (yes: bool)
+    ensures yes == (
+        bytes(name).len() >= bytes("filemap.").len() + bytes(".json").len()
+        && super::verified_path_components::byte_prefix(bytes(name), bytes("filemap."))
+        && byte_suffix(bytes(name), bytes(".json"))
+    ),
+{
+    let path = name.as_bytes();
+    let prefix = "filemap.".as_bytes();
+    super::verified_path_components::has_byte_prefix(path, prefix)
+        && path.len() - prefix.len() >= ".json".as_bytes().len()
+        && has_suffix(name, ".json")
+}
+
+pub(crate) enum RowIdentity {
+    Edge,
+    Owner,
+    Test,
+    Id { actions: bool },
+}
+
+pub(crate) fn row_identity(key: &str) -> (identity: RowIdentity)
+    ensures match identity {
+        RowIdentity::Edge => key@ == "project_edges"@,
+        RowIdentity::Owner => key@ == "owners"@,
+        RowIdentity::Test => key@ == "test_costs"@,
+        RowIdentity::Id { actions } =>
+            key@ != "project_edges"@ && key@ != "owners"@ && key@ != "test_costs"@
+                && actions == (key@ == "projects"@ || key@ == "scripts"@),
+    },
+{
+    if key == "project_edges" {
+        RowIdentity::Edge
+    } else if key == "owners" {
+        RowIdentity::Owner
+    } else if key == "test_costs" {
+        RowIdentity::Test
+    } else {
+        RowIdentity::Id { actions: key == "projects" || key == "scripts" }
+    }
+}
+
+pub(crate) fn unit_section(schema: Option<&str>) -> (section: &'static str)
+    ensures
+        if schema matches Some(s) && s@ == "chrono-ci-check/v3"@ {
+            section@ == "policy"@
+        } else {
+            section@ == "execution_units"@
+        },
+{
+    if let Some(s) = schema {
+        if s == "chrono-ci-check/v3" { return "policy"; }
+    }
+    "execution_units"
+}
+
+pub(crate) fn missing_profile<'a>(section: &str, present: bool, profile: Option<&'a str>)
+    -> (missing: Option<&'a str>)
+    ensures missing == (if section@ == "execution_units"@ && !present { profile } else { None }),
+{
+    if section == "execution_units" && !present { profile } else { None }
+}
+
+pub(crate) enum AssignmentError<'a> {
+    NotString,
+    NoLocalPlan(&'a str),
+}
+
+pub(crate) fn local_test<'a, F>(name: Option<&'a str>, contains: F)
+    -> (result: std::result::Result<&'a str, AssignmentError<'a>>)
+    where F: FnOnce(&'a str) -> bool,
+    requires forall|test: &'a str| contains.requires((test,)),
+    ensures match name {
+        None => result matches Err(AssignmentError::NotString),
+        Some(test) => match result {
+            Ok(chosen) => chosen == test && contains.ensures((test,), true),
+            Err(AssignmentError::NoLocalPlan(missing)) =>
+                missing == test && contains.ensures((test,), false),
+            _ => false,
+        },
+    },
+{
+    let Some(test) = name else { return Err(AssignmentError::NotString); };
+    if contains(test) { Ok(test) } else { Err(AssignmentError::NoLocalPlan(test)) }
+}
+
 impl<'a> ReservationSelector<'a> {
     pub(crate) open spec fn selects(&self, path: &str) -> bool {
         match self {
@@ -281,12 +368,6 @@ impl FilemapView {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn matches_filemap(name: &str) -> bool {
-    name.strip_prefix("filemap.")
-        .is_some_and(|suffix| suffix.ends_with(".json"))
-}
-
-#[cfg(not(verus_keep_ghost))]
 type Origins = BTreeMap<(String, String), String>;
 
 #[cfg(not(verus_keep_ghost))]
@@ -329,23 +410,25 @@ fn record_rows(
     source: &str,
     root: bool,
 ) -> Result<()> {
+    let identity = row_identity(key);
     for (index, row) in rows.iter().enumerate() {
         let location = format!("{source}#/{key}/{index}");
-        if key == "project_edges" {
-            schema::edge(row, true).map_err(|error| format!("{location}: {error}"))?;
-            let identity = serde_json::json!([row["from"], row["kind"], row["to"]]);
-            record(origins, key, &identity.to_string(), location, root)?;
-            continue;
-        }
-        let name = match key {
-            "owners" => row,
-            "test_costs" => &row["test"],
-            _ => &row["id"],
-        }
-        .as_str()
-        .ok_or_else(|| format!("{location}: missing {key} identity"))?;
+        let (field, actions) = match identity {
+            RowIdentity::Edge => {
+                schema::edge(row, true).map_err(|error| format!("{location}: {error}"))?;
+                let triple = serde_json::json!([row["from"], row["kind"], row["to"]]);
+                record(origins, key, &triple.to_string(), location, root)?;
+                continue;
+            }
+            RowIdentity::Owner => (row, false),
+            RowIdentity::Test => (&row["test"], false),
+            RowIdentity::Id { actions } => (&row["id"], actions),
+        };
+        let name = field
+            .as_str()
+            .ok_or_else(|| format!("{location}: missing {key} identity"))?;
         record(origins, key, name, location.clone(), root)?;
-        if key == "scripts" || key == "projects" {
+        if actions {
             let actions = row["actions"]
                 .as_object()
                 .ok_or_else(|| format!("{location}/actions must be an object"))?;
@@ -393,15 +476,6 @@ fn extend_rows(
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn unit_section(config: &Value) -> &'static str {
-    if config["schema"] == "chrono-ci-check/v3" {
-        "policy"
-    } else {
-        "execution_units"
-    }
-}
-
-#[cfg(not(verus_keep_ghost))]
 fn assign_unit_tests(
     config: &mut Value,
     source: &str,
@@ -416,13 +490,15 @@ fn assign_unit_tests(
         .ok_or_else(|| format!("{source}#/unit_tests must be an object"))?
     {
         let location = format!("{source}#/unit_tests/{}", pointer_key(unit));
-        let section = unit_section(config);
-        if section == "execution_units" && config.get(section).is_none() {
-            if let Some(profile) = config["canonical_check"]["profile"].as_str() {
-                return Err(format!(
-                    "{location}: missing registered standalone unit profile {profile} (chrono-ci-check/v3)"
-                ));
-            }
+        let section = unit_section(config["schema"].as_str());
+        if let Some(profile) = missing_profile(
+            section,
+            config.get(section).is_some(),
+            config["canonical_check"]["profile"].as_str(),
+        ) {
+            return Err(format!(
+                "{location}: missing registered standalone unit profile {profile} (chrono-ci-check/v3)"
+            ));
         }
         let dest = config
             .get_mut(section)
@@ -436,14 +512,13 @@ fn assign_unit_tests(
             .iter()
             .enumerate()
         {
-            let name = test
-                .as_str()
-                .ok_or_else(|| format!("{location}/{index}: test must be a string"))?;
-            if fragment["execution_plans"].get(name).is_none() {
-                return Err(format!(
-                    "{location}/{index}: missing execution plan {name} in the same fragment"
-                ));
-            }
+            let name = local_test(test.as_str(), |id| fragment["execution_plans"].get(id).is_some())
+                .map_err(|error| match error {
+                    AssignmentError::NotString => format!("{location}/{index}: test must be a string"),
+                    AssignmentError::NoLocalPlan(name) => format!(
+                        "{location}/{index}: missing execution plan {name} in the same fragment"
+                    ),
+                })?;
             record(
                 origins,
                 "unit test",
@@ -506,7 +581,7 @@ fn compose_filemap(
             }
         }
         if let (Some(doc), Some(source)) = (&config, config_path) {
-            let section = unit_section(doc);
+            let section = unit_section(doc["schema"].as_str());
             if let Some(units) = doc[section]["units"].as_object() {
                 for (unit, row) in units {
                     if let Some(tests) = row["tests"].as_array() {
