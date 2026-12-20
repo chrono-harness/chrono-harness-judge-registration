@@ -1905,6 +1905,11 @@ fn registration_distinguishes_optional_empty_text_from_empty_input_names() {
     let mut values = support::values();
     let config = values.get_mut(support::CONFIG).unwrap();
     config["schema_version"] = json!(3);
+    config["facts_git"] = json!({"tool":"sh","input":"git-bytes"});
+    config["environment"]["inputs"] = json!([{
+        "id":"git-bytes", "location":"declared-git", "presence":"present",
+        "sha256":"a".repeat(64)
+    }]);
     config["input_closure"] = json!({
         "status": "incomplete", "unresolved": [""],
         "bindings": [{"id":"runtime","consumer":"judge:registration","kind":"toolchain","inputs":[]}]
@@ -1933,7 +1938,7 @@ fn registration_distinguishes_optional_empty_text_from_empty_input_names() {
         }
         assert_eq!(
             Registrations::load(&changed, support::CONFIG).err(),
-            Some(format!("config: {expected}"))
+            Some(format!("config: {}: {expected}", support::CONFIG))
         );
     }
 }
