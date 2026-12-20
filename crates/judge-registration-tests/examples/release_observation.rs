@@ -139,16 +139,13 @@ mod native {
         fs::create_dir_all(&install)?;
         fs::create_dir_all(host.join(".chrono-harness/bin"))?;
         let image = install.join("chrono-judge-registration");
+        let digest = Sha256::digest(fs::read(binary)?);
         fs::copy(binary, &image)?;
         let executable = ".chrono-harness/bin/chrono-judge-registration";
         symlink(&image, host.join(executable))?;
-        let digest: String = Sha256::digest(fs::read(binary)?)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let version = package_version(binary, tag, run)?;
+        package_version(&image, tag, run)?;
         let request = json!({"operation":"bound-judge-path","binding":{"id":"initial-registration","executable":executable,
-            "version":version,"sha256":digest,"argv":["--protocol","chrono-initial-judge/v1"],"selector":"every-initial","after":[],"modes":["inventory"]}});
+            "argv":["--protocol","chrono-initial-judge/v1"],"selector":"every-initial","after":[],"modes":["inventory"]}});
         let out = query(
             run,
             Command::new("chrono-harness")
@@ -165,12 +162,13 @@ mod native {
             .into_os_string()
             .into_string()
             .map_err(|_| "non-UTF8 image path")?;
-        let ok = installed(
-            rows.len(),
-            row.as_object().map_or(0, |o| o.len()),
-            &row["Ok"].as_str().unwrap_or_default().to_string(),
-            &expected,
-        );
+        let ok = digest == Sha256::digest(fs::read(&image)?)
+            && installed(
+                rows.len(),
+                row.as_object().map_or(0, |o| o.len()),
+                &row["Ok"].as_str().unwrap_or_default().to_string(),
+                &expected,
+            );
         println!("{ok}");
         if !ok {
             return Err(format!("unexpected installed judge evidence {rows:?}").into());
@@ -285,7 +283,7 @@ mod native {
 
         #[test]
         fn only_one_physical_installed_path_is_admitted() -> Result<()> {
-            for n in 0..4 {
+            for n in 0..5 {
                 let tmp = tempfile::tempdir()?;
                 let binary = tmp.path().join("chrono-judge-registration-test");
                 fs::write(&binary, b"abc")?;
@@ -307,19 +305,19 @@ mod native {
                             assert_eq!(cmd.get_program(), "chrono-harness");
                             let req: Value = serde_json::from_slice(input)?;
                             assert_eq!(req["operation"], "bound-judge-path");
-                            assert_eq!(req["binding"]["version"], "1.2.3");
-                            assert_eq!(
-                                req["binding"]["sha256"],
-                                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-                            );
+                            assert!(req["binding"].get("version").is_none());
+                            assert!(req["binding"].get("sha256").is_none());
                             let link = cmd
                                 .get_current_dir()
                                 .unwrap()
                                 .join(req["binding"]["executable"].as_str().unwrap());
                             assert!(link.is_symlink());
+                            if n == 4 {
+                                fs::write(&link, b"modified")?;
+                            }
                             let path = if n == 3 { link } else { link.canonicalize()? };
                             format!("{}\n", json!({"Ok":path}))
-                                .repeat(if n == 3 { 1 } else { n })
+                                .repeat(if n >= 3 { 1 } else { n })
                                 .into_bytes()
                         }
                         _ => panic!(),

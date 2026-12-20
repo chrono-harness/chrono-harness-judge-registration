@@ -72,7 +72,7 @@ jobs:
           set -euo pipefail
           prefix="$RUNNER_TEMP/release-tools"
           cargo install --locked --root "$prefix" --git https://github.com/chrono-harness/chrono-harness-runner.git \
-            --rev 31f6a9be35890a78de01c5a30385049689317226 chrono-harness
+            --rev 5cf6bcf0b17c6d0f477bbb9b5542ceaf1b2b6e6e chrono-harness
           echo "$prefix/bin" >> "$GITHUB_PATH"
       - name: Exercise classification and installed judge binding with the pinned runner
         env:
