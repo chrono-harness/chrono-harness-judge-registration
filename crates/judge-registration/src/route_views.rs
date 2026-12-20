@@ -58,6 +58,7 @@ pub(crate) fn endpoint(r: &Registrations) -> Value {
 
 #[cfg(not(verus_keep_ghost))]
 /// Interpret the actual fixed commits once, retaining the producing Git reader on errors too.
+// verus-boundary ddcdb32f82df9979ec5ce1840688c3ecfdb922e806f0f53987ce948f3526e38f Serialize both installed endpoints and include the optional Git observation returned by with_request even for failed reads.
 pub fn views(input: impl Read) -> Result<Value, String> {
     let request: Request = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     let (result, observation) = InstalledGit::with_request(&request, |reader| {

@@ -606,6 +606,36 @@ fn historical_owner_lookup_preserves_the_registry_and_kind() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn migration_reports_are_bound_to_ordered_units() {
+    use registration::test_retirements::migration_original;
+    broadcast use vstd::array::group_array_axioms;
+    proof { reveal_strlit("a"); reveal_strlit("b"); }
+    let names = ["a".to_string(), "b".to_string()];
+    let reversed = ["b".to_string(), "a".to_string()];
+    let short = ["a".to_string()];
+    let receipt = 77u8;
+    let valid = migration_original(Some((&names, &receipt)), &names);
+    let mismatch = migration_original(Some((&names, &receipt)), &reversed);
+    let partial = migration_original(Some((&names, &receipt)), &short);
+    let absent = migration_original::<u8>(None, &names);
+    assert(valid == Ok::<_, &str>(&receipt));
+    assert(mismatch.is_err() && partial.is_err());
+    assert(absent matches Err(e) && e@ == "missing original migration inputs for the selected units"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn worktree_does_not_replace_an_empty_snapshot_with_a_direct_read() {
+    use registration::worktree::snapshot_source;
+    let from_tree = |count: usize| -> (value: usize) ensures value == count, { count };
+    let no_tree = |_count: usize| -> (value: usize) requires false, { 0 };
+    let fallback = || -> (value: usize) ensures value == 19, { 19 };
+    let forbidden = || -> (value: usize) requires false, { 0 };
+    let empty = snapshot_source(Some(0usize), from_tree, forbidden);
+    let direct = snapshot_source(None, no_tree, fallback);
+    assert(empty == 0 && direct == 19);
+}
+
+#[cfg(verus_keep_ghost)]
 fn collection_queries_require_both_the_checkout_and_the_collection_scope() {
     use registration::test_retirements::read_collection;
     let no_read = || -> (r: Result<u8, String>) requires false, { Ok(0) };

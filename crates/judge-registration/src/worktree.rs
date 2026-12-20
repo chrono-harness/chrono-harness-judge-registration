@@ -5,6 +5,20 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// A selected snapshot must use its supplied tree, including an empty one.
+pub(crate) fn snapshot_source<T, R, F, G>(tree: Option<T>, selected: F, direct: G) -> (out: R)
+    where F: FnOnce(T) -> R, G: FnOnce() -> R,
+    requires
+        forall|t: T| tree == Some(t) ==> #[trigger] selected.requires((t,)),
+        tree.is_none() ==> direct.requires(()),
+    ensures match tree {
+        Some(t) => selected.ensures((t,), out),
+        None => direct.ensures((), out),
+    },
+{
+    match tree { Some(t) => selected(t), None => direct() }
+}
+
 /// A valid config supplies the worktree's FILEMAP path; config errors have precedence.
 pub(crate) fn admitted_filemap<'a>(validated: Result<(), String>, path: Option<&'a str>)
     -> (answer: Result<&'a str, String>)
@@ -70,6 +84,7 @@ pub(super) fn validate_custody_filemap(filemap: &Value) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 47b189972bc9dd66149087d9593b30e507ef31a64c0eeb98dfe5e95c3856f9fb Decode the custody request and provide native JSON loaders and path validation to snapshot_source.
 pub fn query(mut input: impl std::io::Read) -> Result<Value, String> {
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -79,15 +94,16 @@ pub fn query(mut input: impl std::io::Read) -> Result<Value, String> {
             documents,
             tree,
         } => {
-            let admitted = match tree {
-                Some(tree) => {
+            let admitted = snapshot_source(
+                tree,
+                |tree| {
                     for path in tree.keys() {
                         schema::literal_path(path).map_err(|e| format!("tree: {e}"))?;
                     }
-                    Registrations::load_selected(&documents, &entry, None, || Ok(tree))?
-                }
-                None => Registrations::load(&documents, &entry)?,
-            };
+                    Registrations::load_selected(&documents, &entry, None, || Ok(tree))
+                },
+                || Registrations::load(&documents, &entry),
+            )?;
             // The caller already holds the source config, projects and workflow.
             // Only FILEMAP is transformed by registration's configuration selection.
             Ok(

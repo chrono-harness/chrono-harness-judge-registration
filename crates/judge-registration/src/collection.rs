@@ -82,6 +82,7 @@ pub struct Report {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9c597fd68117c1ea131935d3fceca6f18db18f7cf938bf1aba6f032a2f357990 Supply the JSON execution_units presence and the full-profile evidence reader to declared_units.
 pub fn execution_units(config: &Value) -> Result<Option<Value>, String> {
     declared_units(config.get("execution_units").is_some(), || {
         wire::evidence(json!({"operation":"full-execution-units","profile":config}))
@@ -89,6 +90,7 @@ pub fn execution_units(config: &Value) -> Result<Option<Value>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bfd3bc6713c33c0b76f0f70bed85d1c5dde93a4c48dad2cc1df6dfd23b99a684 Forward the original unit registry and selected names to the required-units evidence protocol.
 pub fn required(units: &Value, selected: &BTreeSet<String>) -> Result<Vec<String>, String> {
     wire::evidence(json!({"operation":"required-units","units":units,"selected":selected}))
 }
