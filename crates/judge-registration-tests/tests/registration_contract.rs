@@ -122,9 +122,10 @@ fn registration_cli(root: &Path) -> Command {
 
 #[cfg(not(verus_keep_ghost))]
 fn closed_stdout() -> std::process::Stdio {
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    writer.into()
+    // The write must fail even if another child temporarily holds a peer descriptor.
+    let (_peer, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    writer.shutdown(std::net::Shutdown::Write).unwrap();
+    std::os::fd::OwnedFd::from(writer).into()
 }
 
 #[cfg(not(verus_keep_ghost))]
