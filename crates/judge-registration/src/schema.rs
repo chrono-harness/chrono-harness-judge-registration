@@ -83,15 +83,30 @@ fn nullable_digest(null: bool, text: Option<&str>) -> (result: std::result::Resu
     }
 }
 
-pub(crate) fn accepts_registry_pair(config:Option<u64>, judges:Option<u64>, historical:bool) -> (valid:bool)
-    ensures valid == ((config == Some(5u64) && judges == Some(2u64))
-        || (historical && judges == Some(1u64) && (config matches Some(c) && 1 <= c <= 4))),
+pub(crate) fn admit_registry_pair(config: Option<u64>, judges: Option<u64>, historical: bool)
+    -> (out: std::result::Result<(), &'static str>)
+    ensures
+        out.is_ok() == ((config == Some(5u64) && judges == Some(2u64))
+            || (historical && judges == Some(1u64) && (config matches Some(c) && 1 <= c <= 4))),
+        out matches Err(reason) ==> reason@ == "migrate active config to v5 and judges to v2 together"@,
 {
     match (config, judges) {
-        (Some(5), Some(2)) => true,
-        (Some(c), Some(1)) => historical && 1 <= c && c <= 4,
-        _ => false,
+        (Some(5), Some(2)) => Ok(()),
+        (Some(c), Some(1)) if historical && 1 <= c && c <= 4 => Ok(()),
+        _ => Err("migrate active config to v5 and judges to v2 together"),
     }
+}
+
+fn required_judge_fields() -> (fields: [&'static str; 6])
+    ensures
+        fields[0]@ == "id"@,
+        fields[1]@ == "executable"@,
+        fields[2]@ == "argv"@,
+        fields[3]@ == "selector"@,
+        fields[4]@ == "modes"@,
+        fields[5]@ == "after"@,
+{
+    ["id", "executable", "argv", "selector", "modes", "after"]
 }
 
 pub(crate) fn project_registry_languages(version: Option<u64>)
@@ -324,6 +339,7 @@ use std::collections::BTreeSet;
 #[cfg(not(verus_keep_ghost))]
 type Result<T = ()> = std::result::Result<T, String>;
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e7113727fce522cb89b5c762a49e391610aedb4ed27f89968449359caca4bb0f Borrow JSON keys in map order and concatenate the verified diagnostic parts.
 pub fn object<'a>(
     v: &'a Value,
     required: &[&str],
@@ -1340,13 +1356,9 @@ pub fn judges(v: &Value) -> Result {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d5f93bf1bd7b0c90d8659aca89c9414323a6d61771b00f1f678069a73ff6619e Pass the JSON binding and verified judge fields to object without optional fields.
 pub(crate) fn judge_fields(binding: &Value) -> Result {
-    object(
-        binding,
-        &["id", "executable", "argv", "selector", "modes", "after"],
-        &[],
-    )?;
-    Ok(())
+    object(binding, &required_judge_fields(), &[]).map(|_| ())
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn workflow(v: &Value) -> Result {

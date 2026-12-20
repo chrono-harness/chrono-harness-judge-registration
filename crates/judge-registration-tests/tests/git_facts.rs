@@ -4,12 +4,17 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 verus! {
 fn declaration_versions_do_not_mix_history_with_execution() {
-    use super::registration::schema::accepts_registry_pair;
-    super::expect(accepts_registry_pair(Some(5), Some(2), false));
-    super::expect(!accepts_registry_pair(Some(4), Some(1), false));
-    super::expect(accepts_registry_pair(Some(4), Some(1), true));
-    super::expect(!accepts_registry_pair(Some(5), Some(1), true));
-    super::expect(!accepts_registry_pair(Some(4), Some(2), true));
+    use super::registration::schema::admit_registry_pair;
+    super::expect(admit_registry_pair(Some(5), Some(2), false).is_ok());
+    super::expect(admit_registry_pair(Some(5), Some(2), true).is_ok());
+    super::expect(admit_registry_pair(Some(4), Some(1), false).is_err());
+    super::expect(admit_registry_pair(Some(4), Some(1), true).is_ok());
+    super::expect(admit_registry_pair(Some(1), Some(1), true).is_ok());
+    super::expect(admit_registry_pair(Some(0), Some(1), true).is_err());
+    super::expect(admit_registry_pair(Some(5), Some(1), true).is_err());
+    super::expect(admit_registry_pair(Some(4), Some(2), true).is_err());
+    super::expect(admit_registry_pair(None, Some(2), false).is_err());
+    super::expect(admit_registry_pair(Some(5), None, false).is_err());
 }
 }
 
