@@ -1900,6 +1900,35 @@ fn strict_five_schemas_duplicate_keys_ids_and_unknown_fields() {
 }
 
 #[test]
+fn registration_distinguishes_optional_empty_text_from_empty_input_names() {
+    use chrono_judge_registration::Registrations;
+    let mut values = support::values();
+    let config = values.get_mut(support::CONFIG).unwrap();
+    config["schema_version"] = json!(3);
+    config["input_closure"] = json!({
+        "status": "incomplete", "unresolved": [""],
+        "bindings": [{"id":"runtime","consumer":"judge:registration","kind":"toolchain","inputs":[]}]
+    });
+    let load = |values| Registrations::load(values, support::CONFIG).err();
+    assert_eq!(load(&values), None);
+    for (field, value, expected) in [
+        ("unresolved", json!(false), "expected array"),
+        ("unresolved", json!(["", null]), "expected string array"),
+        ("inputs", json!(["tool:rust", ""]), "expected nonempty string array"),
+        ("inputs", json!(["tool:rust", 1]), "expected nonempty string array"),
+    ] {
+        let mut changed = values.clone();
+        let closure = &mut changed.get_mut(support::CONFIG).unwrap()["input_closure"];
+        if field == "inputs" {
+            closure["bindings"][0][field] = value;
+        } else {
+            closure[field] = value;
+        }
+        assert_eq!(load(&changed), Some(format!("config: {expected}")));
+    }
+}
+
+#[test]
 fn input_closure_bindings_are_v3_only() {
     for schema_version in [1, 2] {
         let mut h = Host::new();

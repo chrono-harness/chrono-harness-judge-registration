@@ -6,6 +6,59 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn required_array<T>(value: Option<&Vec<T>>) -> (out: std::result::Result<&Vec<T>, String>)
+    ensures
+        out.is_ok() == value.is_some(),
+        out matches Ok(rows) ==> value == Some(rows),
+        out matches Err(message) ==> message@ == "expected array"@,
+{
+    match value {
+        Some(rows) => Ok(rows),
+        None => Err("expected array".to_string()),
+    }
+}
+
+trait StringElement {
+    spec fn text_view(&self) -> Option<Seq<char>>;
+
+    fn text(&self) -> (out: Option<&str>)
+        ensures self.text_view() == match out { Some(s) => Some(s@), None => None };
+}
+
+spec fn valid_element<T: StringElement>(row: &T, nonempty: bool) -> bool {
+    row.text_view() matches Some(s) && (!nonempty || s.len() > 0)
+}
+
+fn string_elements<T: StringElement>(rows: &[T], nonempty: bool)
+    -> (out: std::result::Result<(), String>)
+    ensures
+        out.is_ok() == (forall|i: int| 0 <= i < rows.len() ==>
+            valid_element(#[trigger] &rows[i], nonempty)),
+        out matches Err(message) ==> message@ == if nonempty {
+            "expected nonempty string array"@
+        } else {
+            "expected string array"@
+        },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant
+            i <= rows.len(),
+            forall|j: int| 0 <= j < i ==> valid_element(#[trigger] &rows[j], nonempty),
+        decreases rows.len() - i,
+    {
+        if !matches!(rows[i].text(), Some(s) if !nonempty || !s.is_empty()) {
+            return Err(if nonempty {
+                "expected nonempty string array".to_string()
+            } else {
+                "expected string array".to_string()
+            });
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 fn required_string(value: Option<&str>) -> (result: std::result::Result<&str, String>)
     ensures
         result.is_ok() == (value matches Some(s) && s@.len() > 0),
@@ -290,26 +343,26 @@ pub fn string(v: &Value) -> Result<&str> {
     required_string(v.as_str())
 }
 #[cfg(not(verus_keep_ghost))]
+impl StringElement for Value {
+    // verus-boundary 0428309c6452016882f471cfd53f26cdb5f0ae129d2a820a21a566e8655efe50 serde_json observes a borrowed string or a different JSON type.
+    fn text(&self) -> Option<&str> {
+        self.as_str()
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary e9259703e7fa24d35ffa65fef9e7f4b6292292e8c75b03ceed2d3382256f5031 serde_json supplies the optional array to required_array.
 pub fn array(v: &Value) -> Result<&Vec<Value>> {
-    v.as_array().ok_or("expected array".into())
+    required_array(v.as_array())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e49b18fb0794c297fd118756163a4929739bc78328c0190324ee306631460462 Pass a borrowed JSON array to the string check that accepts empty text.
 fn strings(v: &Value) -> Result {
-    for s in array(v)? {
-        if !s.is_string() {
-            return Err("expected string array".into());
-        }
-    }
-    Ok(())
+    string_elements(array(v)?, false)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ac0f909a74bcd8855712508bc509974d6a77c91b7eee53892c5eb0f7f1969ce9 Pass a borrowed JSON array to the nonempty identifier check.
 fn nonempty_strings(v: &Value) -> Result {
-    for s in array(v)? {
-        if string(s).is_err() {
-            return Err("expected nonempty string array".into());
-        }
-    }
-    Ok(())
+    string_elements(array(v)?, true)
 }
 #[cfg(not(verus_keep_ghost))]
 fn unique(v: &Value, key: Option<&str>) -> Result {
