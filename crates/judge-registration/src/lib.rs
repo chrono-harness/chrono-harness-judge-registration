@@ -57,8 +57,8 @@ pub mod worktree;
 #[cfg(not(verus_keep_ghost))]
 pub use transition::{
     ambiguity_repaired, classification_views, downstream_validator, filemap_views, interpret,
-    replacements, retirement_declaration, retirement_requests, reused_tools,
-    validate_test_retirement, views,
+    replacements, replay_conversion_request, retirement_declaration, retirement_requests,
+    reused_tools, validate_test_retirement, views,
 };
 #[cfg(not(verus_keep_ghost))]
 pub use verified_nodes::NodeKind;
