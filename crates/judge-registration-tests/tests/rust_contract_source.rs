@@ -13,6 +13,23 @@ fn check_rust_contract_source_expectations() {
     super::expect(accepts_declaration(false, false, true, true));
     super::expect(!accepts_declaration(false, true, true, false));
 }
+
+fn distinguishes_an_ensures_clause_from_a_method_and_ends_it_before_other_clauses() {
+    use super::registration::rust_contract_source::{begins_ensures, next_clause, nonproduction, substantive_token};
+    proof {
+        reveal_strlit("."); reveal_strlit("=>"); reveal_strlit(",");
+        reveal_strlit("cfg"); reveal_strlit("test"); reveal_strlit("not(test)");
+        reveal_strlit("verus_keep_ghost"); reveal_strlit("n");
+        reveal_strlit("("); reveal_strlit(")"); reveal_strlit("true");
+    }
+    super::expect(begins_ensures("ensures", None));
+    super::expect(begins_ensures("ensures", Some("=>")));
+    super::expect(!begins_ensures("ensures", Some(".")));
+    super::expect(!substantive_token("true") && substantive_token("n"));
+    super::expect(next_clause("decreases") && next_clause("returns"));
+    super::expect(nonproduction("cfg", Some("test")));
+    super::expect(!nonproduction("cfg", Some("not(test)")));
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
