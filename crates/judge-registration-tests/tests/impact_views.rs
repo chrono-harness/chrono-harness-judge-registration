@@ -1,9 +1,35 @@
 //! FILEMAP consumes these registration responses at the process boundary.
+#![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+fn ambiguous_or_incomplete_test_aliases() {
+    use super::registration::registrations::{bindings_complete, unique_definition};
+    let pair = [1u8, 2u8];
+    let single = [2u8];
+    let absent: [u8; 0] = [];
+    super::expect(unique_definition(&pair).is_none());
+    super::expect(unique_definition(&absent).is_none());
+    let chosen = unique_definition(&single);
+    assert(chosen matches Some(value) && *value == 2u8);
+    super::expect(bindings_complete(2, 2));
+    super::expect(!bindings_complete(2, 1));
+    super::expect(!bindings_complete(1, 2));
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use chrono_judge_registration::impact_views;
+#[cfg(not(verus_keep_ghost))]
 use chrono_registration_fixture::{CONFIG, FM, Values, load, script_pair, values};
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::{collections::BTreeMap, path::Path};
 
+#[cfg(not(verus_keep_ghost))]
 fn originals(values: &Values) -> BTreeMap<&str, String> {
     values
         .iter()
@@ -11,6 +37,7 @@ fn originals(values: &Values) -> BTreeMap<&str, String> {
         .collect()
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn fixed(base: &Values, candidate: &Values) -> Result<Value, String> {
     let query = json!({
         "operation":{"mode":"endpoints","base":"1".repeat(40),"candidate":"2".repeat(40),"config":CONFIG},
@@ -19,6 +46,7 @@ fn fixed(base: &Values, candidate: &Values) -> Result<Value, String> {
     impact_views::query(Path::new("."), query.to_string().as_bytes())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn seal(request: &mut chrono_judge_registration::wire::Request) {
     let mut payload = serde_json::to_value(&*request).unwrap();
     payload.as_object_mut().unwrap().remove("request_id");
