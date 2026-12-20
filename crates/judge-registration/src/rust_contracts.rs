@@ -160,6 +160,31 @@ pub fn consumes_source(runtime_edge: bool, rust_unit: bool, owns_source: bool)
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum RootOwner { Production, DedicatedTest }
+
+/// A dedicated test may compile a production source again, but cannot replace its production proof.
+pub fn root_ownership(
+    tool: &str, action: &str, production: &str, dedicated: Option<&str>,
+) -> (out: Option<RootOwner>)
+    ensures
+        out.is_none() == (tool@ != "verus"@ || (action@ != production@
+            && !(dedicated matches Some(test) && action@ == test@))),
+        out == Some(RootOwner::Production) <==> tool@ == "verus"@ && action@ == production@,
+        out == Some(RootOwner::DedicatedTest) <==> tool@ == "verus"@ && action@ != production@
+            && (dedicated matches Some(test) && action@ == test@),
+{
+    if tool != "verus" {
+        None
+    } else if action == production {
+        Some(RootOwner::Production)
+    } else if matches!(dedicated, Some(test) if action == test) {
+        Some(RootOwner::DedicatedTest)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum RootError { MissingAction, Unscheduled, WeakFlags, Partial, WrongRoot }
 
 /// Admit a declared proof only when this unit performs full verification of the same root.
@@ -185,8 +210,8 @@ pub use host::{check, check_candidate};
 #[cfg(not(verus_keep_ghost))]
 mod host {
     use super::{
-        RootError, admit_root, consumes_source, contains_argument, first_partial, is_rust_path,
-        selects_contracts, single_root, strict_flags,
+        RootError, RootOwner, admit_root, consumes_source, contains_argument, first_partial,
+        is_rust_path, root_ownership, selects_contracts, single_root, strict_flags,
     };
     use crate::execution::{self, Method, Plan};
     use crate::inputs::checked_path;
@@ -284,6 +309,7 @@ mod host {
             id: &str,
             files: &[&Value],
             test: &str,
+            dedicated: Option<&str>,
         ) -> Result<Vec<String>, String> {
             let proofs = self
                 .methods
@@ -317,36 +343,41 @@ mod host {
                     ));
                 }
                 let verification = &file["verification"];
-                let roots = if verification["role"] == "program" {
-                    let roots = schema::array(&verification["roots"])?;
-                    if roots.is_empty() {
-                        errors.push(format!("{location}: register a production Verus root"));
-                    }
-                    roots.as_slice()
+                let program = verification["role"] == "program";
+                let roots = if program {
+                    schema::array(&verification["roots"])?.as_slice()
                 } else {
                     &[]
                 };
+                let mut production = false;
                 for root in roots {
                     let op = schema::string(&root["operation"])?;
                     let root_path = schema::string(&root["path"])?;
-                    bound.insert(op);
-                    let action =
-                        self.methods
-                            .get(op)
-                            .and_then(|methods| match methods.as_slice() {
-                                [m] if m.owner == owner && m.tool == "verus" => Some(m),
-                                _ => None,
-                            });
+                    let action = self.methods.get(op).and_then(|methods| {
+                        let [method] = methods.as_slice() else {
+                            return None;
+                        };
+                        if root_ownership(&method.tool, &method.owner, owner, dedicated)?
+                            == RootOwner::Production
+                        {
+                            production = true;
+                            bound.insert(op);
+                        }
+                        Some(method)
+                    });
                     if let Some(message) =
                         root_diagnostic(action, self.plans.get(&target), op, root_path, &target)
                     {
                         errors.push(format!("{location}: {message}"));
                     }
                 }
+                if program && !production {
+                    errors.push(format!("{location}: register a production Verus root"));
+                }
                 if let Err(error) = crate::rust_contract_source::check_source(
                     path,
                     &bytes(self.root, path)?,
-                    !roots.is_empty(),
+                    production,
                 ) {
                     errors.push(error);
                 }
@@ -422,7 +453,26 @@ mod host {
                 }
                 found += 1;
                 if let Some(test) = unit[pair].as_str() {
-                    errors.extend(registry.check_unit(&owner, id, &files, test)?);
+                    let mut matches = schema::array(&projects[collection])?
+                        .iter()
+                        .filter(|row| row["id"] == test);
+                    let dedicated = matches
+                        .next()
+                        .filter(|row| {
+                            matches.next().is_none()
+                                && test != id
+                                && row["tests_for"] == id
+                                && row.get(pair).is_none()
+                                && (prefix == "script" || row["kind"] == "test")
+                        })
+                        .map(|_| format!("{prefix}:{test}"));
+                    errors.extend(registry.check_unit(
+                        &owner,
+                        id,
+                        &files,
+                        test,
+                        dedicated.as_deref(),
+                    )?);
                 } else {
                     errors.push(format!(
                         "{id}: register the test plan that runs its Verus actions"

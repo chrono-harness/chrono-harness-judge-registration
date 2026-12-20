@@ -6,7 +6,12 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 verus! {
 fn check_rust_contracts_expectations() {
-    use super::registration::rust_contracts::{admit_root, consumes_source, RootError};
+    use super::registration::rust_contracts::{admit_root, consumes_source, root_ownership, RootError, RootOwner};
+    super::expect(matches!(root_ownership("verus", "api", "api", Some("tests")), Some(RootOwner::Production)));
+    super::expect(matches!(root_ownership("verus", "tests", "api", Some("tests")), Some(RootOwner::DedicatedTest)));
+    super::expect(root_ownership("verus", "tests", "api", None).is_none());
+    super::expect(root_ownership("verus", "other", "api", Some("tests")).is_none());
+    super::expect(root_ownership("rustup", "tests", "api", Some("tests")).is_none());
     super::expect(consumes_source(true, false, false));
     super::expect(!consumes_source(false, false, true));
     super::expect(admit_root(true, true, true, false, true).is_ok());
@@ -127,6 +132,89 @@ mod native {
             let errors = self.check(None).unwrap().join("\n");
             assert!(errors.contains(text), "{errors:?} did not contain {text:?}");
         }
+    }
+
+    fn paired_host() -> Host {
+        let mut host = Host::new();
+        std::fs::write(host.dir.path().join("tests.rs"), "mod page;").unwrap();
+        host.projects["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"api-tests", "kind":"test", "tests_for":"api", "language":"rust",
+                "actions":{"proof":{"operation":"test-proof","tool":"verus",
+                    "argv":["--no-cheating","--no-external-by-default","tests.rs"]}}
+            }));
+        host.map["execution_plans"]["test:api-tests"]["operations"] =
+            json!(["contracts", "prove", "test-proof"]);
+        host.map["files"][0]["verification"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"tests.rs","operation":"test-proof"}));
+        host
+    }
+
+    #[test]
+    fn production_module_can_also_be_required_by_its_dedicated_test() {
+        let mut host = paired_host();
+        for selected in [None, Some("api")] {
+            assert_eq!(host.check(selected).unwrap(), Vec::<String>::new());
+        }
+        host.map["files"][0]["verification"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        host.rejects("page.rs): register a production Verus root");
+    }
+
+    #[test]
+    fn paired_script_proofs_require_strict_flags_and_the_reverse_link() {
+        let mut host = paired_host();
+        let mut scripts = host.projects["projects"].take();
+        host.projects["projects"] = json!([]);
+        for script in scripts.as_array_mut().unwrap() {
+            script.as_object_mut().unwrap().remove("kind");
+        }
+        scripts[0].as_object_mut().unwrap().remove("test_project");
+        scripts[0]["test_script"] = json!("api-tests");
+        scripts[0]["path"] = json!(ROOT);
+        scripts[1]["path"] = json!("tests.rs");
+        host.projects["scripts"] = scripts;
+        for file in host.map["files"].as_array_mut().unwrap() {
+            file["edges"][0]["to"] = json!("script:api");
+        }
+        assert_eq!(host.check(Some("api")).unwrap(), Vec::<String>::new());
+        assert_eq!(host.check(None).unwrap(), Vec::<String>::new());
+        host.projects["scripts"][1]["actions"]["proof"]["argv"][0] = json!("--compile");
+        host.rejects("test-proof must use both strict Verus flags");
+        host.projects["scripts"][1]["tests_for"] = json!("elsewhere");
+        host.rejects("test-proof requires an unambiguous Verus action");
+    }
+
+    #[test]
+    fn additional_proof_requires_unique_reciprocal_pair_and_strict_scheduled_action() {
+        let mut host = paired_host();
+        host.projects["projects"][1]["tests_for"] = json!("other");
+        host.rejects("test-proof requires an unambiguous Verus action");
+        let mut host = paired_host();
+        let duplicate = host.projects["projects"][1].clone();
+        host.projects["projects"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        host.rejects("test-proof requires an unambiguous Verus action");
+        let mut host = paired_host();
+        host.map["execution_plans"]["test:api-tests"]["operations"] = json!(["contracts", "prove"]);
+        host.rejects("schedule test-proof in test:api-tests");
+        let mut host = paired_host();
+        host.projects["projects"][1]["actions"]["proof"]["argv"][2] = json!(ROOT);
+        host.rejects("must compile its declared root tests.rs");
+        let mut host = paired_host();
+        host.projects["projects"][1]["actions"]["proof"]["argv"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("--no-verify"));
+        host.rejects("--no-verify restricts production verification");
     }
 
     #[test]
