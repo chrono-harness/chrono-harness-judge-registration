@@ -30,6 +30,29 @@ use vstd::vpanic as panic;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn original_versions_use_the_selected_configuration_and_its_registry_paths() {
+    use super::registration::registrations::original_schema;
+    proof {
+        reveal_strlit("config"); reveal_strlit("workflow"); reveal_strlit("host");
+        reveal_strlit("rules"); reveal_strlit("unavailable");
+    }
+    let lookup = |p: &str| -> (result: Option<u64>)
+        ensures result == (if p@ == "host"@ { Some(5u64) }
+            else if p@ == "rules"@ { Some(1u64) } else { None }),
+    {
+        if p == "host" { Some(5) } else if p == "rules" { Some(1) } else { None }
+    };
+    let config = original_schema("config", "host", Some("rules"), lookup);
+    let workflow = original_schema("workflow", "host", Some("rules"), lookup);
+    let no_path = original_schema("workflow", "host", None, lookup);
+    let no_version = original_schema("workflow", "host", Some("unavailable"), lookup);
+    assert(config matches Ok((p, n)) && p@ == "host"@ && n == 5);
+    assert(workflow matches Ok((p, n)) && p@ == "rules"@ && n == 1);
+    assert(no_path matches Err(e) && e@ == "original registry path"@);
+    assert(no_version matches Err(e) && e@ == "original schema version"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn fragment_identity_and_local_plan_selection() {
     use super::registration::registrations::{
         AssignmentError, RowIdentity, local_test, missing_profile, row_identity, unit_section,
@@ -4007,6 +4030,30 @@ fn filemap_tree_view_is_explicit_and_preserves_the_legacy_view() {
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn original_registry_documents_and_versions_survive_loading() {
+    let documents = support::values();
+    let regs = support::load(&documents);
+    assert_eq!(regs.entry_path(), support::CONFIG);
+    assert_eq!(regs.entry(), &documents[support::CONFIG]);
+    assert_eq!(regs.effective_config_path(), support::CONFIG);
+    assert!(regs.selection().is_none());
+    assert_eq!(regs.original_schemas().len(), 5);
+    for (name, path, observed) in [
+        ("config", support::CONFIG, regs.config()),
+        ("judges", support::JUDGES, regs.judges()),
+        ("projects", support::PROJECTS, regs.projects()),
+        ("filemap", support::FM, regs.filemap()),
+        ("workflow", support::WORKFLOW, regs.workflow()),
+    ] {
+        let original = &documents[path];
+        assert_eq!(observed, original);
+        let (source, version) = &regs.original_schemas()[name];
+        assert_eq!(source, path);
+        assert_eq!(*version, original["schema_version"].as_u64().unwrap());
     }
 }
 
