@@ -286,6 +286,7 @@ mod native {
                         .is_some_and(|n| spelling(n, source) == "&")
                 }
                 "exists" => !next.is_some_and(|s| s.starts_with('|')),
+                "proof" => next == Some("."),
                 "open" | "closed" => !matches!(next, Some("spec" | "proof" | "exec" | "fn")),
                 "matches" => matches!(next, Some("!" | "}")),
                 // Parse the grouped use tree as Rust. The compiler checks
