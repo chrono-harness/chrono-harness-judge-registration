@@ -1909,8 +1909,7 @@ fn registration_distinguishes_optional_empty_text_from_empty_input_names() {
         "status": "incomplete", "unresolved": [""],
         "bindings": [{"id":"runtime","consumer":"judge:registration","kind":"toolchain","inputs":[]}]
     });
-    let load = |values| Registrations::load(values, support::CONFIG).err();
-    assert_eq!(load(&values), None);
+    assert_eq!(Registrations::load(&values, support::CONFIG).err(), None);
     for (field, value, expected) in [
         ("unresolved", json!(false), "expected array"),
         ("unresolved", json!(["", null]), "expected string array"),
@@ -1932,7 +1931,10 @@ fn registration_distinguishes_optional_empty_text_from_empty_input_names() {
         } else {
             closure[field] = value;
         }
-        assert_eq!(load(&changed), Some(format!("config: {expected}")));
+        assert_eq!(
+            Registrations::load(&changed, support::CONFIG).err(),
+            Some(format!("config: {expected}"))
+        );
     }
 }
 
