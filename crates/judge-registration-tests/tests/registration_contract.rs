@@ -5609,13 +5609,7 @@ fn observed_versions_still_require_the_request_bound_git() {
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[test]
-fn migration_uses_the_observed_tool_for_the_selected_script() {
-    let mut host = Host::new();
-    fs::write(host.root().join("s.sh"), "fixture").unwrap();
-    host.candidate = commit(host.root());
-    let _ = request_fixture::sealed(&host, host.context(), false);
-    let state = host.root().join(".chrono-harness/state");
+fn migration_documents() -> (support::Values, support::Values) {
     let raw = support::values();
     let mut docs = raw.clone();
     support::script_pair(&mut docs, "st");
@@ -5644,6 +5638,87 @@ fn migration_uses_the_observed_tool_for_the_selected_script() {
         "local":{"operation":"prepare.check.local","tool":"sh","argv":["local"]},
         "ci":{"operation":"prepare.check.ci","tool":"sh","argv":["ci"]}
     });
+    (raw, docs)
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn collected_conversion_stops_at_the_first_invalid_original() {
+    use chrono_judge_registration::{views, wire};
+
+    let mut host = Host::new();
+    let (raw, mut docs) = migration_documents();
+    for (path, value) in &raw {
+        write(host.root(), path, value);
+    }
+    host.base = commit(host.root());
+    let path = ".chrono-harness/state/one.json";
+    let manifest = ".chrono-harness/state/manifest.json";
+    docs.get_mut(support::CONFIG).unwrap()["execution_units"] = json!({
+        "units":{"one":{"tests":[],"report_path":path}},
+        "shared_operations":{},"collection_limits":{"manifest_bytes":1024,"report_bytes":1024},
+        "report_path":".chrono-harness/state/collected.json"
+    });
+    for (name, value) in &docs {
+        write(host.root(), name, value);
+    }
+    host.candidate = commit(host.root());
+    let mut request = request_fixture::sealed(&host, host.context(), false);
+    request["scope"] = json!({"kind":"collect","manifest":manifest});
+    request.as_object_mut().unwrap().remove("request_id");
+    request["request_id"] = json!(wire::digest(&request).unwrap());
+    let request: wire::Request = serde_json::from_value(request).unwrap();
+    let run = |reports: Value| {
+        write(
+            host.root(),
+            manifest,
+            &json!({"schema":"chrono-full-collection/v1","reports":reports}),
+        );
+        views(&request)
+            .err()
+            .expect("missing or invalid retained conversion")
+    };
+    let save = |records: Value| {
+        let bytes = serde_json::to_vec(&json!({"judges":records})).unwrap();
+        fs::write(host.root().join(path), &bytes).unwrap();
+        json!({"unit":"one","path":path,"sha256":wire::sha256(&bytes)})
+    };
+    let absent = json!({"unit":"missing","path":path,"sha256":"f".repeat(64)});
+    let missing = save(json!([{"id":"other"}]));
+    let mut stale = missing.clone();
+    stale["sha256"] = json!("0".repeat(64));
+    assert_eq!(
+        run(json!([stale, absent])),
+        "E_COLLECTION_INPUT: original report digest"
+    );
+    assert_eq!(
+        run(json!([absent, stale])),
+        "E_COLLECTION_INPUT: unregistered original unit"
+    );
+    assert_eq!(run(json!([missing])), "original registration");
+    let empty = save(json!([
+        {"id":"other"}, {"id":"registration"},
+        {"id":"registration","response":{"outputs":{"registration_view":{"conversion":{}}}}}
+    ]));
+    assert_eq!(
+        run(json!([empty])),
+        "E_MIGRATION: collection lacks original conversion evidence"
+    );
+    assert_eq!(
+        run(json!([empty, empty])),
+        "E_COLLECTION_INPUT: original unit registration"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn migration_uses_the_observed_tool_for_the_selected_script() {
+    let mut host = Host::new();
+    fs::write(host.root().join("s.sh"), "fixture").unwrap();
+    host.candidate = commit(host.root());
+    let _ = request_fixture::sealed(&host, host.context(), false);
+    let state = host.root().join(".chrono-harness/state");
+    let (raw, docs) = migration_documents();
     write(
         host.root(),
         ".chrono-harness/state/selector-plan.json",

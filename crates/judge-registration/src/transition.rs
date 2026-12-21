@@ -292,6 +292,167 @@ fn version_admission<F: FnOnce() -> Result<(), String>>(
     if required { validate() } else { Ok(()) }
 }
 
+fn collection_manifest(scope: &Option<super::wire::Scope>) -> (out: Option<&str>)
+    ensures match scope {
+        Some(super::wire::Scope::Collect { manifest }) => out matches Some(path) && path@ == manifest@,
+        _ => out.is_none(),
+    },
+{
+    match scope {
+        Some(super::wire::Scope::Collect { manifest }) => Some(manifest.as_str()),
+        _ => None,
+    }
+}
+
+fn original_unit(scope: &Option<super::wire::Scope>, expected: &str) -> (out: bool)
+    ensures out == match scope {
+        Some(super::wire::Scope::Unit { unit }) => unit@ == expected@,
+        _ => false,
+    },
+{
+    match scope {
+        Some(super::wire::Scope::Unit { unit }) => unit.as_str() == expected,
+        _ => false,
+    }
+}
+
+fn optional_check<T, F: FnOnce(T) -> Result<(), String>>(value: Option<T>, check: F)
+    -> (out: Result<(), String>)
+    requires forall|v:T| value == Some(v) ==> #[trigger] check.requires((v,)),
+    ensures match value { Some(v) => check.ensures((v,), out), None => out == Ok(()) },
+{
+    match value { Some(v) => check(v), None => Ok(()) }
+}
+
+fn view_checks<B, F, R, T>(binding: Option<B>, freeze: F, reservations: R, retirements: T)
+    -> (out: Result<(), String>)
+    where F: FnOnce(B) -> Result<(), String>, R: FnOnce() -> Result<(), String>,
+        T: FnOnce() -> Result<(), String>,
+    requires forall|b:B| binding == Some(b) ==> #[trigger] freeze.requires((b,)),
+        reservations.requires(()), retirements.requires(()),
+    ensures
+        (out.is_err() && (binding matches Some(b) && freeze.ensures((b,), out)))
+        || ((match binding { None => true, Some(b) => freeze.ensures((b,), Ok(())) })
+            && ((out.is_err() && reservations.ensures((), out))
+                || (reservations.ensures((), Ok(())) && retirements.ensures((), out)))),
+{
+    optional_check(binding, freeze)?;
+    reservations()?;
+    retirements()
+}
+
+fn snapshot_route<V, S, T, F, C, L, N>(
+    prior: Option<(V, bool)>, selected: bool, snapshots: S,
+    fixed: F, check: C, load: L, fresh: N,
+) -> (out: Result<T, String>)
+    where F: FnOnce(V, S) -> Result<T, String>, C: FnOnce(&V, &S) -> Result<(), String>,
+        L: FnOnce(V, S) -> Result<T, String>, N: FnOnce(S) -> Result<T, String>,
+    requires
+        forall|v:V| prior == Some((v, true)) ==> #[trigger] fixed.requires((v, snapshots)),
+        forall|v:V| prior == Some((v, false)) && selected ==> #[trigger] check.requires((&v, &snapshots)),
+        forall|v:V| prior == Some((v, false)) ==> #[trigger] load.requires((v, snapshots)),
+        prior.is_none() ==> fresh.requires((snapshots,)),
+    ensures match prior {
+        None => fresh.ensures((snapshots,), out),
+        Some((v, true)) => fixed.ensures((v, snapshots), out),
+        Some((v, false)) => if selected {
+            (out matches Err(e) && check.ensures((&v, &snapshots), Err(e)))
+            || (check.ensures((&v, &snapshots), Ok(())) && load.ensures((v, snapshots), out))
+        } else { load.ensures((v, snapshots), out) },
+    },
+{
+    match prior {
+        None => fresh(snapshots),
+        Some((v, true)) => fixed(v, snapshots),
+        Some((v, false)) => {
+            if selected { check(&v, &snapshots)?; }
+            load(v, snapshots)
+        },
+    }
+}
+
+// Each successful report supplies the state consumed by the next report.
+fn ordered_reports<'a, A, S, F>(reports: &'a [A], initial: S, step: F)
+    -> (out: Result<S, String>)
+    where F: Fn(&'a A, S) -> Result<S, String>,
+    requires forall|a:&'a A,s:S| #[trigger] step.requires((a,s)),
+    ensures exists|states:Seq<S>| states.len() > 0 && states[0] == initial
+        && states.len() <= reports.len() + 1
+        && (forall|i:int| 0 <= i < states.len()-1 ==> #[trigger] step.ensures(
+            (&reports@[i], states[i]), Ok(states[i+1])))
+        && match out {
+            Ok(value) => states.len() == reports.len()+1 && states.last() == value,
+            Err(e) => states.len() <= reports.len()
+                && step.ensures((&reports@[states.len()-1], states.last()), Err(e)),
+        },
+{
+    let mut state = initial;
+    let ghost mut states = seq![initial];
+    for i in 0..reports.len()
+        invariant
+            forall|a:&'a A,s:S| #[trigger] step.requires((a,s)),
+            states.len() == i+1, states[0] == initial, states.last() == state,
+            forall|j:int| 0 <= j < i ==> #[trigger] step.ensures(
+                (&reports@[j], states[j]), Ok(states[j+1])),
+    {
+        match step(&reports[i], state) {
+            Err(e) => {
+                assert(states.len() <= reports.len());
+                return Err(e);
+            },
+            Ok(next) => {
+                proof {
+                    assert forall|j:int| 0 <= j <= i implies #[trigger] step.ensures(
+                        (&reports@[j], states.push(next)[j]), Ok(states.push(next)[j+1])) by {
+                        if j < i { assert(step.ensures((&reports@[j], states[j]), Ok(states[j+1]))); }
+                    }
+                    states = states.push(next);
+                }
+                state = next;
+            }
+        }
+    }
+    assert(states.len() == reports.len()+1);
+    Ok(state)
+}
+
+fn first_registration<'a, T, F: Fn(&'a T) -> bool>(rows: &'a [T], matches_id: F)
+    -> (out: Result<&'a T, &'static str>)
+    requires forall|t:&'a T| #[trigger] matches_id.requires((t,)),
+    ensures match out {
+        Ok(t) => exists|i:int| 0 <= i < rows.len() && *t == rows@[i]
+            && #[trigger] matches_id.ensures((&rows@[i],), true)
+            && forall|j:int| 0 <= j < i ==> matches_id.ensures((&#[trigger] rows@[j],), false),
+        Err(e) => e@ == "original registration"@
+            && forall|i:int| 0 <= i < rows.len() ==> matches_id.ensures((&#[trigger] rows@[i],), false),
+    },
+{
+    for i in 0..rows.len()
+        invariant
+            forall|t:&'a T| #[trigger] matches_id.requires((t,)),
+            forall|j:int| 0 <= j < i ==> matches_id.ensures((&#[trigger] rows@[j],), false),
+    {
+        if matches_id(&rows[i]) { return Ok(&rows[i]); }
+    }
+    Err("original registration")
+}
+
+fn conversion_record<T, F: FnOnce(Option<T>) -> Result<T, String>>(
+    absent: bool, prior: Option<T>, replay: F,
+) -> (out: Result<Option<T>, String>)
+    requires !absent ==> replay.requires((prior,)),
+    ensures if absent { out == Ok(prior) } else {
+        match out {
+            Ok(Some(v)) => replay.ensures((prior,), Ok(v)),
+            Ok(None) => false,
+            Err(e) => replay.ensures((prior,), Err(e)),
+        }
+    },
+{
+    if absent { return Ok(prior); }
+    Ok(Some(replay(prior)?))
+}
+
 fn from_manifest<T, F: FnOnce() -> Result<T, String>>(loaded: Option<T>, read: F)
     -> (out: Result<T, String>)
     requires read.requires(()),
@@ -1260,7 +1421,7 @@ pub(crate) fn base_documents(view: &Value) -> Result<Values, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2b2473c915eade3faa1b0abbba4a566b383ce456aaf86d00a9fc7282ddc95f42 Bind the native selections, digest, decoder fields and freeze source to shared_binding, selection_binding, historical_config and prior_filemap.
+// verus-boundary f17f221a53b25e36357f817520ec98e33bc83c3b33bb17aedfb8556400ec8497 Supply native registry values to optional_check and view_checks for historical identity, freeze, reservation and retirement checks.
 fn load_selected_view<'a>(
     view: &Value,
     config: &str,
@@ -1292,7 +1453,7 @@ fn load_selected_view<'a>(
     })?;
     old.historical =
         serde_json::from_value(view["historical"].clone()).map_err(|e| e.to_string())?;
-    if let Some(raw) = view["conversion"]["input"].get("original") {
+    optional_check(input.get("original"), |raw| {
         let raw: Values = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
         old.original_schemas = Registrations::schemas_selected(&raw, config, selections.base)?;
         // Supported config versions already have readers. Historical snapshots
@@ -1302,36 +1463,40 @@ fn load_selected_view<'a>(
             facts::selected_registry_identity(&a, config, selections.base)? == original,
             a.get(config) == raw.get(config),
             a.get(&original.effective_path) == raw.get(&original.effective_path),
-        )?;
-    }
+        )
+        .map_err(String::from)
+    })?;
     let current = Registrations::load_selected(&b, config, selections.candidate, || {
         get_reader()?.tree_modes("candidate")
     })?;
     // A decoder's in-progress view has no binding. interpret_mode already
     // checked its original documents before starting that conversion.
-    if let Some(binding) = view.get("binding") {
-        let raw = view["conversion"]["input"].get("original");
-        let previous = prior_filemap(
-            raw,
-            |raw| {
-                let path = old.config()["registries"]["filemap"]
-                    .as_str()
-                    .ok_or("historical filemap path")?;
-                Ok(&raw[path])
-            },
-            old.filemap(),
-        )?;
-        crate::freeze::check(
-            previous,
-            current.filemap(),
-            crate::schema::string(&binding["base"])?,
-            crate::schema::string(&binding["candidate"])?,
-            |op| get_reader()?.query(op),
-        )
-        .map_err(|e| format!("E_CONTRACT_FREEZE: {e}"))?;
-    }
-    old.validate_reservation_delta(&current, || get_reader()?.query(value!({"op":"delta"})))?;
-    validate_fragment_retirements(&old, &current)?;
+    view_checks(
+        view.get("binding"),
+        |binding| {
+            let raw = input.get("original");
+            let previous = prior_filemap(
+                raw,
+                |raw| {
+                    let path = old.config()["registries"]["filemap"]
+                        .as_str()
+                        .ok_or("historical filemap path")?;
+                    Ok(&raw[path])
+                },
+                old.filemap(),
+            )?;
+            crate::freeze::check(
+                previous,
+                current.filemap(),
+                crate::schema::string(&binding["base"])?,
+                crate::schema::string(&binding["candidate"])?,
+                |op| get_reader()?.query(op),
+            )
+            .map_err(|e| format!("E_CONTRACT_FREEZE: {e}"))
+        },
+        || old.validate_reservation_delta(&current, || get_reader()?.query(value!({"op":"delta"}))),
+        || validate_fragment_retirements(&old, &current),
+    )?;
     Ok((old, current))
 }
 #[cfg(not(verus_keep_ghost))]
@@ -1477,7 +1642,7 @@ fn endpoint_reply(req: &Request, project: impl Fn(&Registrations) -> Value) -> V
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c19666405f3205acc46b2d1d278701f6f0520f870e1820b99cf90fff2bd00cb7 Supply native JSON identities and original bytes to consistent_priors, prior_view, selected_endpoints and original_endpoint and load reports through migration_reports.
+// verus-boundary 51e10d972458d3f64d67a089820c3fc9352274f10ea5d5df8fc52cecc5e051e4 Bind Git snapshots, selected_endpoints, the fixed reader and conversion loader to snapshot_route.
 pub(crate) fn views_from_snapshots<'a>(
     req: &Request,
     base_snapshot: facts::RegistrySnapshot,
@@ -1504,8 +1669,11 @@ pub(crate) fn views_from_snapshots<'a>(
             view["schema"] == FIXED_VIEW,
         )
     });
-    if let Some((v, fixed)) = prior_view(existing)? {
-        if fixed {
+    snapshot_route(
+        prior_view(existing)?,
+        selector_required,
+        (base_snapshot, candidate_snapshot, reader),
+        |v, (base_snapshot, candidate_snapshot, reader)| {
             let (old, current) = fixed_view(
                 reader,
                 &req.candidate.root,
@@ -1514,9 +1682,9 @@ pub(crate) fn views_from_snapshots<'a>(
                 base_snapshot,
                 candidate_snapshot,
             )?;
-            return Ok((old, current, (*v).clone()));
-        }
-        if selector_required {
+            Ok((old, current, (*v).clone()))
+        },
+        |&v, (base_snapshot, candidate_snapshot, _)| {
             let expected = config_binding(
                 &base_snapshot.values,
                 &candidate_snapshot.values,
@@ -1536,49 +1704,56 @@ pub(crate) fn views_from_snapshots<'a>(
                     )
                 },
                 || v["conversion"]["input"]["original_bytes"] == value!(base_snapshot.bytes),
+            )
+        },
+        |v, (_, _, reader)| {
+            let (a, b) =
+                load_selected_view(v, &req.config_path, EndpointSelections::default(), reader)?;
+            Ok((a, b, (*v).clone()))
+        },
+        |(base_snapshot, candidate_snapshot, reader)| {
+            let a = base_snapshot.values;
+            let b = candidate_snapshot.values;
+            snapshot_digest(&facts::registry_digest(&a, &b)?, &req.registries.digest)?;
+            let env = serde_json::from_value(req.observations["environment"]["effective"].clone())
+                .unwrap_or_default();
+            let acquire = |r: &Registrations, profile: &Value| {
+                let originals = reports
+                    .map(|load| {
+                        let block = crate::collection::execution_units(r.config())?
+                            .ok_or("full collection units missing")?;
+                        let test =
+                            format!("test:{}", profile["test"].as_str().ok_or("migration test")?);
+                        let required = crate::collection::required(
+                            &block["units"],
+                            &[test].into_iter().collect(),
+                        )?;
+                        migration_reports(required.len(), || load(&required))
+                    })
+                    .transpose()?;
+                retained_conversion(req, r, originals.as_ref())
+            };
+            // A full CI collection prepared the sealed request with its own bound reader.
+            // Other consumers verify their reader here, even for document-only transitions.
+            check_reader(check_binding, || reader().map(|_| ()))?;
+            let (a, b, mut view) = interpret_mode(
+                reader,
+                &req.candidate.root,
+                &req.base.commit,
+                &req.candidate.commit,
+                &req.config_path,
+                a,
+                b,
+                &env,
+                Some(&req.judge_id),
+                Some(Conversion::Acquire(&acquire)),
+                true,
+                EndpointSelections::default(),
             )?;
-        }
-        let (a, b) =
-            load_selected_view(v, &req.config_path, EndpointSelections::default(), reader)?;
-        return Ok((a, b, (*v).clone()));
-    }
-    let a = base_snapshot.values;
-    let b = candidate_snapshot.values;
-    snapshot_digest(&facts::registry_digest(&a, &b)?, &req.registries.digest)?;
-    let env = serde_json::from_value(req.observations["environment"]["effective"].clone())
-        .unwrap_or_default();
-    let acquire = |r: &Registrations, profile: &Value| {
-        let originals = reports
-            .map(|load| {
-                let block = crate::collection::execution_units(r.config())?
-                    .ok_or("full collection units missing")?;
-                let test = format!("test:{}", profile["test"].as_str().ok_or("migration test")?);
-                let required =
-                    crate::collection::required(&block["units"], &[test].into_iter().collect())?;
-                migration_reports(required.len(), || load(&required))
-            })
-            .transpose()?;
-        retained_conversion(req, r, originals.as_ref())
-    };
-    // A full CI collection prepared the sealed request with its own bound reader.
-    // Other consumers verify their reader here, even for document-only transitions.
-    check_reader(check_binding, || reader().map(|_| ()))?;
-    let (a, b, mut view) = interpret_mode(
-        reader,
-        &req.candidate.root,
-        &req.base.commit,
-        &req.candidate.commit,
-        &req.config_path,
-        a,
-        b,
-        &env,
-        Some(&req.judge_id),
-        Some(Conversion::Acquire(&acquire)),
-        true,
-        EndpointSelections::default(),
-    )?;
-    view["binding"] = binding;
-    Ok((a, b, view))
+            view["binding"] = binding;
+            Ok((a, b, view))
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 69db16b75f3cb70f0b26ac4e60a96aaeaf2e446fd1e2d91404e1e3745d3fbed9 Verify the candidate configuration through the native reader and preserve the interpretation and close errors through complete_read.
@@ -1606,17 +1781,13 @@ pub fn interpret(
     crate::historical_git::complete_read(result, reader.finish(), |_| None::<()>).0
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8dc8feaebfdbd47fff7031232de1517966c33440979e441b3d05ac7f57a446f2 Extract the collection manifest path from the wire scope and open the retained stream through collected_conversion.
+// verus-boundary e954607f231a8ebc381eeeaae5aa5d288ef2c5df504a6e8eb06fe0a60789d1a4 Supply the retained stream only for the collection_manifest selected by collected_conversion.
 fn retained_conversion(
     req: &Request,
     r: &Registrations,
     reports: Option<&crate::collection::FullManifest>,
 ) -> Result<Option<Value>, String> {
-    let manifest = match &req.scope {
-        Some(crate::wire::Scope::Collect { manifest }) => Some(manifest.as_str()),
-        _ => None,
-    };
-    collected_conversion(manifest, |manifest| {
+    collected_conversion(collection_manifest(&req.scope), |manifest| {
         crate::runner_session::Stream::with(
             "retained-artifacts-v1",
             Some(&req.candidate.root),
@@ -1645,7 +1816,7 @@ pub fn replay_conversion_request(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e1cb4d49a236d8ba18f956fbdf219ac44a798dd5f40750b1f768025b878a70b6 Bind stream reads, JSON equality and digest observations to manifest_schema, unit_registration, report_digest, conversion_binding and retain_first.
+// verus-boundary cddb30b3defe8287a0805df8e92af340181fc285732bb20840f21cec42e96858 Bind stream reads, unit set, digest and JSON fields to ordered_reports, first_registration, conversion_record, original_unit and retain_first.
 fn read_retained_conversion(
     req: &Request,
     r: &Registrations,
@@ -1662,56 +1833,57 @@ fn read_retained_conversion(
         crate::wire::decode(text.as_bytes())
     })?;
     manifest_schema(&manifest.schema)?;
-    let mut seen = BTreeSet::new();
-    let mut retained = None;
-    for input in manifest.reports {
-        let source = r.config()["execution_units"]["units"][&input.unit]["report_path"]
-            .as_str()
-            .ok_or("E_COLLECTION_INPUT: unregistered original unit")?;
-        let transported: String = originals.exchange(&value!({
-            "operation":"resolve-original", "original":{"path":source, "sha256":input.sha256},
-            "transport":input.artifacts,
-        }))?;
-        unit_registration(seen.insert(input.unit.clone()), &transported, &input.path)?;
-        let text: String = originals.exchange(&value!({
-            "operation":"read-bounded-text", "path":input.path,
-            "limit":limits["report_bytes"].as_u64().ok_or("report bound")?
-        }))?;
-        report_digest(&sha256(text.as_bytes()), &input.sha256)?;
-        let report = json(text.as_bytes())?;
-        let record = report["judges"]
-            .as_array()
-            .ok_or("original judges")?
-            .iter()
-            .find(|j| j["id"] == "registration")
-            .ok_or("original registration")?;
-        let c = &record["response"]["outputs"]["registration_view"]["conversion"];
-        if !c.is_null() {
-            let original: Request =
-                serde_json::from_value(replay_conversion_request(&report, r, wire::evidence)?)
-                    .map_err(|e| e.to_string())?;
-            conversion_binding(
-                original.base.commit == req.base.commit,
-                original.base.tree == req.base.tree,
-                original.candidate.commit == req.candidate.commit,
-                original.candidate.tree == req.candidate.tree,
-                original.registries.digest == req.registries.digest,
-                original.context.sha256 == req.context.sha256,
-                wire::is_digest(&original.runner.sha256),
-                matches!(&original.scope, Some(crate::wire::Scope::Unit { unit }) if unit == &input.unit),
-                original.observations["registry_bindings"] == req.observations["registry_bindings"],
-                c["process"]["cwd"] == serde_json::to_value(&original.candidate.root).unwrap(),
-            )?;
-            // Coordinates can differ across roots. Keep the first conversion when its declared data agree.
-            let same = |field: &str| {
-                retained
-                    .as_ref()
-                    .is_none_or(|previous: &Value| previous[field] == c[field])
-            };
-            let (input, output, script) = (same("input"), same("output"), same("script_sha256"));
-            retained = Some(retain_first(retained, input, output, script, || c.clone())?);
-        }
-    }
+    let (_, _, retained) = ordered_reports(
+        &manifest.reports,
+        (originals, BTreeSet::new(), None),
+        |input, (originals, mut seen, retained)| {
+            let source = r.config()["execution_units"]["units"][&input.unit]["report_path"]
+                .as_str()
+                .ok_or("E_COLLECTION_INPUT: unregistered original unit")?;
+            let transported: String = originals.exchange(&value!({
+                "operation":"resolve-original", "original":{"path":source, "sha256":input.sha256},
+                "transport":input.artifacts,
+            }))?;
+            unit_registration(seen.insert(input.unit.clone()), &transported, &input.path)?;
+            let text: String = originals.exchange(&value!({
+                "operation":"read-bounded-text", "path":input.path,
+                "limit":limits["report_bytes"].as_u64().ok_or("report bound")?
+            }))?;
+            report_digest(&sha256(text.as_bytes()), &input.sha256)?;
+            let report = json(text.as_bytes())?;
+            let rows = report["judges"].as_array().ok_or("original judges")?;
+            let record = first_registration(rows, |j| j["id"] == "registration")?;
+            let c = &record["response"]["outputs"]["registration_view"]["conversion"];
+            let retained = conversion_record(c.is_null(), retained, |retained| {
+                let original: Request =
+                    serde_json::from_value(replay_conversion_request(&report, r, wire::evidence)?)
+                        .map_err(|e| e.to_string())?;
+                conversion_binding(
+                    original.base.commit == req.base.commit,
+                    original.base.tree == req.base.tree,
+                    original.candidate.commit == req.candidate.commit,
+                    original.candidate.tree == req.candidate.tree,
+                    original.registries.digest == req.registries.digest,
+                    original.context.sha256 == req.context.sha256,
+                    wire::is_digest(&original.runner.sha256),
+                    original_unit(&original.scope, &input.unit),
+                    original.observations["registry_bindings"]
+                        == req.observations["registry_bindings"],
+                    c["process"]["cwd"] == serde_json::to_value(&original.candidate.root).unwrap(),
+                )?;
+                // Coordinates can differ across roots. Keep the first conversion when its declared data agree.
+                let same = |field: &str| {
+                    retained
+                        .as_ref()
+                        .is_none_or(|previous: &Value| previous[field] == c[field])
+                };
+                let (input, output, script) =
+                    (same("input"), same("output"), same("script_sha256"));
+                retain_first(retained, input, output, script, || c.clone()).map_err(String::from)
+            })?;
+            Ok((originals, seen, retained))
+        },
+    )?;
     Ok(Some(retained.unwrap_or(Value::Null)))
 }
 #[cfg(not(verus_keep_ghost))]
