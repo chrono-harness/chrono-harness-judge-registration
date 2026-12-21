@@ -438,6 +438,7 @@ fn compiler_sysroot(
 
 /// Report the registration policy needed to collect inputs at a fixed endpoint.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 462905cc384328cef168aeeab97b80cb3c7ed4cb738539ff8a1a4791ff7313b3 Decode the query and supply runner and execution-unit responses to credential_keys and inspect_units.
 pub fn input_profile(input: impl std::io::Read) -> Result<Value, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -447,18 +448,18 @@ pub fn input_profile(input: impl std::io::Read) -> Result<Value, String> {
         inspect_execution_units: bool,
     }
     let query: Query = serde_json::from_reader(input).map_err(|error| error.to_string())?;
-    let credentials = if matches!(query.config["schema_version"].as_u64(), Some(4 | 5)) {
-        wire::evidence::<std::collections::BTreeSet<String>>(
-            json!({"operation":"credential-environment","config":query.config}),
-        )?
-    } else {
-        Default::default()
-    };
-    let units = if query.inspect_execution_units {
-        Some(crate::collection::execution_units(&query.config)?.is_some())
-    } else {
-        None
-    };
+    let credentials = credential_keys(
+        query.config["schema_version"].as_u64(),
+        || {
+            wire::evidence::<std::collections::BTreeSet<String>>(
+                json!({"operation":"credential-environment","config":query.config}),
+            )
+        },
+        Default::default,
+    )?;
+    let units = inspect_units(query.inspect_execution_units, || {
+        Ok(crate::collection::execution_units(&query.config)?.is_some())
+    })?;
     Ok(serde_json::json!({"credential_environment":credentials,"has_execution_units":units}))
 }
 
@@ -880,23 +881,27 @@ impl RetainedInputs<'_> {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 520df34161c0791ce691cb79b7881e7a2fed4437b96046bb70b3b734d1a05da4 Iterate the registered JSON keys in order, use credential_keys, environment_key and retained_variable and overlay the declared strings.
 pub fn environment(config: &Value, snapshot: &Value) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
-    let credentials = if matches!(config["schema_version"].as_u64(), Some(4 | 5)) {
-        wire::evidence::<std::collections::BTreeSet<String>>(
-            json!({"operation":"credential-environment","config":config}),
-        )?
-    } else {
-        Default::default()
-    };
+    let credentials = credential_keys(
+        config["schema_version"].as_u64(),
+        || {
+            wire::evidence::<std::collections::BTreeSet<String>>(
+                json!({"operation":"credential-environment","config":config}),
+            )
+        },
+        Default::default,
+    )?;
     if let Some(values) = snapshot.as_object() {
         for key in values.keys() {
-            if !config["environment"]["inherit"]
-                .as_array()
-                .ok_or("inherit missing")?
-                .contains(&json!(key))
-                && config["environment"]["values"].get(key).is_none()
-            {
+            if !environment_key(
+                config["environment"]["inherit"]
+                    .as_array()
+                    .ok_or("inherit missing")?
+                    .contains(&json!(key)),
+                config["environment"]["values"].get(key).is_some(),
+            ) {
                 return Err(format!("unregistered retained environment variable {key}"));
             }
         }
@@ -906,24 +911,16 @@ pub fn environment(config: &Value, snapshot: &Value) -> Result<BTreeMap<String, 
         .ok_or("inherit missing")?
     {
         let key = key.as_str().ok_or("inherit key")?;
-        if credentials.contains(key) && snapshot.get(key) != Some(&Value::Null) {
-            return Err(
-                "acquisition credentials cannot be retained as business environment inputs".into(),
-            );
-        }
-        match snapshot
-            .get(key)
-            .ok_or_else(|| format!("missing retained environment variable {key}"))?
-        {
-            Value::Null => {}
-            Value::String(value) => {
-                out.insert(key.into(), value.clone());
-            }
-            _ => {
-                return Err(
-                    "environment must distinguish absent/null and string (including empty)".into(),
-                );
-            }
+        let observed = match snapshot.get(key) {
+            None => Inherited::Missing,
+            Some(Value::Null) => Inherited::Null,
+            Some(Value::String(value)) => Inherited::Text(value),
+            Some(_) => Inherited::Invalid,
+        };
+        if let Some(value) = retained_variable(credentials.contains(key), observed, || {
+            format!("missing retained environment variable {key}")
+        })? {
+            out.insert(key.into(), value.to_owned());
         }
     }
     for (key, value) in config["environment"]["values"]
@@ -940,6 +937,7 @@ pub fn environment(config: &Value, snapshot: &Value) -> Result<BTreeMap<String, 
 /// Validate the running entry against its declared inherited values. An original
 /// unit report also binds its entry to its captured candidate environment.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 01095c8fd2abca9de1737f5df1f0e33391d463a9ce4c5872312145d17e3e94ca Compare the reconstructed map to the entry JSON and retained map for entry_environment.
 pub fn validate_candidate_environment(
     config: &Value,
     retained: &BTreeMap<String, String>,
@@ -947,13 +945,11 @@ pub fn validate_candidate_environment(
     collection: bool,
 ) -> Result<(), String> {
     let effective = environment(config, &entry["inherited"])?;
-    if serde_json::to_value(&effective).unwrap() != entry["effective"] {
-        return Err("entry effective environment differs from its inherited observation".into());
-    }
-    if !collection && &effective != retained {
-        return Err("candidate environment differs from entry observation".into());
-    }
-    Ok(())
+    Ok(entry_environment(
+        serde_json::to_value(&effective).unwrap() == entry["effective"],
+        collection,
+        &effective == retained,
+    )?)
 }
 /// Required declared files for one unit, including explicit operation owners,
 /// their FILEMAP prerequisites, shared operations and governance consumers.
@@ -1231,6 +1227,102 @@ pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, S
 }
 
 verus! {
+fn credential_keys<T, F, D>(version: Option<u64>, load: F, empty: D) -> (out: Result<T, String>)
+    where F: FnOnce() -> Result<T, String>, D: FnOnce() -> T,
+    requires load.requires(()), empty.requires(()),
+    ensures if version == Some(4u64) || version == Some(5u64) { load.ensures((), out) }
+        else { out.is_ok() && empty.ensures((), out->Ok_0) },
+{
+    if matches!(version, Some(4 | 5)) { load() } else { Ok(empty()) }
+}
+
+fn inspect_units<F: FnOnce() -> Result<bool, String>>(inspect: bool, load: F)
+    -> (out: Result<Option<bool>, String>)
+    requires load.requires(()),
+    ensures if !inspect { out == Ok(None) } else { match out {
+        Ok(Some(present)) => load.ensures((), Ok(present)),
+        Err(e) => load.ensures((), Err(e)),
+        _ => false,
+    }},
+{
+    if inspect { Ok(Some(load()?)) } else { Ok(None) }
+}
+
+enum Inherited<'a> { Missing, Null, Text(&'a str), Invalid }
+
+fn retained_variable<'a, F: FnOnce() -> String>(credential: bool, observed: Inherited<'a>, missing: F)
+    -> (out: Result<Option<&'a str>, String>)
+    requires missing.requires(()),
+    ensures if credential && !(observed is Null) {
+        out matches Err(e) && e@ == "acquisition credentials cannot be retained as business environment inputs"@
+    } else { match observed {
+        Inherited::Missing => out.is_err() && missing.ensures((), out->Err_0),
+        Inherited::Null => out == Ok(None),
+        Inherited::Text(value) => out == Ok(Some(value)),
+        Inherited::Invalid => out matches Err(e) &&
+            e@ == "environment must distinguish absent/null and string (including empty)"@,
+    }},
+{
+    if credential && !matches!(observed, Inherited::Null) {
+        return Err("acquisition credentials cannot be retained as business environment inputs".to_string());
+    }
+    match observed {
+        Inherited::Missing => Err(missing()),
+        Inherited::Null => Ok(None),
+        Inherited::Text(value) => Ok(Some(value)),
+        Inherited::Invalid => Err("environment must distinguish absent/null and string (including empty)".to_string()),
+    }
+}
+
+fn environment_key(inherited: bool, fixed: bool) -> (allowed: bool)
+    ensures allowed == (inherited || fixed),
+{ inherited || fixed }
+
+fn entry_environment(observed: bool, collection: bool, retained: bool) -> (out: Result<(), &'static str>)
+    ensures out == if !observed {
+        Err("entry effective environment differs from its inherited observation")
+    } else if !collection && !retained {
+        Err("candidate environment differs from entry observation")
+    } else { Ok(()) },
+{
+    if !observed { return Err("entry effective environment differs from its inherited observation"); }
+    if !collection && !retained { return Err("candidate environment differs from entry observation"); }
+    Ok(())
+}
+
+fn environment_pair<T, I, B, C>(
+    absent: bool, filemap_v1: bool, old_v1: bool, new_v1: bool, identity: I, base: B, candidate: C,
+) -> (out: Result<Option<[T; 2]>, String>)
+    where I: FnOnce() -> Result<bool, String>, B: FnOnce() -> Result<T, String>, C: FnOnce() -> Result<T, String>,
+    requires identity.requires(()), base.requires(()), candidate.requires(()),
+    ensures if absent && filemap_v1 && old_v1 && new_v1 { out == Ok(None) }
+        else { match out {
+            Ok(Some(pair)) => identity.ensures((), Ok(true))
+                && base.ensures((), Ok(pair[0])) && candidate.ensures((), Ok(pair[1])),
+            Err(error) => identity.ensures((), Err(error))
+                || (identity.ensures((), Ok(false)) && error@ == "effective input identity missing/mismatched"@)
+                || (identity.ensures((), Ok(true)) && (base.ensures((), Err(error))
+                    || ((exists|value: T| #[trigger] base.ensures((), Ok(value)))
+                        && candidate.ensures((), Err(error))))),
+            _ => false,
+        }},
+{
+    if absent && filemap_v1 && old_v1 && new_v1 { return Ok(None); }
+    if !identity()? { return Err("effective input identity missing/mismatched".to_string()); }
+    let first = base()?;
+    assert(base.ensures((), Ok(first)));
+    let second = candidate()?;
+    Ok(Some([first, second]))
+}
+
+fn endpoint_environment<T, F: FnOnce() -> String>(value: T, matches: bool, error: F)
+    -> (out: Result<T, String>)
+    requires error.requires(()),
+    ensures if matches { out == Ok(value) } else { out.is_err() && error.ensures((), out->Err_0) },
+{
+    if matches { Ok(value) } else { Err(error()) }
+}
+
 fn require_regular<F: FnOnce() -> String>(regular: bool, invalid: F) -> (out: Result<(), String>)
     requires invalid.requires(()),
     ensures if regular { out == Ok(()) } else { out.is_err() && invalid.ensures((), out->Err_0) },
@@ -1891,32 +1983,30 @@ fn effective_schema(old: &Registrations, new: &Registrations) -> &'static str {
 /// Consume retained facts through the same environment semantics as validation.
 /// Null is supported only by the historical registration-only v1 contract.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3b0e303b73d38b19059498f6be98bc15f91445230ebea2f66eaa5ee7f2103468 Decode both endpoint records and compare the native maps for environment_pair and endpoint_environment.
 pub fn effective_environments(
     evidence: &Value,
     old: &Registrations,
     new: &Registrations,
 ) -> Result<Option<[BTreeMap<String, String>; 2]>, String> {
-    if evidence.is_null()
-        && new.filemap()["schema_version"] == 1
-        && old.config()["schema_version"] == 1
-        && new.config()["schema_version"] == 1
-    {
-        return Ok(None);
-    }
-    check_effective_identity(evidence)?;
-    if evidence["schema"] != effective_schema(old, new) {
-        return Err("effective input identity missing/mismatched".into());
-    }
-    let mut pair = [BTreeMap::new(), BTreeMap::new()];
-    for (index, name, r) in [(0, "base", old), (1, "candidate", new)] {
+    let read = |name: &str, r: &Registrations| {
         let endpoint = &evidence["endpoints"][name];
         let effective = environment(r.config(), &endpoint["inherited"])?;
-        if serde_json::to_value(&effective).unwrap() != endpoint["environment"] {
-            return Err(format!(
-                "{name}: effective environment differs from declared retained inputs"
-            ));
-        }
-        pair[index] = effective;
-    }
-    Ok(Some(pair))
+        let same = serde_json::to_value(&effective).unwrap() == endpoint["environment"];
+        endpoint_environment(effective, same, || {
+            format!("{name}: effective environment differs from declared retained inputs")
+        })
+    };
+    environment_pair(
+        evidence.is_null(),
+        new.filemap()["schema_version"] == 1,
+        old.config()["schema_version"] == 1,
+        new.config()["schema_version"] == 1,
+        || {
+            check_effective_identity(evidence)?;
+            Ok(evidence["schema"] == effective_schema(old, new))
+        },
+        || read("base", old),
+        || read("candidate", new),
+    )
 }

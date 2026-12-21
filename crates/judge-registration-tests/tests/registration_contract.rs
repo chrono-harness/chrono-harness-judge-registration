@@ -620,6 +620,10 @@ fn collection_entry_uses_its_own_observations_and_preserves_unit_environment() {
     assert!(validate_candidate_environment(&config, &retained, &entry, false).is_err());
 
     entry["effective"]["PATH"] = json!("/changed");
+    assert_eq!(
+        validate_candidate_environment(&config, &retained, &entry, false).unwrap_err(),
+        "entry effective environment differs from its inherited observation"
+    );
     assert!(validate_candidate_environment(&config, &retained, &entry, true).is_err());
     entry["inherited"].as_object_mut().unwrap().remove("JOB");
     let error = validate_candidate_environment(&config, &retained, &entry, true).unwrap_err();
@@ -684,7 +688,20 @@ fn same_platform_impact_uses_the_original_unit_environment_and_fixed_range() {
         invalid["identity"] = json!("incorrect");
         assert!(run(&req, invalid).is_err());
     }
+    for (base, candidate, side) in [
+        ("wrong", "wrong", "base"),
+        (req.base.commit.as_str(), "wrong", "candidate"),
+    ] {
+        assert_eq!(
+            run(&req, evidence(base, candidate, "wrong")).unwrap_err(),
+            format!("E_COLLECTION_INPUT: {side} unit inputs belong to a different commit")
+        );
+    }
     req.scope = None;
+    assert_eq!(
+        run(&req, Value::Null).unwrap_err(),
+        "E_COLLECTION_INPUT: same-platform impact requires a unit scope"
+    );
     assert!(
         run(
             &req,
@@ -3911,6 +3928,23 @@ fn full_transition_and_collection_expand_only_the_fixed_endpoints() {
     assert_eq!(collect(&mut request)["ready"], plans);
     request.registries.digest = "0".repeat(64);
     assert_eq!(collect(&mut request)["error"], "registry digest mismatch");
+    for mode in ["collection", "request"] {
+        let query =
+            json!({"operation":{"mode":mode,"request":request},"originals":[documents,documents]});
+        let reply = impact_views::query(&root, query.to_string().as_bytes()).unwrap();
+        assert_eq!(reply["error"], "registry digest mismatch");
+        assert_eq!(reply["request_id"], request.request_id);
+        assert_eq!(reply["commits"], json!([base, head]));
+        assert!(reply.get("outcome").is_none());
+    }
+    for hidden in [
+        json!({"mode":"projects","request":request,"validate_inputs":false}),
+        json!({"mode":"workflow","request":request,"replay":true}),
+    ] {
+        let query = json!({"operation":hidden,"originals":[documents,documents]});
+        let error = impact_views::query(&root, query.to_string().as_bytes()).unwrap_err();
+        assert!(error.contains("unknown variant"), "{error}");
+    }
 
     write(
         &root,
@@ -5525,6 +5559,28 @@ fn input_profile_keeps_credentials_out_of_snapshots_and_validates_optional_units
         serde_json::json!({"credential_environment":["TOKEN"],"has_execution_units":null})
     );
     assert!(query(&config, true).is_err());
+    let environment = |observed| chrono_judge_registration::inputs::environment(&config, &observed);
+    let empty = environment(json!({"PATH":"", "TOKEN":null})).unwrap();
+    assert_eq!(empty["PATH"], "");
+    assert!(!empty.contains_key("TOKEN"));
+    for invalid in [
+        json!({"PATH":null}),
+        json!({"PATH":null, "TOKEN":""}),
+        json!({"PATH":"", "TOKEN":false}),
+    ] {
+        assert_eq!(
+            environment(invalid).unwrap_err(),
+            "acquisition credentials cannot be retained as business environment inputs"
+        );
+    }
+    assert_eq!(
+        environment(json!({"PATH":false, "TOKEN":""})).unwrap_err(),
+        "environment must distinguish absent/null and string (including empty)"
+    );
+    assert_eq!(
+        environment(json!({"EXTRA":null})).unwrap_err(),
+        "unregistered retained environment variable EXTRA"
+    );
     let mut missing = config.clone();
     missing.as_object_mut().unwrap().remove("execution_units");
     assert_eq!(query(&missing, true).unwrap()["has_execution_units"], false);
