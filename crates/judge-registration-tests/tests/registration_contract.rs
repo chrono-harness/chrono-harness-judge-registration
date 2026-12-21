@@ -1323,6 +1323,8 @@ fn initial_inventory_checks_semantic_field_references_without_old_history() {
     let (exit, r) = initial_run(&h);
     assert_ne!(exit, 0, "{r}");
     assert!(finding(&r, "E_REFERENCE"), "{r}");
+    assert_eq!(r["status"], "fail");
+    assert!(r["outputs"].get("inventory").is_none(), "{r}");
 }
 
 #[test]
@@ -1386,6 +1388,8 @@ fn initial_inventory_rejects_dirty_hidden_and_wrong_checkouts() {
         assert_ne!(exit, 0, "{case}: {r}");
         assert!(finding(&r, "E_INITIAL_INPUT"), "{case}: {r}");
         assert_ne!(r["status"], "complete");
+        assert_eq!(r["status"], "error");
+        assert!(r["outputs"].get("inventory").is_none(), "{case}: {r}");
     }
 }
 
@@ -2546,6 +2550,10 @@ fn configuration_edges_select_exact_policy_without_changing_shared_graph() {
     ] {
         let mut bad = scoped.clone();
         bad["configuration_edges"] = table.clone();
+        assert_eq!(
+            query(&bad, None).unwrap_err(),
+            query(&bad, Some(".chrono-harness/a.json")).unwrap_err()
+        );
         assert!(
             select_filemap(&bad, Some(".chrono-harness/a.json")).is_err(),
             "{table}"
@@ -2819,6 +2827,61 @@ fn freeze_covers_removal_retargeting_thaw_and_refreeze() {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn freeze_reads_only_needed_endpoints_once_and_stops_at_the_first_failure() {
+    use chrono_judge_registration::freeze::check;
+    let policy = json!({"contract_freeze":[
+        {"path":"spec.json","requirement":"a"},
+        {"path":"spec.json","requirement":"b"}
+    ]});
+    let catalog = json!({"schema":2,"repository":"org/product","requirements":[
+        {"id":"a","behavior":"first","acceptance":["one"],"requires":[]},
+        {"id":"b","behavior":"second","acceptance":["two"],"requires":[]}
+    ]});
+    let tree =
+        |endpoint| json!({"op":"tree-entries","endpoint":endpoint,"retain_output_modes":false});
+    let blob = |commit| json!({"op":"blob-bytes","commit":commit,"path":"spec.json"});
+    let both = vec![tree("candidate"), tree("base"), blob("new"), blob("old")];
+    let run = |old: &Value, changed: bool, fail_at: Option<usize>| {
+        let mut reads = Vec::new();
+        let result = check(old, &policy, "old", "new", |op| {
+            reads.push(op.clone());
+            if fail_at == Some(reads.len()) {
+                return Err("unavailable".into());
+            }
+            match op["op"].as_str().unwrap() {
+                "tree-entries" => {
+                    let oid = if changed && op["endpoint"] == "base" {
+                        "a"
+                    } else {
+                        "b"
+                    };
+                    Ok(json!({"spec.json":{"kind":"blob","mode":"100644","oid":oid.repeat(40)}}))
+                }
+                "blob-bytes" => Ok(json!(serde_json::to_vec(&catalog).unwrap())),
+                _ => panic!("{op}"),
+            }
+        });
+        (result, reads)
+    };
+    assert_eq!(
+        run(&Value::Null, false, None),
+        (Ok(()), vec![tree("candidate"), blob("new")])
+    );
+    assert_eq!(run(&policy, false, None), (Ok(()), both[..3].to_vec()));
+    assert_eq!(run(&policy, true, None), (Ok(()), both.clone()));
+    for n in 1..=both.len() {
+        let (result, reads) = run(&policy, true, Some(n));
+        assert_eq!(reads, both[..n]);
+        assert_eq!(result.unwrap_err(), "spec.json a: unavailable");
+    }
+    let removed = check(&policy, &Value::Null, "old", "new", |_| {
+        panic!("removed target")
+    });
+    assert!(removed.unwrap_err().contains("frozen declaration removed"));
+}
+
 #[test]
 fn freeze_compares_the_selected_spec_contract_by_identity() {
     use chrono_judge_registration::freeze::check;
@@ -2858,6 +2921,12 @@ fn freeze_compares_the_selected_spec_contract_by_identity() {
     renamed["repository"] = json!("org/other");
     renamed["requirements"][1]["behavior"] = json!("drift");
     assert!(run(&renamed).unwrap_err().contains("repository changed"));
+    let mut bad_schema = next.clone();
+    bad_schema["schema"] = json!(1);
+    assert_eq!(
+        run(&bad_schema).unwrap_err(),
+        "spec/catalog.json p/read: expected a schema 2 SPEC catalog"
+    );
     let mut blank = next.clone();
     blank["requirements"][1]["acceptance"] = json!([]);
     assert!(run(&blank).unwrap_err().contains("empty acceptance"));

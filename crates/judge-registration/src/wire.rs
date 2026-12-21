@@ -16,11 +16,12 @@ pub const PROTOCOL: &str = "chrono-judge/v1";
 pub const INITIAL_PROTOCOL: &str = "chrono-initial-judge/v1";
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 53de64a115a761f69bcc15c30810896ea5e94cf87d4bc0584cae0c468c9daa81 Decode with serde, parse quoted duplicate keys with litrs and supply the optional located error to json_diagnostic.
 pub fn json(bytes: &[u8]) -> Result<Value, String> {
     let value: serde_yaml_ng::Value =
         serde_json::from_slice(bytes).map_err(|error: serde_json::Error| {
             let message = error.to_string();
-            if let Some((key, location)) = message
+            let duplicate = message
                 .strip_prefix("duplicate entry with key ")
                 .and_then(|tail| tail.rsplit_once(" at line "))
                 .and_then(|(quoted, location)| {
@@ -28,10 +29,10 @@ pub fn json(bytes: &[u8]) -> Result<Value, String> {
                         .ok()
                         .map(|key| (key, location))
                 })
-            {
-                return format!("duplicate JSON member {} at line {location}", key.value());
-            }
-            message
+                .map(|(key, location)| {
+                    format!("duplicate JSON member {} at line {location}", key.value())
+                });
+            json_diagnostic(message, duplicate)
         })?;
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
@@ -93,6 +94,12 @@ pub struct Delta {
 }
 
 verus! {
+fn json_diagnostic(message: String, duplicate: Option<String>) -> (out: String)
+    ensures match duplicate { Some(detail) => out == detail, None => out == message },
+{
+    match duplicate { Some(detail) => detail, None => message }
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq))]
 #[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub struct IndexFlag {
