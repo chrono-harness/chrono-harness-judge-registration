@@ -10,6 +10,97 @@ pub fn system_alias_node(declared_link: bool, symlink: bool, terminal: bool, reg
 {
     if declared_link { symlink } else { !symlink && (if terminal { regular } else { directory }) }
 }
+
+// Linux follows at most 40 symbolic links during one lookup.
+fn valid_header(platform: &str, selected: Option<&str>, absolute: bool, count: usize)
+    -> (ok: bool)
+    ensures ok == (platform@ == "linux-x86_64"@ && (selected matches Some(s) && s@ == platform@)
+        && absolute && 1 <= count <= 40),
+{
+    platform == "linux-x86_64" && selected == Some(platform) && absolute && count > 0 && count <= 40
+}
+
+fn target_part(part: &str, relative: bool) -> (ok: bool)
+    ensures ok == (part@ == ".."@ || (part@ != ""@ && part@ != "."@ && relative)),
+{
+    part == ".." || (part != "" && part != "." && relative)
+}
+
+fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
+    where F: Fn(&T) -> bool,
+    requires forall|i: int| 0 <= i < links.len() ==> #[trigger] check.requires((&links[i],)),
+    ensures match bad {
+        None => forall|i: int| 0 <= i < links.len() ==> #[trigger] check.ensures((&links[i],), true),
+        Some(link) => exists|i: int| 0 <= i < links.len() && link == &links[i]
+            && #[trigger] check.ensures((&links[i],), false)
+            && forall|j: int| 0 <= j < i ==> #[trigger] check.ensures((&links[j],), true),
+    },
+{
+    for i in 0..links.len()
+        invariant
+            forall|j: int| 0 <= j < links.len() ==> #[trigger] check.requires((&links[j],)),
+            forall|j: int| 0 <= j < i ==> #[trigger] check.ensures((&links[j],), true),
+    {
+        if !check(&links[i]) {
+            assert(check.ensures((&links[i as int],), false));
+            return Some(&links[i]);
+        }
+    }
+    None
+}
+
+fn target_matches(bytes: &[u8], expected: &[u8]) -> (same: bool)
+    ensures same == (bytes@ == expected@),
+{
+    if bytes.len() != expected.len() { return false; }
+    assert(bytes@.take(expected@.len() as int) =~= bytes@);
+    super::verified_path_components::has_byte_prefix(bytes, expected)
+}
+
+fn endpoint(remaining: bool, exact: bool) -> (ok: bool)
+    ensures ok == (!remaining && exact),
+{
+    !remaining && exact
+}
+
+spec fn matches_identity(identity: (String, u64), expected: Option<Option<&str>>, length: Option<u64>) -> bool {
+    match expected {
+        None => true,
+        Some(Some(digest)) => digest@ == identity.0@ && length == Some(identity.1),
+        Some(None) => false,
+    }
+}
+
+fn checked_identity<P, F>(
+    identity: (String, u64), expected: Option<Option<&str>>, length: Option<u64>,
+    mismatch: impl FnOnce() -> String, recheck: F,
+) -> (out: Result<(String, u64), String>)
+    where F: FnOnce() -> Result<P, String>,
+    requires
+        !matches_identity(identity, expected, length) ==> mismatch.requires(()),
+        matches_identity(identity, expected, length) ==> recheck.requires(()),
+    ensures if !matches_identity(identity, expected, length) {
+        out matches Err(e) && mismatch.ensures((), e)
+    } else {
+        match out {
+            Ok(value) => value == identity && exists|path: P| #[trigger] recheck.ensures((), Ok(path)),
+            Err(e) => recheck.ensures((), Err(e)),
+        }
+    },
+{
+    if let Some(digest) = expected {
+        if digest != Some(identity.0.as_str()) || length != Some(identity.1) {
+            return Err(mismatch());
+        }
+    }
+    match recheck() {
+        Ok(path) => {
+            assert(recheck.ensures((), Ok(path)));
+            Ok(identity)
+        }
+        Err(e) => Err(e),
+    }
+}
 }
 #[cfg(not(verus_keep_ghost))]
 pub(crate) use native::{SystemAlias, observe};
@@ -40,36 +131,32 @@ mod native {
         target: String,
     }
 
+    // verus-boundary ecf445e6406b15e877ef9be11b25920bc538b72503f3f683d6d65685955c1164 Borrow the tail after the root slash for the existing literal-path validator.
     fn absolute(path: &str) -> bool {
-        path.strip_prefix('/').is_some_and(|tail| {
-            schema::relative_path(tail).is_ok()
-                && tail.split('/').all(|part| !matches!(part, "" | "."))
-        })
+        path.strip_prefix('/')
+            .is_some_and(|tail| schema::literal_path(tail).is_ok())
     }
 
     impl SystemAlias {
+        // verus-boundary ec08ab751b3be99d04cec9912a783d556752a3396e678b0a25a39c04e77d351b Deserialize ordered links and split native paths. valid_header, first_bad_link, literal_path and target_part decide admission and first failure.
         pub(crate) fn parse(value: &Value, platform: Option<&str>) -> Result<Self, String> {
             let alias: Self = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-            if alias.platform != "linux-x86_64"
-                || platform != Some(&alias.platform)
-                || !absolute(&alias.resolved)
-                || alias.links.is_empty()
-                // Linux path resolution follows at most 40 symbolic links per lookup.
-                || alias.links.len() > 40
-            {
+            if !super::valid_header(
+                &alias.platform,
+                platform,
+                absolute(&alias.resolved),
+                alias.links.len(),
+            ) {
                 return Err("invalid Linux system alias platform, endpoint or link count".into());
             }
-            for link in &alias.links {
+            if let Some(link) = super::first_bad_link(&alias.links, |link| {
                 let target = link.target.strip_prefix('/').unwrap_or(&link.target);
-                if !absolute(&link.path)
-                    || target.split('/').any(|part| {
-                        part.is_empty()
-                            || (part != ".."
-                                && (part == "." || schema::relative_path(part).is_err()))
-                    })
-                {
-                    return Err(format!("invalid Linux system link: {}", link.path));
-                }
+                absolute(&link.path)
+                    && target
+                        .split('/')
+                        .all(|part| super::target_part(part, schema::relative_path(part).is_ok()))
+            }) {
+                return Err(format!("invalid Linux system link: {}", link.path));
             }
             Ok(alias)
         }
@@ -108,7 +195,10 @@ mod native {
                     if let Some(link) = link {
                         let target =
                             fs::read_link(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                        if target.as_os_str().as_encoded_bytes() != link.target.as_bytes() {
+                        if !super::target_matches(
+                            target.as_os_str().as_encoded_bytes(),
+                            link.target.as_bytes(),
+                        ) {
                             return Err(format!("system link target changed: {}", path.display()));
                         }
                     }
@@ -126,7 +216,7 @@ mod native {
                     }
                 }
             }
-            if links.next().is_some() || path != Path::new(&self.resolved) {
+            if !super::endpoint(links.next().is_some(), path == Path::new(&self.resolved)) {
                 return Err(format!(
                     "system link chain differs from declared endpoint: {location}"
                 ));
@@ -135,6 +225,7 @@ mod native {
         }
     }
 
+    // verus-boundary c27e2c24693b44ee28afd27edd05ad024b986d4376e83b2a2bea3890b483b979 Look up the live native chain and read the endpoint file. checked_identity compares the JSON fields and requires the second lookup.
     pub(crate) fn observe(input: &Value) -> Result<(String, u64), String> {
         let location = schema::string(&input["location"])?;
         let native = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
@@ -142,15 +233,12 @@ mod native {
         let path = alias.walk(location, true)?;
         let identity = inputs::observe_file(&path)?
             .ok_or_else(|| format!("{location}: missing system alias endpoint"))?;
-        if input.get("sha256").is_some()
-            && (Some(identity.0.as_str()) != input["sha256"].as_str()
-                || Some(identity.1) != input["length"].as_u64())
-        {
-            return Err(format!(
-                "{location}: system alias endpoint digest or length changed"
-            ));
-        }
-        alias.walk(location, true)?;
-        Ok(identity)
+        super::checked_identity(
+            identity,
+            input.get("sha256").map(Value::as_str),
+            input["length"].as_u64(),
+            || format!("{location}: system alias endpoint digest or length changed"),
+            || alias.walk(location, true),
+        )
     }
 }
