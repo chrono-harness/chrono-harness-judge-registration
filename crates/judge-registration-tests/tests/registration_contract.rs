@@ -6531,6 +6531,30 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
         assert_eq!(observed["alias"]["resolved"], json!(member));
         assert_eq!(observed["sha256"], sha256(b"library"));
         assert_eq!(observed["length"], 7);
+
+        symlink("lib.tbd", sdk.join("usr/entry.tbd")).unwrap();
+        let mut chained = request.clone();
+        let input = &mut chained["documents"][support::CONFIG]["environment"]["inputs"][0];
+        input["location"] = json!("Selected.sdk/usr/entry.tbd");
+        input["sdk_alias"]["links"].as_array_mut().unwrap().insert(
+            1,
+            json!({"path":"Current.sdk/usr/entry.tbd","target":"lib.tbd"}),
+        );
+        let chain = collect(&chained).unwrap();
+        assert_eq!(
+            chain["sdk_aliases"]["sdk"]["alias"]["resolved"],
+            json!(member)
+        );
+        assert_eq!(chain["sdk_aliases"]["sdk"]["sha256"], sha256(b"library"));
+        chained["documents"][support::CONFIG]["environment"]["inputs"][0]["sdk_alias"]["links"]
+            .as_array_mut()
+            .unwrap()
+            .remove(1);
+        assert!(
+            collect(&chained)
+                .unwrap_err()
+                .contains("unobserved SDK alias")
+        );
         for name in ["sdk", "clang"] {
             let header: Value = serde_json::from_slice(
                 &fs::read(state.join(format!("{name}-observed.json"))).unwrap(),
@@ -6675,6 +6699,34 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
     let collect = |q: &Value| {
         chrono_judge_registration::inputs::capture_plan_at(q.to_string().as_bytes(), &root)
     };
+    let mut malformed = request.clone();
+    let bad =
+        &mut malformed["documents"][support::CONFIG]["environment"]["inputs"][0]["system_alias"];
+    bad["resolved"] = json!("relative");
+    bad["links"][0]["target"] = json!(".");
+    let error = collect(&malformed).unwrap_err();
+    assert!(
+        error.contains("invalid Linux system alias platform, endpoint or link count"),
+        "{error}"
+    );
+
+    // An absolute directory target replaces the prefix but leaves the pending file name.
+    let absolute = root.join("absolute");
+    symlink(&bin, &absolute).unwrap();
+    let mut alternate = request.clone();
+    let input = &mut alternate["documents"][support::CONFIG]["environment"]["inputs"][0];
+    input["location"] = json!(absolute.join("tool"));
+    input["system_alias"]["links"][0] = json!({"path":absolute,"target":bin});
+    if platform == "linux-x86_64" {
+        let result = collect(&alternate).unwrap();
+        assert_eq!(
+            result["system_aliases"]["compiler"]["sha256"],
+            sha256(bytes)
+        );
+    } else {
+        let error = collect(&alternate).unwrap_err();
+        assert!(error.contains("platform"), "{error}");
+    }
     let mut above = request.clone();
     let entry = &mut above["documents"][support::CONFIG]["environment"]["inputs"][0];
     entry["location"] = json!("/link/bin");
