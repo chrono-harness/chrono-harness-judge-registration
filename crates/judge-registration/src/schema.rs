@@ -26,6 +26,14 @@ fn config_features(version: Option<u64>) -> (out: ConfigFeatures)
     }
 }
 
+fn reservation_kind<T, P, D>(path: bool, exact: P, directory: D) -> (out: std::result::Result<T, String>)
+    where P: FnOnce() -> std::result::Result<T, String>, D: FnOnce() -> std::result::Result<T, String>,
+    requires path ==> exact.requires(()), !path ==> directory.requires(()),
+    ensures if path { exact.ensures((), out) } else { directory.ensures((), out) },
+{
+    if path { exact() } else { directory() }
+}
+
 fn reservation_suffix(text: &[u8]) -> (ok: bool)
     ensures ok == (forall|i:int| 0 <= i < text.len() ==> #[trigger] text@[i] != 47 &&
         text@[i] != 92 && text@[i] != 0 && text@[i] != 10 && text@[i] != 13),
@@ -132,6 +140,14 @@ fn reference_verdicts<F: FnOnce() -> std::result::Result<Vec<bool>, String>>(cou
     Ok(Some(rows))
 }
 
+fn unique_value<'a, T, F>(row: &'a T, key: Option<&str>, field: F) -> (value: &'a T)
+    where F: FnOnce(&'a T, &str) -> &'a T,
+    requires forall|k: &str| #[trigger] field.requires((row, k)),
+    ensures match key { None => value == row, Some(k) => field.ensures((row, k), value) },
+{
+    match key { Some(k) => field(row, k), None => row }
+}
+
 fn distinct_id<'a>(id: &'a str, inserted: bool) -> (out: std::result::Result<(), &'a str>)
     ensures out == if inserted { Ok(()) } else { Err(id) },
 { if inserted { Ok(()) } else { Err(id) } }
@@ -144,11 +160,42 @@ fn installed_program<'a>(program: &'a str, local: bool) -> (out: std::result::Re
     ensures out == if local { Ok(program) } else { Err(()) },
 { if local { Ok(program) } else { Err(()) } }
 
-fn consumer_binding<F: FnOnce() -> std::result::Result<bool, String>>(builtin: Option<bool>, methods: F)
-    -> (out: std::result::Result<bool, String>)
-    requires builtin.is_none() ==> methods.requires(()),
-    ensures match builtin { Some(bound) => out == Ok::<bool,String>(bound), None => methods.ensures((), out) },
-{ match builtin { Some(bound) => Ok(bound), None => methods() } }
+fn version_rows<'a, T, V, F>(field: Option<V>, decode: F) -> (out: std::result::Result<&'a [T], String>)
+    where F: FnOnce(V) -> std::result::Result<&'a [T], String>,
+    requires forall|v: V| #[trigger] decode.requires((v,)),
+    ensures match field {
+        None => out matches Ok(rows) && rows.len() == 0,
+        Some(v) => decode.ensures((v,), out),
+    },
+{
+    match field { None => Ok(&[]), Some(v) => decode(v) }
+}
+
+// Keep the decoded method map for later tools, including across builtin consumers.
+fn consumer_binding<T, L, B, E>(builtin: Option<bool>, methods: Option<T>, load: L, bound: B, invalid: E)
+    -> (out: std::result::Result<Option<T>, String>)
+    where L: FnOnce() -> std::result::Result<T, String>, B: FnOnce(&T) -> bool, E: FnOnce() -> String,
+    requires load.requires(()), invalid.requires(()), forall|m: &T| #[trigger] bound.requires((m,)),
+    ensures match builtin {
+        Some(true) => out == Ok::<Option<T>, String>(methods),
+        Some(false) => out matches Err(e) && invalid.ensures((), e),
+        None => (methods.is_none() && (out matches Err(e) && load.ensures((), Err(e)))) ||
+            exists|m: T, valid: bool| #[trigger] bound.ensures((&m,), valid)
+                && (methods == Some(m) || (methods.is_none() && load.ensures((), Ok(m))))
+                && (if valid { out == Ok::<Option<T>, String>(Some(m)) }
+                    else { out matches Err(e) && invalid.ensures((), e) }),
+    },
+{
+    if let Some(valid) = builtin {
+        return if valid { Ok(methods) } else { Err(invalid()) };
+    }
+    let map = match methods { Some(m) => m, None => load()? };
+    assert(methods == Some(map) || (methods.is_none() && load.ensures((), Ok(map))));
+    let valid = bound(&map);
+    assert(bound.ensures((&map,), valid));
+    if !valid { return Err(invalid()); }
+    Ok(Some(map))
+}
 
 fn version_list<F: FnOnce() -> std::result::Result<usize, String>>(pinned: bool, count: F) -> (out: std::result::Result<bool, String>)
     requires !pinned ==> count.requires(()),
@@ -399,6 +446,26 @@ fn collection_limit(size: Option<u64>) -> (valid: bool)
     ensures valid == (size matches Some(n) && 1 <= n <= 67108864),
 {
     matches!(size, Some(n) if n > 0 && n <= 64 * 1024 * 1024)
+}
+
+fn shared_operation<T: StringElement, F: FnOnce() -> String>(
+    operation: &str, owners: Option<&[T]>, invalid: F,
+) -> (out: std::result::Result<(), String>)
+    requires invalid.requires(()),
+    ensures if operation@.len() == 0 {
+        out matches Err(e) && e@ == "empty shared operation"@
+    } else { match owners {
+        None => out matches Err(e) && e@ == "shared operation owners"@,
+        Some(rows) => if rows.len() >= 2 && (forall|i: int|
+            0 <= i < rows.len() ==> valid_element(#[trigger] &rows[i], false)) {
+            out == Ok(())
+        } else { out matches Err(e) && invalid.ensures((), e) },
+    } },
+{
+    if operation.is_empty() { return Err("empty shared operation".to_string()); }
+    let Some(rows) = owners else { return Err("shared operation owners".to_string()); };
+    if !shared_assignment(rows) { return Err(invalid()); }
+    Ok(())
 }
 
 fn shared_assignment<T: StringElement>(owners: &[T]) -> (valid: bool)
@@ -721,6 +788,12 @@ fn check_header<V, F, B>(version: Option<u64>, freeze: bool, current: V, frozen:
     }
 }
 
+fn edge_fields(explicit: bool) -> (keys: &'static [&'static str])
+    ensures if explicit { keys@ == seq!["from", "kind", "to"] } else { keys@ == seq!["kind", "to"] },
+{
+    if explicit { &["from", "kind", "to"] } else { &["kind", "to"] }
+}
+
 fn check_edge<T,F,K>(explicit: bool, shape: F, kind: K, source: Option<&str>, target: Option<&str>)
     -> (out: std::result::Result<(), String>)
     where F: FnOnce(bool) -> std::result::Result<T, String>,
@@ -958,11 +1031,11 @@ fn nonempty_strings(v: &Value) -> Result {
     string_elements(array(v)?, true)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 06d4abaab9b68ec4498fb0f6c7ff22e2905bf7601476bb496446917b25914788 Extract row identities and supply each ordered set insertion result to distinct_id.
+// verus-boundary 9c3fb1e175d49d5f28acd85731fd55ca0226e16d0a1e70696519cac0d3df6279 Supply native row field lookup to unique_value and ordered set insertion to distinct_id.
 fn unique(v: &Value, key: Option<&str>) -> Result {
     let mut seen = BTreeSet::new();
     for row in array(v)? {
-        let id = string(if let Some(k) = key { &row[k] } else { row })?;
+        let id = string(unique_value(row, key, |row, k| &row[k]))?;
         distinct_id(id, seen.insert(id)).map_err(|id| format!("duplicate ID {id}"))?;
     }
     Ok(())
@@ -1050,21 +1123,11 @@ fn actions(v: &Value) -> Result {
         .try_for_each(|(name, row)| named_action(name, || action(row)))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 324f2d2444414deb53a9ae8c20736b75b201f10cf9cfb2532500720bc7f32228 Pass JSON key sets, the kind allowlist and both endpoints to check_edge.
+// verus-boundary 5c352f7130f6c087237b79dad25468fde38b43958b59b0b259c2d4ef58e5bc03 Check JSON object shape against edge_fields and pass the kind and endpoint observations through check_edge.
 pub(crate) fn edge(v: &Value, from: bool) -> Result {
     check_edge(
         from,
-        |explicit| {
-            object(
-                v,
-                if explicit {
-                    &["from", "kind", "to"]
-                } else {
-                    &["kind", "to"]
-                },
-                &[],
-            )
-        },
+        |explicit| object(v, edge_fields(explicit), &[]),
         || {
             choice(
                 &v["kind"],
@@ -1092,14 +1155,13 @@ pub(crate) fn protocol_limits(protocol: &Value) -> std::result::Result<(u64, u64
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4ae0ef186249caeb6f240dbbee398c9e8c9b8c8da17348670db8ef2927f94c75 Look up the declared program, normalize its relative path and compare the parent directory for installed_program.
+// verus-boundary 229aa50029887b79895ef27180d637ab07112085b3a2b11171150e7b7e03016a Supply registered JSON tool rows to first_match and native relative path and parent observations to installed_program.
 pub(crate) fn installed_member_program<'a>(config: &'a Value, id: &str) -> Result<&'a str> {
     use std::path::Path;
-    let tool = array(&config["tools"])?
-        .iter()
-        .find(|tool| tool["id"] == id)
+    let tools = array(&config["tools"])?;
+    let index = crate::inputs::first_match(tools, |tool| tool["id"] == id)
         .ok_or_else(|| format!("unknown installed tool for input member: {id}"))?;
-    let program = string(&tool["program"])?;
+    let program = string(&tools[index]["program"])?;
     relative_path(program)?;
     installed_program(
         program,
@@ -1125,21 +1187,21 @@ pub(crate) fn validate_tool_version(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1480f17c0d6a8d52b0761445b81582f73b8da51185f191ef43c06b45a796ddbc Supply tool observations and a lazy execution-method lookup to builtin_consumer, consumer_binding and unique_tool_binding.
+// verus-boundary 1920ec5ee4521d7b5bad80f1aab6fc77130de2bc43b443b56bbaf9e9e3443376 Read version_rows and builtin_consumer facts and supply the lazy method reader and unique tool lookup to consumer_binding.
 pub(crate) fn version_consumers(config: &Value, projects: &Value) -> Result {
     let check = &config["canonical_check"];
     let inputs = &check["inputs"];
     let mut methods = None;
     for tool in array(&config["tools"])? {
-        let Some(requirements) = tool.get("version_requirements") else {
-            continue;
-        };
-        for requirement in array(requirements)? {
+        let requirements = version_rows(tool.get("version_requirements"), |v| {
+            array(v).map(Vec::as_slice)
+        })?;
+        for requirement in requirements {
             let consumer = string(&requirement["consumer"])?;
             let [local, ci, participation] =
                 [&inputs["local"], &inputs["ci"], &check["participation"]]
                     .map(|input| (input["operation"].as_str(), input["tool"] == tool["id"]));
-            let bound = consumer_binding(
+            methods = consumer_binding(
                 builtin_consumer(
                     consumer,
                     config["facts_git"]["tool"] == tool["id"],
@@ -1147,28 +1209,23 @@ pub(crate) fn version_consumers(config: &Value, projects: &Value) -> Result {
                     ci,
                     participation,
                 ),
-                || {
-                    if methods.is_none() {
-                        methods = Some(crate::execution::methods(projects)?);
-                    }
-                    let actions = methods
-                        .as_ref()
-                        .and_then(|m| m.get(consumer))
-                        .map(Vec::as_slice)
-                        .unwrap_or_default();
-                    Ok(unique_tool_binding(
+                methods,
+                || crate::execution::methods(projects),
+                |map| {
+                    let actions = map.get(consumer).map(Vec::as_slice).unwrap_or_default();
+                    unique_tool_binding(
                         actions.len(),
                         actions.first().map(|action| action.tool.as_str()),
                         tool["id"].as_str(),
-                    ))
+                    )
+                },
+                || {
+                    format!(
+                        "E_REFERENCE: version consumer {consumer} does not name a unique action using tool {}",
+                        tool["id"]
+                    )
                 },
             )?;
-            if !bound {
-                return Err(format!(
-                    "E_REFERENCE: version consumer {consumer} does not name a unique action using tool {}",
-                    tool["id"]
-                ));
-            }
         }
     }
     Ok(())
@@ -1485,7 +1542,7 @@ pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cdfb6a9597f41114d7b12b9d4502d5630c1363e5a60dd83a2bfb93699805c8bb Supply report paths, unit keys, sizes and owner arrays to the report validator, unit_count, registered_name, collection_limit and shared_assignment.
+// verus-boundary 5bf037bb8830654ac8191b5001b8523a35622324987b528ceb679c855ba73b48 Read report paths, unit declarations and limit fields, then pass the operation and native owner array to shared_operation.
 fn validate_execution_units(v: &Value) -> Result {
     wire::evidence::<()>(
         serde_json::json!({"operation":"report-paths","profile":{"execution_units":v}}),
@@ -1531,13 +1588,9 @@ fn validate_execution_units(v: &Value) -> Result {
         .as_object()
         .ok_or("execution_units.shared_operations")?;
     for (operation, owners) in shared {
-        if operation.is_empty() {
-            return Err("empty shared operation".into());
-        }
-        let owners = owners.as_array().ok_or("shared operation owners")?;
-        if !shared_assignment(owners) {
-            return Err(format!("invalid shared operation assignment {operation}"));
-        }
+        shared_operation(operation, owners.as_array().map(Vec::as_slice), || {
+            format!("invalid shared operation assignment {operation}")
+        })?;
     }
     Ok(())
 }
@@ -1762,7 +1815,7 @@ fn file_registration(v: &Value) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4b468f22903056153940836119f51ec31a16f127ba2e9c87fc55667601f0c6c6 Decode the selector object and literal paths and pass directory suffix bytes through reservation_suffix.
+// verus-boundary 0d7a2394386ed4f60ec1fe86c1986c35b35dd459d9a8f75012fc1beaafceee12 Supply exact and directory JSON readers to reservation_kind and validate literal paths and reservation_suffix.
 pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::ReservationSelector<'_>> {
     use crate::registrations::ReservationSelector;
     object(
@@ -1772,21 +1825,25 @@ pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::Reservation
     )?;
     file_registration(v)?;
     let selector = &v["selector"];
-    if selector.get("path").is_some() {
-        object(selector, &["path"], &[])?;
-        let path = string(&selector["path"])?;
-        literal_path(path)?;
-        Ok(ReservationSelector::Path(path))
-    } else {
-        object(selector, &["directory", "suffix"], &[])?;
-        let directory = string(&selector["directory"])?;
-        literal_path(directory)?;
-        let suffix = string(&selector["suffix"])?;
-        if !reservation_suffix(suffix.as_bytes()) {
-            return Err(format!("invalid FILEMAP reservation suffix: {suffix:?}"));
-        }
-        Ok(ReservationSelector::Directory { directory, suffix })
-    }
+    reservation_kind(
+        selector.get("path").is_some(),
+        || {
+            object(selector, &["path"], &[])?;
+            let path = string(&selector["path"])?;
+            literal_path(path)?;
+            Ok(ReservationSelector::Path(path))
+        },
+        || {
+            object(selector, &["directory", "suffix"], &[])?;
+            let directory = string(&selector["directory"])?;
+            literal_path(directory)?;
+            let suffix = string(&selector["suffix"])?;
+            if !reservation_suffix(suffix.as_bytes()) {
+                return Err(format!("invalid FILEMAP reservation suffix: {suffix:?}"));
+            }
+            Ok(ReservationSelector::Directory { directory, suffix })
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

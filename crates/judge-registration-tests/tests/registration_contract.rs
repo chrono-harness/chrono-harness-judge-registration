@@ -483,6 +483,15 @@ fn execution_reports_bound_names_sizes_and_shared_assignments() {
         let error = check(units);
         assert_eq!(error.is_none(), name == "AZ.a_z-09", "{name}: {error:?}");
     }
+    for (name, reason) in [
+        ("", "empty shared operation"),
+        ("test.t", "shared operation owners"),
+    ] {
+        let mut units = original.clone();
+        units["shared_operations"][name] = Value::Null;
+        let error = check(units).unwrap();
+        assert!(error.ends_with(reason), "{error}");
+    }
     for owners in [json!(["one"]), json!(["one", 2]), json!(["one", "two"])] {
         let mut units = original.clone();
         units["shared_operations"]["test.t"] = owners.clone();
@@ -4806,6 +4815,13 @@ fn capture_plan_resolves_pinned_members_of_the_selected_installation() {
             collect(&q).unwrap()["installed_paths"]["proof"],
             json!(fs::canonicalize(installation.join(member)).unwrap())
         );
+        let mut later = q.clone();
+        later["documents"][support::CONFIG]["tools"].as_array_mut().unwrap().insert(0,
+            json!({"id":"other","program":"other","resolution":"PATH-once","version_argv":["--version"]}));
+        assert_eq!(
+            collect(&later).unwrap()["installed_paths"]["proof"],
+            json!(fs::canonicalize(installation.join(member)).unwrap())
+        );
         fs::remove_file(&tool).unwrap();
     }
     symlink(first.path().join("verus"), &tool).unwrap();
@@ -5837,6 +5853,17 @@ fn v4_tool_requirements_name_a_feature_and_a_consumer_of_that_tool() {
         {"consumer":"script.s","feature":"mapfile","minimum":"4.0.0"}
     ]);
     load(&docs).unwrap();
+    let mut ordered = docs.clone();
+    let requirements =
+        &mut ordered.get_mut(support::CONFIG).unwrap()["tools"][1]["version_requirements"];
+    requirements.as_array_mut().unwrap().swap(0, 2);
+    load(&ordered).unwrap();
+    let requirements =
+        &mut ordered.get_mut(support::CONFIG).unwrap()["tools"][1]["version_requirements"];
+    requirements[1]["consumer"] = json!("first.unknown");
+    requirements[3]["consumer"] = json!("later.unknown");
+    let error = load(&ordered).err().unwrap();
+    assert!(error.contains("version consumer first.unknown"), "{error}");
     let mut duplicate = docs.clone();
     duplicate.get_mut(support::PROJECTS).unwrap()["scripts"][1]["actions"]["execute"]["operation"] =
         json!("script.s");
