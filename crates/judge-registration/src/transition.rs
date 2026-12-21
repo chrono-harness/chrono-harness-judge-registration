@@ -528,7 +528,7 @@ fn snapshot_route<V, S, T, F, C, L, N>(
 }
 
 // Each successful row supplies the state consumed by the next row.
-fn ordered_rows<'a, A, S, F>(rows: &'a [A], initial: S, step: F)
+pub(crate) fn ordered_rows<'a, A, S, F>(rows: &'a [A], initial: S, step: F)
     -> (out: Result<S, String>)
     where F: Fn(&'a A, S) -> Result<S, String>,
     requires forall|a:&'a A,s:S| #[trigger] step.requires((a,s)),

@@ -4279,6 +4279,42 @@ fn rule_bindings_reject_wrong_authority_stale_and_incomplete_evidence() {
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[test]
+fn rule_trace_rejects_the_first_bad_document_before_duplicates() {
+    let valid = rule_query();
+    let mut q = valid.clone();
+    let trace = &mut q["rules_trace"];
+    trace["source"]["url"] = json!("embedded:wrong");
+    trace["selection"]["path"] = Value::Null;
+    trace["guide"]["sha256"] = Value::Null;
+    trace["guide"]["state"] = json!("stale");
+    trace["rules"][0]["selected"] = json!(false);
+    let duplicate = trace["rules"][0].clone();
+    trace["rules"].as_array_mut().unwrap().push(duplicate);
+    let reject = |q: &Value, expected: &str| {
+        let error =
+            chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap_err();
+        assert!(error.ends_with(expected), "{error}");
+    };
+    for (path, error) in [
+        ("/source/url", "wrong rule source or missing catalog digest"),
+        (
+            "/selection/path",
+            "invalid selection registration or digest",
+        ),
+        ("/guide/sha256", "invalid guide registration or digest"),
+        ("/guide/state", "guide is not current"),
+    ] {
+        reject(&q, error);
+        *q["rules_trace"].pointer_mut(path).unwrap() =
+            valid["rules_trace"].pointer(path).unwrap().clone();
+    }
+    reject(&q, "ambiguous rule identity");
+    q["rules_trace"]["rules"].as_array_mut().unwrap().pop();
+    reject(&q, "rule not selected");
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn scoped_query(version: char) -> Value {
     let mut q = binding_query();
     let rev = version.to_string().repeat(40);
@@ -4347,6 +4383,50 @@ fn binding_errors_keep_the_first_cause_and_isolate_scoped_gaps() {
     assert_eq!(run(&q).unwrap_err(), reasons[0]);
     q["tree"]["out.txt"] = json!("100755");
     assert!(run(&q).unwrap_err().contains("owner bad:owner disagrees"));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn binding_admission_and_base_replay_preserve_first_errors() {
+    let mut q = scoped_query('c');
+    let run = |q: &Value| chrono_judge_registration::criterion_bindings(q.to_string().as_bytes());
+    q.as_object_mut().unwrap().remove("criteria");
+    let row = &mut q["documents"]["links.json"][1];
+    row["requirement"] = json!("other/write");
+    row["criterion"] = json!("bad");
+    row["kind"] = json!("unknown");
+    assert_eq!(
+        run(&q).unwrap_err(),
+        "links.json#/1: invalid local requirement other/write"
+    );
+    q["documents"]["links.json"][1]["requirement"] = json!("site/write");
+    assert_eq!(
+        run(&q).unwrap_err(),
+        "links.json#/1: invalid criterion label bad"
+    );
+    q["documents"]["links.json"][1]["criterion"] = json!("b".repeat(40));
+    assert_eq!(
+        run(&q).unwrap_err(),
+        "links.json#/1: unsupported kind unknown"
+    );
+
+    let mut q = scoped_query('c');
+    q["base"] = scoped_query('a');
+    q["base"]["repository"] = json!("chrono-harness/chrono-harness-other");
+    q["base"]["criteria"] = Value::Null;
+    q["base"]["tree"] = json!({});
+    q["successors"] = json!([{"from":"undeclared","to":[],"reason":"retired"}]);
+    assert_eq!(
+        run(&q).unwrap_err(),
+        "expected a single base for the same repository"
+    );
+    q["base"]["repository"] = q["repository"].clone();
+    assert_eq!(run(&q).unwrap_err(), "expected fixed criteria");
+    q["base"] = scoped_query('a');
+    assert_eq!(
+        run(&q).unwrap_err(),
+        "invalid or duplicate disposition for undeclared"
+    );
 }
 
 #[cfg(not(verus_keep_ghost))]
