@@ -5,6 +5,284 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn consistent_priors<F: Fn(usize) -> bool>(count: usize, agrees: F) -> (ok: bool)
+    requires forall|i: usize| i < count ==> #[trigger] agrees.requires((i,)),
+    ensures if ok { forall|i: usize| i < count ==> #[trigger] agrees.ensures((i,), true) }
+        else { exists|i: usize| i < count && #[trigger] agrees.ensures((i,), false) },
+{
+    for i in 0..count
+        invariant
+            forall|j: usize| j < count ==> #[trigger] agrees.requires((j,)),
+            forall|j: usize| j < i ==> #[trigger] agrees.ensures((j,), true),
+    {
+        if !agrees(i) { return false; }
+    }
+    true
+}
+
+fn prior_view<T>(prior: Option<(T, bool, bool, bool)>)
+    -> (out: Result<Option<(T, bool)>, &'static str>)
+    ensures match prior {
+        None => out == Ok(None),
+        Some((view, same, bound, fixed)) => if same && bound { out == Ok(Some((view, fixed))) }
+            else { out == Err("registration view binding mismatch") },
+    },
+{
+    let Some((view, same, bound, fixed)) = prior else { return Ok(None); };
+    if !same || !bound { return Err("registration view binding mismatch"); }
+    Ok(Some((view, fixed)))
+}
+
+fn selected_endpoints<C: FnOnce() -> bool, F: FnOnce() -> Result<bool, String>, G: FnOnce() -> bool>(
+    v2: bool, identities: bool, candidate: C, converted: bool, original: F, bytes: G,
+) -> (out: Result<(), String>)
+    requires candidate.requires(()), original.requires(()), bytes.requires(()),
+    ensures ({
+        let matched = v2 && identities && candidate.ensures((), true);
+        match out {
+            Ok(()) => matched && original.ensures((), Ok(true)) && (!converted || bytes.ensures((), true)),
+            Err(e) => ((!v2 || !identities || candidate.ensures((), false)) &&
+                    e@ == "registration view selection binding mismatch"@)
+                || (matched && (original.ensures((), Err(e)) ||
+                    ((original.ensures((), Ok(false)) ||
+                     (original.ensures((), Ok(true)) && converted && bytes.ensures((), false))) &&
+                      e@ == "registration view original endpoint mismatch"@))),
+        }
+    }),
+{
+    if !v2 || !identities || !candidate() {
+        return Err("registration view selection binding mismatch".to_string());
+    }
+    if !original()? || (converted && !bytes()) {
+        return Err("registration view original endpoint mismatch".to_string());
+    }
+    Ok(())
+}
+
+fn original_endpoint<F: FnOnce() -> Result<bool, String>, G: FnOnce() -> bool>(
+    converted: bool, restored: F, retained: G,
+) -> (out: Result<bool, String>)
+    requires restored.requires(()), retained.requires(()),
+    ensures if converted { out.is_ok() && retained.ensures((), out->Ok_0) }
+        else { restored.ensures((), out) },
+{
+    if converted { Ok(retained()) } else { restored() }
+}
+
+fn snapshot_digest(actual: &str, expected: &str) -> (out: Result<(), &'static str>)
+    ensures out == if actual@ == expected@ { Ok(()) } else { Err("registry digest mismatch") },
+{
+    if actual != expected { return Err("registry digest mismatch"); }
+    Ok(())
+}
+
+fn migration_reports<T, F: FnOnce() -> Result<T, String>>(count: usize, load: F) -> (out: Result<T, String>)
+    requires load.requires(()),
+    ensures if count == 0 {
+        out matches Err(e) && e@ == "E_COLLECTION_INPUT: migration test has no registered unit"@
+    } else { load.ensures((), out) },
+{
+    if count == 0 { return Err("E_COLLECTION_INPUT: migration test has no registered unit".to_string()); }
+    load()
+}
+
+fn check_reader<F: FnOnce() -> Result<(), String>>(needed: bool, check: F) -> (out: Result<(), String>)
+    requires check.requires(()),
+    ensures if needed { check.ensures((), out) } else { out == Ok(()) },
+{
+    if needed { check() } else { Ok(()) }
+}
+
+fn projection_reply<T, F: FnOnce(String) -> T>(result: Result<T, String>, error: F) -> (out: T)
+    requires forall|message: String| result == Err::<T, String>(message) ==> #[trigger] error.requires((message,)),
+    ensures match result {
+        Ok(value) => out == value,
+        Err(message) => error.ensures((message,), out),
+    },
+{
+    match result { Ok(value) => value, Err(message) => error(message) }
+}
+
+fn validated_projection<T, F: FnOnce() -> T>(valid: Result<(), String>, project: F)
+    -> (out: Result<T, String>)
+    requires project.requires(()),
+    ensures match valid {
+        Ok(()) => out.is_ok() && project.ensures((), out->Ok_0),
+        Err(e) => out == Err(e),
+    },
+{
+    valid?;
+    Ok(project())
+}
+
+fn shareable(v2: bool, converted: bool) -> (yes: bool)
+    ensures yes == (v2 && !converted),
+{
+    v2 && !converted
+}
+
+fn fixed_unit(v2: bool, converted: bool, empty_history: bool) -> (yes: bool)
+    ensures yes == (v2 && !converted && empty_history),
+{
+    shareable(v2, converted) && empty_history
+}
+
+fn keep_document(path: &str, effective: &str, projects: &str, judges: &str) -> (yes: bool)
+    ensures yes == (path@ == effective@ || path@ == projects@ || path@ == judges@),
+{
+    path == effective || path == projects || path == judges
+}
+
+fn shared_path<'a>(path: &'a str, identical: bool) -> (out: Option<&'a str>)
+    ensures out == if identical { Some(path) } else { None },
+{
+    if identical { Some(path) } else { None }
+}
+
+fn shared_source<T>(shared: Option<T>, v2: bool, converted: bool)
+    -> (out: Result<Option<T>, &'static str>)
+    ensures out == if shared.is_none() || (v2 && !converted) { Ok(shared) }
+        else { Err("unsupported shared registration documents") },
+{
+    if shared.is_some() && !shareable(v2, converted) {
+        return Err("unsupported shared registration documents");
+    }
+    Ok(shared)
+}
+
+fn restore_shared<T, F: FnOnce(T) -> bool>(source: Option<T>, insert: F)
+    -> (out: Result<(), &'static str>)
+    requires forall|value: T| source == Some(value) ==> #[trigger] insert.requires((value,)),
+    ensures match source {
+        None => out == Err("missing shared registration document"),
+        Some(value) => (insert.ensures((value,), true) && out == Err("conflicting shared registration document"))
+            || (insert.ensures((value,), false) && out == Ok(())),
+    },
+{
+    let Some(value) = source else { return Err("missing shared registration document"); };
+    if insert(value) { return Err("conflicting shared registration document"); }
+    Ok(())
+}
+
+fn fixed_binding(digest: bool, entry: bool, base: bool, candidate: bool,
+    base_selection: bool, candidate_selection: bool) -> (out: Result<(), &'static str>)
+    ensures out == if digest && entry && base && candidate && (base_selection || candidate_selection) {
+        Ok(())
+    } else { Err("fixed registration view endpoint binding mismatch") },
+{
+    if !digest || !entry || !base || !candidate || !super::selection_required(base_selection, candidate_selection) {
+        return Err("fixed registration view endpoint binding mismatch");
+    }
+    Ok(())
+}
+
+fn accept_rebuilt<T>(fixed_checkout: bool, same: bool, endpoints: T)
+    -> (out: Result<T, &'static str>)
+    ensures out == if same { Ok(endpoints) }
+        else if fixed_checkout { Err("fixed registration view differs from its original endpoints") }
+        else { Err("E_COLLECTION_INPUT: original registration view differs") },
+{
+    if same { return Ok(endpoints); }
+    if fixed_checkout { Err("fixed registration view differs from its original endpoints") }
+    else { Err("E_COLLECTION_INPUT: original registration view differs") }
+}
+
+fn checkout_view<T, F: FnOnce() -> Result<T, String>, S: FnOnce() -> Result<T, String>>(
+    fixed: bool, snapshots: F, selected: S,
+) -> (out: Result<T, String>)
+    requires snapshots.requires(()), selected.requires(()),
+    ensures if fixed { snapshots.ensures((), out) } else { selected.ensures((), out) },
+{
+    if fixed { snapshots() } else { selected() }
+}
+
+fn shared_binding<F: FnOnce() -> Result<bool, String>>(shared: bool, selected: bool, digest: F)
+    -> (out: Result<(), String>)
+    requires digest.requires(()),
+    ensures if !shared { out == Ok(()) }
+        else if !selected { out matches Err(e) && e@ == "shared registration document binding mismatch"@ }
+        else { match out {
+            Ok(()) => digest.ensures((), Ok(true)),
+            Err(e) => digest.ensures((), Err(e)) ||
+                (digest.ensures((), Ok(false)) && e@ == "shared registration document binding mismatch"@),
+        } },
+{
+    if shared && (!selected || !digest()?) {
+        return Err("shared registration document binding mismatch".to_string());
+    }
+    Ok(())
+}
+
+fn selection_binding(selected: bool, v2: bool, binding: bool, converted: bool,
+    decoder: bool, path: bool, decoder_binding: bool) -> (out: Result<(), &'static str>)
+    ensures out == if !selected { Ok(()) }
+        else if !v2 || !binding { Err("registration view selection binding mismatch") }
+        else if converted && !(decoder && path && decoder_binding) {
+            Err("historical decoder selection binding mismatch")
+        } else { Ok(()) },
+{
+    if selected {
+        if !v2 || !binding { return Err("registration view selection binding mismatch"); }
+        if converted && (!decoder || !path || !decoder_binding) {
+            return Err("historical decoder selection binding mismatch");
+        }
+    }
+    Ok(())
+}
+
+fn historical_config(identity: bool, entry: bool, effective: bool) -> (out: Result<(), &'static str>)
+    ensures out == if identity && entry && effective { Ok(()) }
+        else { Err("E_MIGRATION_INPUT_SEMANTICS: historical config must remain original") },
+{
+    if !identity || !entry || !effective {
+        return Err("E_MIGRATION_INPUT_SEMANTICS: historical config must remain original");
+    }
+    Ok(())
+}
+
+fn prior_filemap<'a, T, F: FnOnce(&'a T) -> Result<&'a T, &'static str>>(
+    raw: Option<&'a T>, original: F, base: &'a T,
+) -> (out: Result<&'a T, &'static str>)
+    requires forall|doc: &'a T| raw == Some(doc) ==> #[trigger] original.requires((doc,)),
+    ensures match raw { Some(doc) => original.ensures((doc,), out), None => out == Ok(base) },
+{
+    match raw { Some(doc) => original(doc), None => Ok(base) }
+}
+
+fn retained_digest(actual: &str, expected: &str) -> (out: Result<(), &'static str>)
+    ensures out == if actual@ == expected@ { Ok(()) }
+        else { Err("E_COLLECTION_INPUT: original registration endpoint digest") },
+{
+    if actual != expected { return Err("E_COLLECTION_INPUT: original registration endpoint digest"); }
+    Ok(())
+}
+
+fn retained_coordinates(converted: bool, same_root: bool) -> (out: Result<(), &'static str>)
+    ensures out == if !converted || same_root { Ok(()) }
+        else { Err("E_COLLECTION_INPUT: original conversion coordinates differ") },
+{
+    if converted && !same_root { return Err("E_COLLECTION_INPUT: original conversion coordinates differ"); }
+    Ok(())
+}
+
+fn native_selections<T>(native: bool, base: Option<T>, candidate: Option<T>)
+    -> (out: (Option<T>, Option<T>))
+    ensures out == if native { (base, candidate) } else { (None, None) },
+{
+    if native { (base, candidate) } else { (None, None) }
+}
+
+fn rebuild_view<T, F: FnOnce(T) -> Result<T, String>, S: FnOnce(T) -> T>(
+    expected: T, fixed: bool, shared: bool, unit: F, compact: S,
+) -> (out: Result<T, String>)
+    requires unit.requires((expected,)), compact.requires((expected,)),
+    ensures if fixed { unit.ensures((expected,), out) }
+        else if shared { out.is_ok() && compact.ensures((expected,), out->Ok_0) }
+        else { out == Ok(expected) },
+{
+    if fixed { unit(expected) } else if shared { Ok(compact(expected)) } else { Ok(expected) }
+}
+
 /// An explicit replacement is checked at the candidate; null requires joint retirement.
 pub(crate) fn decide_retirement<'a, T, E, V, J>(
     request: Option<&'a T>, replacement: V, joint: J,
@@ -115,6 +393,7 @@ enum Conversion<'a> {
     Acquire(&'a dyn Fn(&Registrations, &Value) -> Result<Option<Value>, String>),
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2328a757822a371689c7203cd00ede5891edf3062aebcf068c37e71abb2d66f6 Supply the native default endpoint selections to config_binding_selected.
 fn config_binding(base: &Values, candidate: &Values, entry: &str) -> Result<Value, String> {
     config_binding_selected(base, candidate, entry, EndpointSelections::default())
 }
@@ -125,6 +404,7 @@ struct EndpointSelections<'a> {
     candidate: Option<&'a Value>,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0cb03a8e2726f7e074dd408200352afe912418da261a0b3f97424f2ef340221b Obtain both endpoint identities from the selected registry maps and serialize their original fields in order.
 fn config_binding_selected(
     base: &Values,
     candidate: &Values,
@@ -137,16 +417,22 @@ fn config_binding_selected(
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d69529cd3c0111ff9befb819850ae22ce48e681e9e2d442244a22904c032f1db Use native JSON document equality and map removal for the keys admitted by shareable and shared_path.
 pub(crate) fn shared_base_documents(mut view: Value) -> Value {
-    if view["schema"] != "chrono-registration-view/v2" || !view["conversion"].is_null() {
+    if !shareable(
+        view["schema"] == "chrono-registration-view/v2",
+        !view["conversion"].is_null(),
+    ) {
         return view;
     }
     let shared: Vec<String> = view["base"]
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(path, document)| view["candidate"].get(path) == Some(*document))
-        .map(|(path, _)| path.clone())
+        .filter_map(|(path, document)| {
+            shared_path(path, view["candidate"].get(path) == Some(document))
+        })
+        .map(str::to_owned)
         .collect();
     if !shared.is_empty() {
         let base = view["base"]
@@ -167,16 +453,18 @@ const FIXED_VIEW: &str = "chrono-registration-view/v3";
 /// projects and judges directly. Other documents are recovered from the same
 /// two immutable registry snapshots already bound by the producing request.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 954dacadc414fc07e1e2b713a1cd9e3e3b8700877a354f0c47b67a62c50b9ff4 Read the effective registry paths from JSON and retain the candidate fields selected by fixed_unit and keep_document.
 pub(crate) fn unit_view(mut view: Value) -> Result<Value, String> {
-    if view["schema"] != "chrono-registration-view/v2"
-        || !view["conversion"].is_null()
-        || view["historical"] != value!({})
-    {
+    if !fixed_unit(
+        view["schema"] == "chrono-registration-view/v2",
+        !view["conversion"].is_null(),
+        view["historical"] == value!({}),
+    ) {
         return Ok(shared_base_documents(view));
     }
     let effective = crate::schema::string(&view["config_bindings"]["candidate"]["effective_path"])?;
     let registries = &view["candidate"][effective]["registries"];
-    let paths = [
+    let [effective, projects, judges] = [
         effective,
         crate::schema::string(&registries["projects"])?,
         crate::schema::string(&registries["judges"])?,
@@ -188,11 +476,12 @@ pub(crate) fn unit_view(mut view: Value) -> Result<Value, String> {
     fields["candidate"]
         .as_object_mut()
         .ok_or("missing candidate registry documents")?
-        .retain(|path, _| paths.contains(path));
+        .retain(|path, _| keep_document(path, &effective, &projects, &judges));
     Ok(view)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f283c954d76d241d6b2c236b692642b4c047392b2d8ee956109352517cce414e Bind snapshot identities to fixed_binding and pass the reprojected native view equality to accept_rebuilt.
 fn fixed_view<'a>(
     reader: impl Fn() -> Result<&'a InstalledGit<'a>, String>,
     root: &Path,
@@ -212,14 +501,14 @@ fn fixed_view<'a>(
     )?;
     let digest = facts::registry_digest(&base.values, &candidate.values)?;
     let binding = &view["binding"];
-    if binding["registry"] != digest
-        || binding["entry_path"] != config
-        || binding["base_config"] != bindings["base"]
-        || binding["candidate_config"] != bindings["candidate"]
-        || (base.selection.is_none() && candidate.selection.is_none())
-    {
-        return Err("fixed registration view endpoint binding mismatch".into());
-    }
+    fixed_binding(
+        binding["registry"] == digest,
+        binding["entry_path"] == config,
+        binding["base_config"] == bindings["base"],
+        binding["candidate_config"] == bindings["candidate"],
+        base.selection.is_some(),
+        candidate.selection.is_some(),
+    )?;
     let (old, current, mut full) = interpret_mode(
         reader,
         root,
@@ -238,21 +527,23 @@ fn fixed_view<'a>(
         },
     )?;
     full["binding"] = binding.clone();
-    if unit_view(full)? != *view {
-        return Err("fixed registration view differs from its original endpoints".into());
-    }
-    Ok((old, current))
+    Ok(accept_rebuilt(
+        true,
+        unit_view(full)? == *view,
+        (old, current),
+    )?)
 }
 
 /// These document queries accept a checkout and already-bound endpoint IDs.
 /// Unit collection uses its own source platform snapshots in validate_retained_snapshots.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 909082477daf955a33cbd96d22ba5d82fc097d5239757a0e2a03bf45112d1d2c Open lazy or fixed Git readers through checkout_view and preserve the read result with complete_read.
 pub(crate) fn load_checkout_view(
     root: &Path,
     view: &Value,
     config: &str,
 ) -> Result<(Registrations, Registrations), String> {
-    if view["schema"] != FIXED_VIEW {
+    let selected = || {
         let installed = std::cell::OnceCell::new();
         let get_reader = || {
             installed
@@ -273,51 +564,54 @@ pub(crate) fn load_checkout_view(
             .transpose()?
             .map(InstalledGit::finish)
             .transpose();
-        return result.and_then(|pair| closed.map(|_| pair));
-    }
-    let binding = &view["binding"];
-    let base = crate::schema::string(&binding["base"])?;
-    let candidate = crate::schema::string(&binding["candidate"])?;
-    facts::full_oid(base)?;
-    facts::full_oid(candidate)?;
-    crate::schema::literal_path(config)?;
-    let reader = InstalledGit::configured(root, base, candidate, config)?;
-    let result = (|| {
-        fixed_view(
-            || Ok(&reader),
-            root,
-            view,
-            config,
-            reader.snapshot("base")?,
-            reader.snapshot("candidate")?,
-        )
-    })();
-    crate::historical_git::complete_read(result, reader.finish(), |_| None::<()>).0
+        crate::historical_git::complete_read(result, closed, |_| None::<()>).0
+    };
+    let fixed = || {
+        let binding = &view["binding"];
+        let base = crate::schema::string(&binding["base"])?;
+        let candidate = crate::schema::string(&binding["candidate"])?;
+        facts::full_oid(base)?;
+        facts::full_oid(candidate)?;
+        crate::schema::literal_path(config)?;
+        let reader = InstalledGit::configured(root, base, candidate, config)?;
+        let result = (|| {
+            fixed_view(
+                || Ok(&reader),
+                root,
+                view,
+                config,
+                reader.snapshot("base")?,
+                reader.snapshot("candidate")?,
+            )
+        })();
+        crate::historical_git::complete_read(result, reader.finish(), |_| None::<()>).0
+    };
+    checkout_view(view["schema"] == FIXED_VIEW, fixed, selected)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 148363cb9bb032fd939e593a4da49f09297297588f6ad82584ee0663704a7685 Decode base and candidate maps and pass each source lookup and insertion collision to shared_source and restore_shared.
 pub(crate) fn base_documents(view: &Value) -> Result<Values, String> {
     let mut base: Values =
         serde_json::from_value(view["base"].clone()).map_err(|e| e.to_string())?;
-    if let Some(shared) = view.get("base_from_candidate") {
-        if view["schema"] != "chrono-registration-view/v2" || !view["conversion"].is_null() {
-            return Err("unsupported shared registration documents".into());
-        }
+    if let Some(shared) = shared_source(
+        view.get("base_from_candidate"),
+        view["schema"] == "chrono-registration-view/v2",
+        !view["conversion"].is_null(),
+    )? {
         let paths: Vec<String> =
             serde_json::from_value(shared.clone()).map_err(|e| e.to_string())?;
         for path in paths {
-            let original = view["candidate"]
-                .get(&path)
-                .ok_or("missing shared registration document")?;
-            if base.insert(path, original.clone()).is_some() {
-                return Err("conflicting shared registration document".into());
-            }
+            restore_shared(view["candidate"].get(&path), |original| {
+                base.insert(path, original.clone()).is_some()
+            })?;
         }
     }
     Ok(base)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2b2473c915eade3faa1b0abbba4a566b383ce456aaf86d00a9fc7282ddc95f42 Bind the native selections, digest, decoder fields and freeze source to shared_binding, selection_binding, historical_config and prior_filemap.
 fn load_selected_view<'a>(
     view: &Value,
     config: &str,
@@ -327,28 +621,23 @@ fn load_selected_view<'a>(
     let a = base_documents(view)?;
     let b: Values = serde_json::from_value(view["candidate"].clone()).map_err(|e| e.to_string())?;
     let identities = config_binding_selected(&a, &b, config, selections)?;
-    let selected = identities["base"]["selection"].is_object()
-        || identities["candidate"]["selection"].is_object();
-    if view.get("base_from_candidate").is_some()
-        && (!selected || view["binding"]["registry"] != facts::registry_digest(&a, &b)?)
-    {
-        return Err("shared registration document binding mismatch".into());
-    }
-    if selected {
-        if view["schema"] != "chrono-registration-view/v2" || view["config_bindings"] != identities
-        {
-            return Err("registration view selection binding mismatch".into());
-        }
-        if !view["conversion"].is_null() {
-            let input = &view["conversion"]["input"];
-            if input["schema"] != "chrono-historical-decode/v3"
-                || input["config_path"] != config
-                || input["config_bindings"] != identities
-            {
-                return Err("historical decoder selection binding mismatch".into());
-            }
-        }
-    }
+    let selected = super::selection_required(
+        identities["base"]["selection"].is_object(),
+        identities["candidate"]["selection"].is_object(),
+    );
+    shared_binding(view.get("base_from_candidate").is_some(), selected, || {
+        Ok(view["binding"]["registry"] == facts::registry_digest(&a, &b)?)
+    })?;
+    let input = &view["conversion"]["input"];
+    selection_binding(
+        selected,
+        view["schema"] == "chrono-registration-view/v2",
+        view["config_bindings"] == identities,
+        !view["conversion"].is_null(),
+        input["schema"] == "chrono-historical-decode/v3",
+        input["config_path"] == config,
+        input["config_bindings"] == identities,
+    )?;
     let mut old = Registrations::load_selected(&a, config, selections.base, || {
         get_reader()?.tree_modes("base")
     })?;
@@ -360,14 +649,11 @@ fn load_selected_view<'a>(
         // Supported config versions already have readers. Historical snapshots
         // bind their original config, never a decoder's replacement semantics.
         let original = facts::selected_registry_identity(&raw, config, selections.base)?;
-        if facts::selected_registry_identity(&a, config, selections.base)? != original
-            || a.get(config) != raw.get(config)
-            || a.get(&original.effective_path) != raw.get(&original.effective_path)
-        {
-            return Err(
-                "E_MIGRATION_INPUT_SEMANTICS: historical config must remain original".into(),
-            );
-        }
+        historical_config(
+            facts::selected_registry_identity(&a, config, selections.base)? == original,
+            a.get(config) == raw.get(config),
+            a.get(&original.effective_path) == raw.get(&original.effective_path),
+        )?;
     }
     let current = Registrations::load_selected(&b, config, selections.candidate, || {
         get_reader()?.tree_modes("candidate")
@@ -375,14 +661,17 @@ fn load_selected_view<'a>(
     // A decoder's in-progress view has no binding. interpret_mode already
     // checked its original documents before starting that conversion.
     if let Some(binding) = view.get("binding") {
-        let previous = match view["conversion"]["input"].get("original") {
-            Some(raw) => {
-                &raw[old.config()["registries"]["filemap"]
+        let raw = view["conversion"]["input"].get("original");
+        let previous = prior_filemap(
+            raw,
+            |raw| {
+                let path = old.config()["registries"]["filemap"]
                     .as_str()
-                    .ok_or("historical filemap path")?]
-            }
-            None => old.filemap(),
-        };
+                    .ok_or("historical filemap path")?;
+                Ok(&raw[path])
+            },
+            old.filemap(),
+        )?;
         crate::freeze::check(
             previous,
             current.filemap(),
@@ -397,17 +686,19 @@ fn load_selected_view<'a>(
     Ok((old, current))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b56de9a23b108f9b065225b6133d691f96bdc6eca978f96aad2cff44e836fed9 Run installed_views on the request-bound Git reader and return the action result.
 pub fn views(req: &Request) -> Result<(Registrations, Registrations, Value), String> {
     InstalledGit::with_request(req, |reader| installed_views(req, reader, None)).0
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e62646ee0ecfc6fecfe8710a1f33325b54c38c24bf35671f933ae51226253ebe Serialize immutable commits and context and include both native endpoint identities when selection_required holds.
 fn view_binding(
     req: &Request,
     base: &facts::RegistrySnapshot,
     candidate: &facts::RegistrySnapshot,
 ) -> Value {
     let mut binding = value!({"base":req.base.commit,"candidate":req.candidate.commit,"registry":req.registries.digest,"context":req.context.sha256});
-    if base.selection.is_some() || candidate.selection.is_some() {
+    if super::selection_required(base.selection.is_some(), candidate.selection.is_some()) {
         binding["entry_path"] = value!(req.config_path);
         binding["base_config"] = value!({"entry_path":base.entry_path,"effective_path":base.effective_path,"selection":base.selection});
         binding["candidate_config"] = value!({"entry_path":candidate.entry_path,"effective_path":candidate.effective_path,"selection":candidate.selection});
@@ -417,6 +708,7 @@ fn view_binding(
 #[cfg(not(verus_keep_ghost))]
 /// Rebuild the original registration view from current immutable endpoint
 /// data and retained conversion observations. This never invokes the decoder.
+// verus-boundary 24361be87ff0e235b342ab23704580c80b5fdeb2613689ce8f18b3f007b8437e Read retained conversion inputs, pass coordinates and platform facts to retained_coordinates and native_selections and compare rebuild_view through accept_rebuilt.
 pub(crate) fn validate_retained_snapshots(
     req: &Request,
     reader: &InstalledGit<'_>,
@@ -426,23 +718,26 @@ pub(crate) fn validate_retained_snapshots(
     candidate: facts::RegistrySnapshot,
     native_selection: bool,
 ) -> Result<(Registrations, Registrations), String> {
-    if facts::registry_digest(&base.values, &candidate.values)? != req.registries.digest {
-        return Err("E_COLLECTION_INPUT: original registration endpoint digest".into());
-    }
+    retained_digest(
+        &facts::registry_digest(&base.values, &candidate.values)?,
+        &req.registries.digest,
+    )?;
     let binding = view_binding(req, &base, &candidate);
     let conversion = &supplied["conversion"];
-    if !conversion.is_null() && conversion["process"]["cwd"] != value!(req.candidate.root) {
-        return Err("E_COLLECTION_INPUT: original conversion coordinates differ".into());
-    }
+    retained_coordinates(
+        !conversion.is_null(),
+        conversion["process"]["cwd"] == value!(req.candidate.root),
+    )?;
     let env = serde_json::from_value(req.observations["environment"]["effective"].clone())
         .map_err(|e| e.to_string())?;
-    let selections = if native_selection {
-        EndpointSelections {
-            base: base.selection.as_ref(),
-            candidate: candidate.selection.as_ref(),
-        }
-    } else {
-        EndpointSelections::default()
+    let (old_selection, new_selection) = native_selections(
+        native_selection,
+        base.selection.as_ref(),
+        candidate.selection.as_ref(),
+    );
+    let selections = EndpointSelections {
+        base: old_selection,
+        candidate: new_selection,
     };
     let (old, current, mut expected) = interpret_mode(
         || Ok(reader),
@@ -459,17 +754,21 @@ pub(crate) fn validate_retained_snapshots(
         selections,
     )?;
     expected["binding"] = binding;
-    if supplied["schema"] == FIXED_VIEW {
-        expected = unit_view(expected)?;
-    } else if supplied.get("base_from_candidate").is_some() {
-        expected = shared_base_documents(expected);
-    }
-    if *supplied != expected {
-        return Err("E_COLLECTION_INPUT: original registration view differs".into());
-    }
-    Ok((old, current))
+    let expected = rebuild_view(
+        expected,
+        supplied["schema"] == FIXED_VIEW,
+        supplied.get("base_from_candidate").is_some(),
+        unit_view,
+        shared_base_documents,
+    )?;
+    Ok(accept_rebuilt(
+        false,
+        *supplied == expected,
+        (old, current),
+    )?)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1d73aea5b6f0907292b3fdce4f6336d48131abe02b57744d76917c2baf189cb0 Obtain ordered base and candidate snapshots from Git and supply the bound reader to views_from_snapshots.
 pub(crate) fn installed_views(
     request: &Request,
     reader: &InstalledGit<'_>,
@@ -486,25 +785,31 @@ pub(crate) fn installed_views(
 }
 #[cfg(not(verus_keep_ghost))]
 /// Resolve the same sealed request as an in-process registration consumer.
+// verus-boundary dcb072d7faba28da851467322315b6eff3e691925d00abfe860fdd834d83a19a Project both native FILEMAP values through endpoint_reply.
 pub fn filemap_views(req: &Request) -> Value {
     endpoint_reply(req, |endpoint| endpoint.filemap_view())
 }
 
 #[cfg(not(verus_keep_ghost))]
 /// Interpreted endpoint inputs for the mixed judge's native protocol.
+// verus-boundary 8d0cc13e8c17951d8f859748f4968a0f203b868cae359f58594f3519a11366a8 Collect changed paths for the native classification query only through validated_projection and serialize errors through projection_reply.
 pub fn classification_views(req: &Request) -> Value {
-    if let Err(error) = req.validate() {
-        return value!({"request_id":req.request_id,"error":error});
-    }
-    let changed = req
-        .delta
-        .iter()
-        .map(|change| change.path.as_str())
-        .collect();
-    endpoint_reply(req, |endpoint| endpoint.classification_view(&changed))
+    let result = validated_projection(req.validate(), || {
+        let changed = req
+            .delta
+            .iter()
+            .map(|change| change.path.as_str())
+            .collect();
+        endpoint_reply(req, |endpoint| endpoint.classification_view(&changed))
+    });
+    projection_reply(
+        result,
+        |error| value!({"request_id":req.request_id,"error":error}),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 29cbbae92dd72b0668cca34836c5d58a8f0f8db96b1c3378092be2fc757b7856 Serialize endpoint projections and attach the native reader observation to the result of projection_reply.
 fn endpoint_reply(req: &Request, project: impl Fn(&Registrations) -> Value) -> Value {
     let (result, observation) = InstalledGit::with_request(req, |reader| {
         let (old, current, _) = installed_views(req, reader, None)?;
@@ -512,8 +817,10 @@ fn endpoint_reply(req: &Request, project: impl Fn(&Registrations) -> Value) -> V
             value!({ "request_id":req.request_id, "base":project(&old), "candidate":project(&current) }),
         )
     });
-    let mut reply =
-        result.unwrap_or_else(|error| value!({"request_id":req.request_id,"error":error}));
+    let mut reply = projection_reply(
+        result,
+        |error| value!({"request_id":req.request_id,"error":error}),
+    );
     if let Some(observation) = observation {
         reply["git_facts"] = observation;
     }
@@ -521,6 +828,7 @@ fn endpoint_reply(req: &Request, project: impl Fn(&Registrations) -> Value) -> V
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c19666405f3205acc46b2d1d278701f6f0520f870e1820b99cf90fff2bd00cb7 Supply native JSON identities and original bytes to consistent_priors, prior_view, selected_endpoints and original_endpoint and load reports through migration_reports.
 pub(crate) fn views_from_snapshots<'a>(
     req: &Request,
     base_snapshot: facts::RegistrySnapshot,
@@ -529,19 +837,26 @@ pub(crate) fn views_from_snapshots<'a>(
     reader: impl Fn() -> Result<&'a InstalledGit<'a>, String>,
     check_binding: bool,
 ) -> Result<(Registrations, Registrations, Value), String> {
-    let selector_required =
-        base_snapshot.selection.is_some() || candidate_snapshot.selection.is_some();
+    let selector_required = super::selection_required(
+        base_snapshot.selection.is_some(),
+        candidate_snapshot.selection.is_some(),
+    );
     let binding = view_binding(req, &base_snapshot, &candidate_snapshot);
     let prior: Vec<_> = req
         .prior_results
         .iter()
         .filter_map(|r| r.outputs.get("registration_view"))
         .collect();
-    if let Some(v) = prior.first() {
-        if prior.iter().any(|p| *p != *v) || v["binding"] != binding {
-            return Err("registration view binding mismatch".into());
-        }
-        if v["schema"] == FIXED_VIEW {
+    let existing = prior.first().map(|&view| {
+        (
+            view,
+            consistent_priors(prior.len(), |i| prior[i] == view),
+            view["binding"] == binding,
+            view["schema"] == FIXED_VIEW,
+        )
+    });
+    if let Some((v, fixed)) = prior_view(existing)? {
+        if fixed {
             let (old, current) = fixed_view(
                 reader,
                 &req.candidate.root,
@@ -558,23 +873,21 @@ pub(crate) fn views_from_snapshots<'a>(
                 &candidate_snapshot.values,
                 &req.config_path,
             )?;
-            if v["schema"] != "chrono-registration-view/v2"
-                || v["config_bindings"] != expected
-                || v["candidate"] != value!(candidate_snapshot.values)
-            {
-                return Err("registration view selection binding mismatch".into());
-            }
-            let original_matches = if v["conversion"].is_null() {
-                base_documents(v)? == base_snapshot.values
-            } else {
-                v["conversion"]["input"]["original"] == value!(base_snapshot.values)
-            };
-            if !original_matches
-                || (!v["conversion"].is_null()
-                    && v["conversion"]["input"]["original_bytes"] != value!(base_snapshot.bytes))
-            {
-                return Err("registration view original endpoint mismatch".into());
-            }
+            let converted = !v["conversion"].is_null();
+            selected_endpoints(
+                v["schema"] == "chrono-registration-view/v2",
+                v["config_bindings"] == expected,
+                || v["candidate"] == value!(candidate_snapshot.values),
+                converted,
+                || {
+                    original_endpoint(
+                        converted,
+                        || Ok(base_documents(v)? == base_snapshot.values),
+                        || v["conversion"]["input"]["original"] == value!(base_snapshot.values),
+                    )
+                },
+                || v["conversion"]["input"]["original_bytes"] == value!(base_snapshot.bytes),
+            )?;
         }
         let (a, b) =
             load_selected_view(v, &req.config_path, EndpointSelections::default(), reader)?;
@@ -582,9 +895,7 @@ pub(crate) fn views_from_snapshots<'a>(
     }
     let a = base_snapshot.values;
     let b = candidate_snapshot.values;
-    if facts::registry_digest(&a, &b)? != req.registries.digest {
-        return Err("registry digest mismatch".into());
-    }
+    snapshot_digest(&facts::registry_digest(&a, &b)?, &req.registries.digest)?;
     let env = serde_json::from_value(req.observations["environment"]["effective"].clone())
         .unwrap_or_default();
     let acquire = |r: &Registrations, profile: &Value| {
@@ -595,19 +906,14 @@ pub(crate) fn views_from_snapshots<'a>(
                 let test = format!("test:{}", profile["test"].as_str().ok_or("migration test")?);
                 let required =
                     crate::collection::required(&block["units"], &[test].into_iter().collect())?;
-                if required.is_empty() {
-                    return Err("E_COLLECTION_INPUT: migration test has no registered unit".into());
-                }
-                load(&required)
+                migration_reports(required.len(), || load(&required))
             })
             .transpose()?;
         retained_conversion(req, r, originals.as_ref())
     };
     // A full CI collection prepared the sealed request with its own bound reader.
     // Other consumers verify their reader here, even for document-only transitions.
-    if check_binding {
-        reader()?;
-    }
+    check_reader(check_binding, || reader().map(|_| ()))?;
     let (a, b, mut view) = interpret_mode(
         reader,
         &req.candidate.root,
@@ -626,6 +932,7 @@ pub(crate) fn views_from_snapshots<'a>(
     Ok((a, b, view))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 69db16b75f3cb70f0b26ac4e60a96aaeaf2e446fd1e2d91404e1e3745d3fbed9 Verify the candidate configuration through the native reader and preserve the interpretation and close errors through complete_read.
 pub fn interpret(
     root: &Path,
     base: &str,
@@ -647,8 +954,7 @@ pub fn interpret(
         candidate,
         Some(env),
     );
-    let closed = reader.finish();
-    result.and_then(|value| closed.map(|_| value))
+    crate::historical_git::complete_read(result, reader.finish(), |_| None::<()>).0
 }
 #[cfg(not(verus_keep_ghost))]
 fn retained_conversion(
