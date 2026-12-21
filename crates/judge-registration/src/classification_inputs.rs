@@ -13,6 +13,138 @@ pub(crate) fn selected_document<T>(present: bool, duplicate: bool, known: Option
     if !present || duplicate { return Err(()); }
     Ok(known)
 }
+
+fn admit_selector(absolute: bool) -> (out: Result<(), &'static str>)
+    ensures
+        out.is_ok() == absolute,
+        out matches Err(e) ==> e@ == "E_PROTOCOL: classification selector must be an absolute path"@,
+{
+    if !absolute { return Err("E_PROTOCOL: classification selector must be an absolute path"); }
+    Ok(())
+}
+
+fn selector_plan<T, D, M>(
+    failure: Option<String>, code: i32, diagnostic: &str, decode: D, message: M,
+) -> (out: Result<T, String>)
+    where D: FnOnce() -> Result<T, String>, M: FnOnce(i32) -> String,
+    requires
+        failure.is_none() && code == 0 ==> decode.requires(()),
+        failure.is_none() && code != 0 && diagnostic@ == ""@ ==> message.requires((code,)),
+    ensures match failure {
+        Some(e) => out == Err::<T,String>(e),
+        None => if code == 0 { decode.ensures((), out) }
+            else if diagnostic@ != ""@ { out matches Err(e) && e@ == diagnostic@ }
+            else { out matches Err(e) && message.ensures((code,), e) },
+    },
+{
+    if let Some(error) = failure { return Err(error); }
+    if code == 0 { return decode(); }
+    if diagnostic == "" { return Err(message(code)); }
+    Err(diagnostic.to_string())
+}
+
+fn selected_blob(named: bool, candidate: bool, old: bool, new: bool) -> (out: bool)
+    ensures out == (named && ((candidate && new) || (!candidate && old))),
+{
+    named && if candidate { new } else { old }
+}
+
+fn admitted_document<T, E, V, M>(
+    present: bool, duplicate: bool, known: Option<&T>, validate: V, denied: M,
+) -> (out: Result<Option<&T>, E>)
+    where V: FnOnce() -> Result<(), E>, M: FnOnce() -> E,
+    requires
+        present && !duplicate ==> validate.requires(()),
+        !present || duplicate ==> denied.requires(()),
+    ensures if !present || duplicate { out matches Err(e) && denied.ensures((), e) }
+        else { match out {
+            Ok(source) => source == known && validate.ensures((), Ok(())),
+            Err(e) => validate.ensures((), Err(e)),
+        } },
+{
+    let source = match selected_document(present, duplicate, known) {
+        Ok(source) => source,
+        Err(()) => return Err(denied()),
+    };
+    validate()?;
+    Ok(source)
+}
+
+fn resolve_document<T, B, E, R, D>(known: Option<T>, read: R, decode: D)
+    -> (out: Result<T, E>)
+    where R: FnOnce() -> Result<B, E>, D: FnOnce(B) -> Result<T, E>,
+    requires
+        known.is_none() ==> read.requires(()),
+        forall|b:B| known.is_none() && #[trigger] read.ensures((), Ok(b)) ==> decode.requires((b,)),
+    ensures match known {
+        Some(t) => out == Ok::<T,E>(t),
+        None => (exists|b:B| #[trigger] read.ensures((), Ok(b)) && decode.ensures((b,),out))
+            || (out matches Err(e) && read.ensures((), Err(e))),
+    },
+{
+    if let Some(value) = known { return Ok(value); }
+    let bytes = read()?;
+    decode(bytes)
+}
+
+#[verifier::prophetic]
+spec fn prefix<A, E, F>(paths: Seq<String>, step: F, start: A, states: Seq<A>) -> bool
+    where F: Fn(A, &String) -> Result<A, E>,
+{
+    &&& 0 < states.len() <= paths.len() + 1
+    &&& states[0] == start
+    &&& forall|i:int| 0 <= i < states.len() - 1 ==>
+        step.ensures((#[trigger] states[i], &paths[i]), Ok(states[i+1]))
+}
+
+fn visit_documents<A, E, F>(paths: &[String], start: A, step: F) -> (out: Result<A, E>)
+    where F: Fn(A, &String) -> Result<A, E>,
+    requires forall|a:A, p:String| #[trigger] step.requires((a, &p)),
+    ensures match out {
+        Ok(end) => exists|s:Seq<A>| #[trigger] prefix(paths@, step, start, s)
+            && s.len() == paths.len() + 1 && s.last() == end,
+        Err(e) => exists|s:Seq<A>| #[trigger] prefix(paths@, step, start, s)
+            && s.len() <= paths.len() && step.ensures((s.last(), &paths@[s.len()-1]), Err(e)),
+    },
+{
+    let ghost mut states = seq![start];
+    let mut state = start;
+    for i in 0..paths.len()
+        invariant
+            forall|a:A, p:String| #[trigger] step.requires((a, &p)),
+            prefix(paths@, step, start, states),
+            states.len() == i + 1,
+            states.last() == state,
+    {
+        match step(state, &paths[i]) {
+            Ok(next) => {
+                proof {
+                    let extended = states.push(next);
+                    assert forall|j:int| 0 <= j < extended.len() - 1 implies
+                        step.ensures((#[trigger] extended[j], &paths@[j]), Ok(extended[j+1])) by {
+                        if j < i { assert(extended[j] == states[j]); }
+                    }
+                    states = extended;
+                }
+                state = next;
+            },
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(state)
+}
+
+fn git_output<T>(observation: Option<T>) -> (out: Option<(&'static str, T)>)
+    ensures match observation {
+        None => out.is_none(),
+        Some(value) => out matches Some(pair) && pair.0@ == "git_facts"@ && pair.1 == value,
+    },
+{
+    match observation {
+        Some(value) => Some(("git_facts", value)),
+        None => None,
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -42,28 +174,36 @@ struct Plan {
 
 #[cfg(not(verus_keep_ghost))]
 /// Resolve known interpreted documents before consulting the selected endpoint's blob reader.
+// verus-boundary e394c0f390eb753d696653a2b78d710e73ba04205ff03990f5c1aa275e17ceb8 Adapt BTreeMap, Serde and the Git reader to visit_documents, admitted_document and resolve_document. Native tests check lookups, insertion and decode errors.
 pub fn documents(
     selected: &[String],
     present: &BTreeSet<&str>,
     known: &Value,
-    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<BTreeMap<String, Value>, String> {
-    let mut docs = BTreeMap::new();
-    for path in selected {
-        let source = selected_document(
-            present.contains(path.as_str()),
-            docs.contains_key(path),
-            known.get(path),
-        )
-        .map_err(|()| format!("E_SEMANTIC_INPUT: invalid selected document {path}"))?;
-        crate::schema::relative_path(path)?;
-        let doc = match source {
-            Some(doc) => doc.clone(),
-            None => crate::wire::decode(&read(path)?)
-                .map_err(|error| format!("E_SEMANTIC_INPUT: {path}: {error}"))?,
-        };
-        docs.insert(path.clone(), doc);
-    }
+    let (docs, _) = visit_documents(
+        selected,
+        (BTreeMap::new(), read),
+        |(mut docs, mut read), path| {
+            let source = admitted_document(
+                present.contains(path.as_str()),
+                docs.contains_key(path),
+                known.get(path),
+                || crate::schema::relative_path(path),
+                || format!("E_SEMANTIC_INPUT: invalid selected document {path}"),
+            )?;
+            let doc = resolve_document(
+                source.cloned(),
+                || read(path),
+                |bytes| {
+                    crate::wire::decode(&bytes)
+                        .map_err(|error| format!("E_SEMANTIC_INPUT: {path}: {error}"))
+                },
+            )?;
+            docs.insert(path.clone(), doc);
+            Ok::<_, String>((docs, read))
+        },
+    )?;
     Ok(docs)
 }
 
@@ -74,9 +214,7 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
     let base = a.classification_view(&changed);
     let candidate = b.classification_view(&changed);
     let protocol = &b.config()["protocol"];
-    if !selector.is_absolute() {
-        return Err("E_PROTOCOL: classification selector must be an absolute path".into());
-    }
+    admit_selector(selector.is_absolute())?;
     let env = serde_json::from_value(req.observations["environment"]["effective"].clone())
         .map_err(|e| e.to_string())?;
     let (timeout, output_bytes) = crate::schema::protocol_limits(protocol)?;
@@ -101,17 +239,13 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
         &crate::inputs::file_identity(selector)?.0,
         &crate::wire::canonical(&input)?,
     )?;
-    if let Some(error) = result.failure {
-        return Err(error);
-    }
-    if result.exit_code != 0 {
-        return Err(if result.stderr.trim_end().is_empty() {
-            format!("classification selector exited {}", result.exit_code)
-        } else {
-            result.stderr.trim_end().into()
-        });
-    }
-    let plan: Plan = crate::wire::decode(&result.stdout_bytes)?;
+    let plan: Plan = selector_plan(
+        result.failure,
+        result.exit_code,
+        result.stderr.trim_end(),
+        || crate::wire::decode(&result.stdout_bytes),
+        |code| format!("classification selector exited {code}"),
+    )?;
     let named: BTreeSet<_> = [&a, &b]
         .iter()
         .flat_map(|endpoint| endpoint.config()["semantic_fields"].as_array().unwrap())
@@ -122,12 +256,12 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
         req.delta
             .iter()
             .filter(|d| {
-                named.contains(d.path.as_str())
-                    && if candidate {
-                        d.new_blob.is_some()
-                    } else {
-                        d.old_blob.is_some()
-                    }
+                selected_blob(
+                    named.contains(d.path.as_str()),
+                    candidate,
+                    d.old_blob.is_some(),
+                    d.new_blob.is_some(),
+                )
             })
             .map(|d| d.path.as_str())
             .collect()
@@ -150,12 +284,10 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
 
 #[cfg(not(verus_keep_ghost))]
 /// Judge pipeline input producer. Data errors preserve every completed Git read.
+// verus-boundary 34905a967a0526d18cff2afb479983cf5c16a57fc6c6e4382e46b6f0526474b4 Serialize the request-bound session result and the verified git_output entry with Serde. The session owns Git I/O.
 pub fn query(req: &Request, selector: &Path) -> Value {
-    let mut outputs = BTreeMap::new();
     let (result, observation) =
         InstalledGit::with_request(req, |reader| prepare(req, reader, selector));
-    if let Some(observation) = observation {
-        outputs.insert("git_facts", observation);
-    }
+    let outputs: BTreeMap<_, _> = git_output(observation).into_iter().collect();
     json!({"request_id":req.request_id,"outputs":outputs,"result":result})
 }

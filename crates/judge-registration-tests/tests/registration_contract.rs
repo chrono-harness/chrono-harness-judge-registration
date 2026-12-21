@@ -5389,6 +5389,24 @@ fn classification_preparation_consumes_each_endpoint_and_starts_only_admitted_se
         "binding":{"base":host.base,"candidate":host.candidate,"candidate_tree":req["candidate"]["tree"],
         "registry_digest":req["registries"]["digest"],"context_digest":req["context"]["sha256"]}})
     );
+    fs::write(state.join("selector-plan.json"), b"{").unwrap();
+    for (receipt, expected) in [
+        (json!([7, "launch failure", "ignored"]), "launch failure"),
+        (json!([7, null, "  rejected\r\n"]), "  rejected"),
+        (
+            json!([-1, null, " \n"]),
+            "classification selector exited -1",
+        ),
+    ] {
+        fs::write(state.join("selector-exit.json"), receipt.to_string()).unwrap();
+        let failed = query(&request, &selector);
+        assert_eq!(failed["result"]["Err"], expected);
+        assert_eq!(failed["outputs"], reply["outputs"]);
+    }
+    fs::remove_file(state.join("selector-exit.json")).unwrap();
+    let invalid = query(&request, &selector);
+    assert!(invalid["result"]["Err"].as_str().unwrap().contains("EOF"));
+    assert_eq!(invalid["outputs"], reply["outputs"]);
     fs::remove_file(&observed).unwrap();
     for (time, size, first) in [
         (json!(0), json!(-1), "timeout_seconds"),
@@ -5436,6 +5454,25 @@ fn classification_documents_read_only_missing_selected_paths() {
     })
     .unwrap_err();
     assert!(error.starts_with("E_SEMANTIC_INPUT: extra: duplicate JSON member"));
+    let mut paths = Vec::new();
+    let error = documents(&selected, &present, &json!({}), |path| {
+        paths.push(path.to_string());
+        Err("missing base blob".into())
+    })
+    .unwrap_err();
+    assert_eq!(error, "missing base blob");
+    assert_eq!(paths, ["converted"]);
+    let invalid = |present| {
+        documents(&["../bad".into()], &present, &known, |_| {
+            panic!("invalid path reached Git")
+        })
+        .unwrap_err()
+    };
+    assert_eq!(
+        invalid(Default::default()),
+        "E_SEMANTIC_INPUT: invalid selected document ../bad"
+    );
+    assert!(invalid(["../bad"].into()).contains("relative path"));
 }
 
 #[test]
