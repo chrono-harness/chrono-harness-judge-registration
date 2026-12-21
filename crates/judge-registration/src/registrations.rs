@@ -217,6 +217,55 @@ fn binding_coverage<T, V, F: FnOnce(T) -> std::result::Result<V, String>>(scope:
     match scope { Some(s) => Ok(Some(reconcile(s)?)), None => Ok(None) }
 }
 
+fn previous_graph<B,S,T,A,C,G>(base: Option<B>, eligible: A, scope: C, graph: G)
+    -> (out: std::result::Result<Option<(S,T)>,String>)
+    where A: FnOnce(&B) -> bool, C: FnOnce(&B) -> std::result::Result<S,String>,
+        G: FnOnce(B,&S) -> std::result::Result<T,String>,
+    requires forall|b:&B| #[trigger] eligible.requires((b,)),
+        forall|b:&B| #[trigger] scope.requires((b,)),
+        forall|b:B,s:&S| #[trigger] graph.requires((b,s)),
+    ensures match base {
+        None => out == Ok(None),
+        Some(b) => (eligible.ensures((&b,),false)
+            && (out matches Err(e) && e@ == "expected a single base for the same repository"@)) ||
+            (eligible.ensures((&b,),true) && (
+                (out matches Err(e) && scope.ensures((&b,),Err(e))) ||
+                exists|s:S| #[trigger] scope.ensures((&b,),Ok(s)) && match out {
+                    Err(e) => graph.ensures((b,&s),Err(e)),
+                    Ok(Some((before,old))) => before == s && graph.ensures((b,&s),Ok(old)),
+                    _ => false,
+                })),
+    },
+{
+    let Some(b) = base else { return Ok(None); };
+    if !eligible(&b) { return Err("expected a single base for the same repository".to_string()); }
+    let before = scope(&b)?;
+    let old = graph(b,&before)?;
+    Ok(Some((before,old)))
+}
+
+fn first_disposition<F: FnOnce() -> bool>(removed: bool, claim: F) -> (first: bool)
+    requires removed ==> claim.requires(()),
+    ensures if removed { claim.ensures((), first) } else { !first },
+{
+    removed && claim()
+}
+
+fn lost_binding<T,F: Fn(&T) -> bool>(rows: Option<&[T]>, keeps: F) -> (lost: bool)
+    requires forall|row:&T| #[trigger] keeps.requires((row,)),
+    ensures match rows {
+        None => lost,
+        Some(items) => if lost {
+            forall|j:int| 0 <= j < items.len() ==> keeps.ensures((&#[trigger] items@[j],), false)
+        } else {
+            exists|j:int| 0 <= j < items.len() && keeps.ensures((&#[trigger] items@[j],), true)
+        },
+    },
+{
+    let Some(items) = rows else { return true; };
+    !bound_owner(items, keeps)
+}
+
 enum EndpointChange<T> { Added, Changed(T), Same }
 
 fn endpoint_change<T, F: FnOnce(&T) -> bool>(prior: Option<T>, equal: F)
@@ -234,6 +283,24 @@ fn endpoint_change<T, F: FnOnce(&T) -> bool>(prior: Option<T>, equal: F)
     match prior {
         None => EndpointChange::Added,
         Some(t) => if equal(&t) { EndpointChange::Same } else { EndpointChange::Changed(t) },
+    }
+}
+
+fn record_change<T,U>(kind: EndpointChange<T>, id: U, added: &mut Vec<U>, changed: &mut Vec<U>)
+    -> (previous: Option<T>)
+    ensures match kind {
+        EndpointChange::Added => previous.is_none() && final(added)@ == old(added)@.push(id)
+            && final(changed)@ == old(changed)@,
+        EndpointChange::Same => previous.is_none() && final(added)@ == old(added)@
+            && final(changed)@ == old(changed)@,
+        EndpointChange::Changed(prior) => previous == Some(prior) && final(added)@ == old(added)@
+            && final(changed)@ == old(changed)@.push(id),
+    },
+{
+    match kind {
+        EndpointChange::Added => { added.push(id); None },
+        EndpointChange::Same => None,
+        EndpointChange::Changed(prior) => { changed.push(id); Some(prior) },
     }
 }
 
@@ -332,6 +399,63 @@ fn file_binding(regular: bool, owner: &str, colon: bool, same: bool, kind: &str)
     Ok(kind != "document")
 }
 
+enum LinkError { Requirement, Criterion, Stale, Unsupported, Duplicate(usize) }
+
+fn admit_link<F: FnOnce() -> Option<usize>>(local: bool, label: bool,
+    listed: Option<bool>, kind: &str, insert: F) -> (out: std::result::Result<&'static str,LinkError>)
+    requires insert.requires(()),
+    ensures if !local { out == Err(LinkError::Requirement) }
+        else if !label { out == Err(LinkError::Criterion) }
+        else if listed == Some(false) { out == Err(LinkError::Stale) }
+        else if kind@ != "source"@ && kind@ != "proof"@ && kind@ != "test"@
+            && kind@ != "document"@ && kind@ != "rule"@ && kind@ != "host"@ {
+            out == Err(LinkError::Unsupported)
+        } else { match out {
+            Err(LinkError::Duplicate(i)) => insert.ensures((),Some(i)),
+            Ok(relation) => insert.ensures((),None) && relation@ ==
+                if kind@ == "source"@ { "implements"@ }
+                else if kind@ == "proof"@ || kind@ == "test"@ { "checks"@ }
+                else if kind@ == "document"@ { "references"@ } else { "consumes"@ },
+            _ => false,
+        } },
+{
+    if !local { return Err(LinkError::Requirement); }
+    if !label { return Err(LinkError::Criterion); }
+    let relation = match binding_role(listed, kind) {
+        Err(RoleError::Stale) => return Err(LinkError::Stale),
+        Err(RoleError::Unsupported) => return Err(LinkError::Unsupported),
+        Ok(relation) => relation,
+    };
+    if let Some(i) = insert() { return Err(LinkError::Duplicate(i)); }
+    Ok(relation)
+}
+
+fn decode_link<T,R,F>(kind: Option<&str>, rule: R, file: F) -> (out: std::result::Result<T,String>)
+    where R: FnOnce() -> std::result::Result<T,String>, F: FnOnce() -> std::result::Result<T,String>,
+    requires rule.requires(()), file.requires(()),
+    ensures if kind matches Some(s) && s@ == "rule"@ { rule.ensures((),out) }
+        else { file.ensures((),out) },
+{
+    if kind == Some("rule") { rule() } else { file() }
+}
+
+fn check_consumers<S,T,C,R>(scope: Option<T>, state: S, criteria: C, rules: R)
+    -> (out: std::result::Result<S,String>)
+    where C: FnOnce(S,T) -> S, R: FnOnce() -> std::result::Result<(),String>,
+    requires forall|t:T| scope == Some(t) ==> #[trigger] criteria.requires((state,t)), rules.requires(()),
+    ensures match scope {
+        None => match out {
+            Ok(s) => s == state && rules.ensures((),Ok(())),
+            Err(e) => rules.ensures((),Err(e)),
+        },
+        Some(t) => out matches Ok(s) && criteria.ensures((state,t),s),
+    },
+{
+    if let Some(values) = scope { return Ok(criteria(state, values)); }
+    rules()?;
+    Ok(state)
+}
+
 fn binding_result(scoped: bool, result: std::result::Result<(), String>) -> (out: std::result::Result<Option<String>, String>)
     ensures out == match result {
         Ok(()) => Ok(None), Err(e) => if scoped { Ok(Some(e)) } else { Err(e) },
@@ -372,6 +496,38 @@ fn trace_document(registered: bool, digest: Option<&str>) -> (ok: bool)
 {
     if !registered { return false; }
     match digest { Some(text) => super::wire::is_digest(text), None => false }
+}
+
+fn trace_checks<F,R>(published: bool, embedded: bool, digest: Option<&str>, document: F, rules: R)
+    -> (out: std::result::Result<(), &'static str>)
+    where F: Fn(&'static str) -> bool, R: FnOnce() -> std::result::Result<(), &'static str>,
+    requires forall|key:&'static str| #[trigger] document.requires((key,)), rules.requires(()),
+    ensures if (published || embedded) && (digest matches Some(d) && super::wire::digest_text(d@)) {
+        (document.ensures(("selection",), false) && out == Err("invalid selection registration or digest")) ||
+        (document.ensures(("selection",), true) && (
+            (document.ensures(("guide",), false) && out == Err("invalid guide registration or digest")) ||
+            (document.ensures(("guide",), true) && rules.ensures((),out))))
+    } else { out == Err("wrong rule source or missing catalog digest") },
+{
+    if !trace_document(published || embedded, digest) {
+        return Err("wrong rule source or missing catalog digest");
+    }
+    if !document("selection") { return Err("invalid selection registration or digest"); }
+    if !document("guide") { return Err("invalid guide registration or digest"); }
+    rules()
+}
+
+fn rule_document<F: FnOnce(&str) -> bool>(path: Option<&str>, digest: Option<&str>, registered: F)
+    -> (ok: bool)
+    requires forall|p:&str| #[trigger] registered.requires((p,)),
+    ensures match path {
+        None => !ok,
+        Some(p) => exists|listed:bool| #[trigger] registered.ensures((p,), listed) &&
+            ok == (listed && (digest matches Some(d) && super::wire::digest_text(d@))),
+    },
+{
+    let Some(p) = path else { return false; };
+    trace_document(registered(p), digest)
 }
 
 fn selected_rule(record: Option<(bool, bool)>, duplicate: bool, digest: &str)
@@ -1723,7 +1879,7 @@ pub fn filemap_tree_view(input: impl std::io::Read) -> Result<Value> {
 
 /// A trace describes generated bytes, not whether an agent obeyed the rule.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary b26e18b5ee886a184b7319c781cb5fc0fede0ee18fc199cf2351cf88398d5d13 Project trace locations, catalog URLs and matching IDs into rule_catalog, trace_document, rule_records and selected_rule.
+// verus-boundary 0b0ffa4c1632c9545f476989cefc046a12788c92d2d34cf9956004936fd2b6e5 Read JSON locations, URLs and digests for rule_catalog, trace_checks, rule_document, matching_rows and selected_rule.
 fn check_rule(
     trace: &Value,
     repository: &str,
@@ -1741,28 +1897,30 @@ fn check_rule(
     let published =
         format!("https://raw.githubusercontent.com/{repository}/published-rules/{filename}");
     let embedded = format!("embedded:{filename}");
-    if !trace_document(
-        catalog["url"] == published || catalog["url"] == embedded,
+    Ok(trace_checks(
+        catalog["url"] == published,
+        catalog["url"] == embedded,
         catalog["sha256"].as_str(),
-    ) {
-        return Err("wrong rule source or missing catalog digest".into());
-    }
-    for key in ["selection", "guide"] {
-        let document = &trace[key];
-        if !trace_document(
-            document["path"].as_str().is_some_and(&registered),
-            document["sha256"].as_str(),
-        ) {
-            return Err(format!("invalid {key} registration or digest"));
-        }
-    }
-    let mut matching = rule_records(trace["guide"]["state"].as_str(), trace["rules"].as_array())?
-        .iter()
-        .filter(|record| record["id"] == rule);
-    let record = matching
-        .next()
-        .map(|row| (row["selected"] == true, row["sha256"] == digest));
-    Ok(selected_rule(record, matching.next().is_some(), digest)?)
+        |key| {
+            let document = &trace[key];
+            rule_document(
+                document["path"].as_str(),
+                document["sha256"].as_str(),
+                &registered,
+            )
+        },
+        || {
+            let records =
+                rule_records(trace["guide"]["state"].as_str(), trace["rules"].as_array())?;
+            let (first, duplicate) =
+                super::transition::matching_rows(records, |record| record["id"] == rule);
+            selected_rule(
+                first.map(|row| (row["selected"] == true, row["sha256"] == digest)),
+                duplicate,
+                digest,
+            )
+        },
+    )?)
 }
 
 /// The catalog reader supplies fixed identities and the original documents.
@@ -1841,7 +1999,7 @@ impl BoundGraph {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8d447a7b8e257d11063a3c96e18beb6a4b205fa0bc711c6dd05931a5d24a7d92 Project ordered endpoint map equality to endpoint_change and target membership to check_mapping. Compare native role sets, update gap maps and serialize the delta.
+// verus-boundary 95a100d28feffbb0317d8b8c73cfb1890c83a5295d6ca3b13ea0c5fac4f10572 Supply endpoint equality and set membership to previous_graph, endpoint_change, lost_binding, ordered_rows and check_mapping. Store gaps and serialize the delta.
 fn reconcile(
     query: &BindingQuery,
     now: &BTreeMap<String, String>,
@@ -1851,74 +2009,85 @@ fn reconcile(
     let mut removed = BTreeSet::new();
     let mut changed = Vec::new();
     let mut prior_gaps = BTreeMap::new();
-    if let Some(base) = query.base.as_deref() {
-        if !same_base(
-            &base.repository,
-            &query.repository,
-            base.base.is_some(),
-            base.successors.len(),
-        ) {
-            return Err("expected a single base for the same repository".into());
-        }
-        let before = criterion_scope(base)?;
-        let old = binding_graph(base, Some(&before))?;
+    if let Some((before, old)) = previous_graph(
+        query.base.as_deref(),
+        |base| {
+            same_base(
+                &base.repository,
+                &query.repository,
+                base.base.is_some(),
+                base.successors.len(),
+            )
+        },
+        |base| criterion_scope(base),
+        |base, before| binding_graph(base, Some(before)),
+    )? {
         prior_gaps = old.gaps;
         for (key, id) in now {
-            match endpoint_change(before.get(key), |previous| {
+            let change = endpoint_change(before.get(key), |previous| {
                 old.endpoints.get(*previous) == current.endpoints.get(id)
-            }) {
-                EndpointChange::Added => added.push(id),
-                EndpointChange::Same => (),
-                EndpointChange::Changed(previous) => {
-                    changed.push(id);
-                    for (kind, _, path, _) in old.endpoints.get(previous).into_iter().flatten() {
-                        let retained = current.endpoints.get(id).is_some_and(|rows| {
-                            rows.iter()
-                                .any(|(role, _, key, _)| keeps_binding(role, kind, key, path))
-                        });
-                        if !retained {
-                            current
-                                .missing(id, format!("lost {kind} binding {path} from {previous}"));
-                        }
-                    }
+            });
+            if let Some(previous) = record_change(change, id, &mut added, &mut changed) {
+                let candidates = current
+                    .endpoints
+                    .get(id)
+                    .map(|rows| rows.iter().collect::<Vec<_>>());
+                let mut losses = Vec::new();
+                for (kind, _, path, _) in old.endpoints.get(previous).into_iter().flatten() {
+                    let lost = lost_binding(candidates.as_deref(), |(role, _, key, _)| {
+                        keeps_binding(role, kind, key, path)
+                    });
+                    losses = super::apply_if(losses, lost, |mut messages| {
+                        messages.push(format!("lost {kind} binding {path} from {previous}"));
+                        messages
+                    });
+                }
+                for message in losses {
+                    current.missing(id, message);
                 }
             }
         }
         for (key, id) in &before {
-            if !now.contains_key(key) {
+            removed = super::apply_if(removed, !now.contains_key(key), |mut removed| {
                 removed.insert(id.clone());
-            }
+                removed
+            });
         }
     }
     let targets: BTreeSet<_> = now.values().collect();
-    let mut mapped = BTreeSet::new();
-    for mapping in &query.successors {
-        let removed_here = removed.contains(&mapping.from);
-        let gaps = check_mapping(
-            removed_here,
-            removed_here && mapped.insert(mapping.from.clone()),
-            mapping.reason.trim(),
-            mapping.to.iter().collect::<BTreeSet<_>>().len(),
-            &mapping.to,
-            |id| (targets.contains(id), current.gaps.contains_key(id)),
-        )
-        .map_err(|error| match error {
-            MappingError::Invalid => {
-                format!("invalid or duplicate disposition for {}", mapping.from)
-            }
-            MappingError::Unknown(i) => {
-                format!("unknown successor {} for {}", mapping.to[i], mapping.from)
-            }
-        })?;
-        for (id, gap) in mapping.to.iter().zip(gaps) {
-            if gap {
-                current.missing(
-                    &mapping.from,
-                    format!("successor {id} has unresolved bindings"),
-                );
-            }
-        }
-    }
+    let (mapped, current) = super::transition::ordered_rows(
+        &query.successors,
+        (BTreeSet::new(), current),
+        |mapping, (mut mapped, current)| {
+            let removed_here = removed.contains(&mapping.from);
+            let gaps = check_mapping(
+                removed_here,
+                first_disposition(removed_here, || mapped.insert(mapping.from.clone())),
+                mapping.reason.trim(),
+                mapping.to.iter().collect::<BTreeSet<_>>().len(),
+                &mapping.to,
+                |id| (targets.contains(id), current.gaps.contains_key(id)),
+            )
+            .map_err(|error| match error {
+                MappingError::Invalid => {
+                    format!("invalid or duplicate disposition for {}", mapping.from)
+                }
+                MappingError::Unknown(i) => {
+                    format!("unknown successor {} for {}", mapping.to[i], mapping.from)
+                }
+            })?;
+            let current = super::visit_rows(&gaps, current, |graph, i, &gap| {
+                super::apply_if(graph, gap, |graph| {
+                    graph.missing(
+                        &mapping.from,
+                        format!("successor {} has unresolved bindings", mapping.to[i]),
+                    );
+                    graph
+                })
+            });
+            Ok((mapped, current))
+        },
+    )?;
     for id in removed.difference(&mapped) {
         current.missing(id, "missing retirement or successor".into());
     }
@@ -1950,7 +2119,7 @@ pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6308dd791fa1d0c4e943abb3753e07d66490acef3dd99235cefbf97e1c225baa Adapt tree modes, FILEMAP origins, JSON binding variants and graph collections to binding_role, file_binding, trace_allowed, binding_result and coverage_gap.
+// verus-boundary 63972a084030ecf9bd5562b4c4dcab70369b3c43d6bfa3c606d2ae700c91029e Supply JSON variants, FILEMAP origins and graph collections to decode_link, admit_link, file_binding, binding_result and check_consumers.
 fn binding_graph(
     query: &BindingQuery,
     scope: Option<&BTreeMap<String, String>>,
@@ -2043,8 +2212,9 @@ fn binding_graph(
             row["criterion"].as_str().unwrap_or("?")
         );
         let result = (|| -> Result<()> {
-            let (requirement, criterion, kind, key, owner, rule_digest, contract) =
-                if row["kind"] == "rule" {
+            let (requirement, criterion, kind, key, owner, rule_digest, contract) = decode_link(
+                row["kind"].as_str(),
+                || {
                     let Rule {
                         requirement,
                         criterion,
@@ -2053,7 +2223,7 @@ fn binding_graph(
                         repository,
                         sha256,
                     } = Rule::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
-                    (
+                    Ok((
                         requirement,
                         criterion,
                         kind,
@@ -2061,8 +2231,9 @@ fn binding_graph(
                         repository,
                         Some(sha256),
                         None,
-                    )
-                } else {
+                    ))
+                },
+                || {
                     let Binding {
                         requirement,
                         criterion,
@@ -2076,28 +2247,28 @@ fn binding_graph(
                             "{locator}: trace requires a nonempty source contract"
                         ));
                     }
-                    (requirement, criterion, kind, path, owner, None, trace)
-                };
-            if !local_requirement(requirement.split_once('/'), product, true) {
-                return Err(format!(
-                    "{locator}: invalid local requirement {requirement}"
-                ));
-            }
-            if !criterion_label(criterion.len(), facts::full_oid(criterion).is_ok()) {
-                return Err(format!("{locator}: invalid criterion label {criterion}"));
-            }
+                    Ok((requirement, criterion, kind, path, owner, None, trace))
+                },
+            )?;
             let condition = format!("{requirement}@{}:criterion:{criterion}", query.commit);
-            let listed =
-                scope.map(|entries| entries.contains_key(&format!("{requirement}:{criterion}")));
-            let relation = binding_role(listed, kind).map_err(|e| match e {
-                RoleError::Stale => format!("{locator}: stale binding {condition}"),
-                RoleError::Unsupported => format!("{locator}: unsupported kind {kind}"),
-            })?;
-            if let Some(previous) = seen.insert((requirement, criterion, key, kind), i) {
-                return Err(format!(
+            let relation = admit_link(
+                local_requirement(requirement.split_once('/'), product, true),
+                criterion_label(criterion.len(), facts::full_oid(criterion).is_ok()),
+                scope.map(|entries| entries.contains_key(&format!("{requirement}:{criterion}"))),
+                kind,
+                || seen.insert((requirement, criterion, key, kind), i),
+            )
+            .map_err(|e| match e {
+                LinkError::Requirement => {
+                    format!("{locator}: invalid local requirement {requirement}")
+                }
+                LinkError::Criterion => format!("{locator}: invalid criterion label {criterion}"),
+                LinkError::Stale => format!("{locator}: stale binding {condition}"),
+                LinkError::Unsupported => format!("{locator}: unsupported kind {kind}"),
+                LinkError::Duplicate(previous) => format!(
                     "{locator}: duplicate binding for {condition} {key} with {links}#/{previous}"
-                ));
-            }
+                ),
+            })?;
             if let Some(sha256) = rule_digest {
                 let (rule, repository) = (key, owner);
                 let trace = &query.rules_trace;
@@ -2182,25 +2353,38 @@ fn binding_graph(
             graph.missing(&current, reason);
         }
     }
-    if let Some(scope) = scope {
-        for id in scope.values() {
-            let consumer = graph
-                .endpoints
-                .get(id)
-                .is_some_and(|items| items.iter().any(|(kind, _, _, _)| kind != "rule"));
-            if coverage_gap(true, consumer) == Ok(true) {
-                graph.missing(
-                    id,
-                    format!("{links}: missing file binding beyond documentation"),
-                );
-            }
-        }
-    } else {
-        for (key, context) in rules {
-            coverage_gap(false, consumers.contains(&key))
-                .map_err(|()| format!("{context}: missing file binding beyond documentation"))?;
-        }
-    }
+    let mut graph = check_consumers(
+        scope,
+        graph,
+        |graph, criteria| {
+            let ids = criteria.values().collect::<Vec<_>>();
+            super::visit_rows(&ids, graph, |graph, _, &id| {
+                let consumer = graph
+                    .endpoints
+                    .get(id)
+                    .is_some_and(|items| items.iter().any(|(kind, _, _, _)| kind != "rule"));
+                super::apply_if(
+                    graph,
+                    coverage_gap(true, consumer) == Ok(true),
+                    |mut graph| {
+                        graph.missing(
+                            id,
+                            format!("{links}: missing file binding beyond documentation"),
+                        );
+                        graph
+                    },
+                )
+            })
+        },
+        || {
+            super::transition::ordered_rows(&rules, (), |(key, context), ()| {
+                coverage_gap(false, consumers.contains(key)).map_err(|()| {
+                    format!("{context}: missing file binding beyond documentation")
+                })?;
+                Ok(())
+            })
+        },
+    )?;
     graph.nodes = nodes.into_values().map(|(_, node)| node).collect();
     graph.edges = edges;
     Ok(graph)
