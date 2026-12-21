@@ -76,6 +76,56 @@ pub(crate) fn fragment_conflict(original: bool, defined: bool) -> (reject: bool)
     !original && defined
 }
 
+/// A second root entry stays with the domain judge. Never overwrite its first origin.
+fn publish_origin<V, O, W, D>(
+    slot: std::result::Result<V, O>, root: bool, write: W, duplicate: D,
+) -> (out: std::result::Result<(), String>)
+    where W: FnOnce(V), D: FnOnce(O) -> String,
+    requires
+        forall|v:V| slot == Ok::<_, O>(v) ==> #[trigger] write.requires((v,)),
+        forall|o:O| slot == Err::<V, _>(o) && !root ==> #[trigger] duplicate.requires((o,)),
+    ensures match slot {
+        Ok(v) => out.is_ok() && write.ensures((v,), ()),
+        Err(o) => if root { out.is_ok() } else { out matches Err(e) && duplicate.ensures((o,), e) },
+    },
+{
+    match slot {
+        Ok(v) => write(v),
+        Err(o) => if fragment_conflict(root, true) { return Err(duplicate(o)); },
+    }
+    Ok(())
+}
+
+/// Use the exact rows accepted by the origin check for the subsequent append.
+fn append_fragment<T, D, L, R, A>(
+    input: Option<std::result::Result<T, String>>, destination: L, register: R, append: A,
+) -> (out: std::result::Result<(), String>)
+    where L: FnOnce() -> std::result::Result<D, String>,
+        R: FnOnce(&T) -> std::result::Result<(), String>, A: FnOnce(D, T),
+    requires destination.requires(()),
+        forall|rows:T| register.requires((&rows,)),
+        forall|dest:D, rows:T| append.requires((dest, rows)),
+    ensures match input {
+        None => out.is_ok(),
+        Some(Err(e)) => out == Err::<(), String>(e),
+        Some(Ok(rows)) => exists|target:std::result::Result<D, String>|
+            #[trigger] destination.ensures((), target) && match target {
+                Err(e) => out == Err::<(), String>(e),
+                Ok(dest) => register.ensures((&rows,), out) &&
+                    (out.is_ok() ==> append.ensures((dest, rows), ())),
+            },
+    },
+{
+    let Some(input) = input else { return Ok(()); };
+    let rows = input?;
+    let target = destination();
+    assert(destination.ensures((), target));
+    let dest = target?;
+    register(&rows)?;
+    append(dest, rows);
+    Ok(())
+}
+
 /// A declaration cannot create an execution prerequisite.
 pub(crate) fn binding_relation(kind: &str) -> (relation: Option<&'static str>)
     ensures
@@ -406,6 +456,7 @@ fn pointer_key(key: &str) -> String {
 // Preserve root-only ambiguities for the existing domain judge. A sibling may
 // add a definition, but may never replace an existing declaration.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e1464b52d5e5d194f7fd61873e43b3e372e8b0d6a8cd4e8c9615896437ed83b6 Pass the BTreeMap entry and original location into publish_origin for insertion or conflict reporting.
 fn record(
     origins: &mut Origins,
     kind: &str,
@@ -415,19 +466,18 @@ fn record(
 ) -> Result<()> {
     let key = (kind.to_owned(), name.to_owned());
     use std::collections::btree_map::Entry;
-    match origins.entry(key) {
-        Entry::Occupied(first) if fragment_conflict(root, true) => {
-            return Err(format!(
-                "duplicate {kind} {name}: {} and {location}",
-                first.get()
-            ));
-        }
-        Entry::Vacant(entry) => {
+    let slot = match origins.entry(key) {
+        Entry::Occupied(first) => Err((first, location)),
+        Entry::Vacant(entry) => Ok((entry, location)),
+    };
+    publish_origin(
+        slot,
+        root,
+        |(entry, location)| {
             entry.insert(location);
-        }
-        Entry::Occupied(_) => {}
-    }
-    Ok(())
+        },
+        |(first, location)| format!("duplicate {kind} {name}: {} and {location}", first.get()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -481,6 +531,7 @@ fn record_rows(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 72140a75a716f71ebb352a161a7813073dd603107597b6ba864731eca34d6a2c Supply raw JSON arrays, record_rows and the native Vec append to append_fragment.
 fn extend_rows(
     root: &mut Value,
     key: &str,
@@ -489,18 +540,20 @@ fn extend_rows(
     source: &str,
     origins: &mut Origins,
 ) -> Result<()> {
-    let Some(declaration) = fragment.get(key) else {
-        return Ok(());
-    };
-    let rows = declaration
-        .as_array()
-        .ok_or_else(|| format!("{source}#/{key} must be an array"))?;
-    let original = root[key]
-        .as_array_mut()
-        .ok_or_else(|| format!("{root_path}#/{key} must be an array"))?;
-    record_rows(origins, key, rows, source, false)?;
-    original.extend(rows.iter().cloned());
-    Ok(())
+    append_fragment(
+        fragment.get(key).map(|declaration| {
+            declaration
+                .as_array()
+                .ok_or_else(|| format!("{source}#/{key} must be an array"))
+        }),
+        move || {
+            root[key]
+                .as_array_mut()
+                .ok_or_else(|| format!("{root_path}#/{key} must be an array"))
+        },
+        |rows| record_rows(origins, key, rows, source, false),
+        |original, rows| original.extend(rows.iter().cloned()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
