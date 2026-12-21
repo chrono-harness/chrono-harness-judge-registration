@@ -602,6 +602,7 @@ pub fn test_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBindin
 }
 /// Retain duplicates for the routes policy to reject; never overwrite a method.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c02e4b88b0d96295f1c7bc7e2d41a111a9f4dd6a5aa5972eff9aa5fadfa12e58 Decode native action contracts and arguments, check method_fields and preserve every owner through append_declaration.
 pub fn methods(projects: &Value) -> Result<BTreeMap<String, Vec<Method>>, String> {
     let mut out: BTreeMap<String, Vec<Method>> = BTreeMap::new();
     for (key, prefix) in [("projects", "project"), ("scripts", "script")] {
@@ -616,10 +617,11 @@ pub fn methods(projects: &Value) -> Result<BTreeMap<String, Vec<Method>>, String
             {
                 let operation = action["operation"].as_str().ok_or("operation missing")?;
                 crate::schema::output_contract(&action["output_contract"])?;
+                let (owner, tool) = method_fields(row["id"].as_str(), action["tool"].as_str())?;
                 let method = Method {
-                    owner: format!("{prefix}:{}", row["id"].as_str().ok_or("owner missing")?),
+                    owner: format!("{prefix}:{owner}"),
                     operation: operation.into(),
-                    tool: action["tool"].as_str().ok_or("tool missing")?.into(),
+                    tool: tool.into(),
                     argv: serde_json::from_value(action["argv"].clone())
                         .map_err(|e| e.to_string())?,
                     output_contract: serde_json::from_value(action["output_contract"].clone())
@@ -657,6 +659,7 @@ pub fn scoped_startup(input: impl std::io::Read) -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 152f2427c7463584ced129dc445c80545393203ce714ca26619e69c1127e3d4a Read the bounded JSON request and serialize bindings or deferred startup declarations through startup_projection after plan and syntax validation.
 fn scoped_endpoint(input: impl std::io::Read, startup: bool) -> Result<Value, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -688,50 +691,78 @@ fn scoped_endpoint(input: impl std::io::Read, startup: bool) -> Result<Value, St
     if let Some(declaration) = filemap.get("reference_syntax") {
         crate::validate_reference_syntax(declaration)?;
     }
-    if !startup {
-        return serde_json::to_value(bindings).map_err(|error| error.to_string());
-    }
-    // Consumption errors stay deferred until CI needs the corresponding declaration.
-    let methods = methods(&projects).map(|methods| {
-        methods
-            .into_iter()
-            .map(|(id, rows)| {
-                let entries: Vec<_> = rows
+    startup_projection(
+        bindings,
+        startup,
+        |bindings| serde_json::to_value(bindings).map_err(|error| error.to_string()),
+        |bindings| {
+            // Consumption errors stay deferred until CI needs the corresponding declaration.
+            let methods = methods(&projects).map(|methods| {
+                methods
                     .into_iter()
-                    .map(|method| {
-                        serde_json::json!({
-                            "owner":method.owner, "tool":method.tool, "argv":method.argv
-                        })
+                    .map(|(id, rows)| {
+                        let entries: Vec<_> = rows
+                            .into_iter()
+                            .map(|method| {
+                                serde_json::json!({
+                                    "owner":method.owner, "tool":method.tool, "argv":method.argv
+                                })
+                            })
+                            .collect();
+                        (id, entries)
                     })
-                    .collect();
-                (id, entries)
-            })
-            .collect::<BTreeMap<_, _>>()
-    });
-    let operations = plans(&filemap).map(|plans| {
-        plans
-            .into_iter()
-            .map(|(test, plan)| (test, plan.operations))
-            .collect::<BTreeMap<_, _>>()
-    });
-    let owners = test_bindings(&projects).map(|tests| {
-        tests
-            .into_iter()
-            .map(|(test, rows)| {
-                (
-                    test,
-                    rows.into_iter().map(|row| row.owner).collect::<Vec<_>>(),
-                )
-            })
-            .collect::<BTreeMap<_, _>>()
-    });
-    Ok(
-        serde_json::json!({"bindings":bindings,"startup":{"methods":methods,"plans":operations,"owners":owners}}),
+                    .collect::<BTreeMap<_, _>>()
+            });
+            let operations = plans(&filemap).map(|plans| {
+                plans
+                    .into_iter()
+                    .map(|(test, plan)| (test, plan.operations))
+                    .collect::<BTreeMap<_, _>>()
+            });
+            let owners = test_bindings(&projects).map(|tests| {
+                tests
+                    .into_iter()
+                    .map(|(test, rows)| {
+                        (
+                            test,
+                            rows.into_iter().map(|row| row.owner).collect::<Vec<_>>(),
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            });
+            Ok(
+                serde_json::json!({"bindings":bindings,"startup":{"methods":methods,"plans":operations,"owners":owners}}),
+            )
+        },
     )
 }
 
+verus! {
+fn method_fields<'a>(owner: Option<&'a str>, tool: Option<&'a str>)
+    -> (out: Result<(&'a str, &'a str), &'static str>)
+    ensures out == match owner {
+        None => Err("owner missing"),
+        Some(id) => match tool {
+            None => Err("tool missing"),
+            Some(name) => Ok((id, name)),
+        },
+    },
+{
+    let Some(id) = owner else { return Err("owner missing"); };
+    let Some(name) = tool else { return Err("tool missing"); };
+    Ok((id, name))
+}
+
+fn startup_projection<B, T, F: FnOnce(B) -> T, G: FnOnce(B) -> T>(
+    bindings: B, startup: bool, plain: F, full: G,
+) -> (out: T)
+    requires plain.requires((bindings,)), full.requires((bindings,)),
+    ensures if startup { full.ensures((bindings,), out) } else { plain.ensures((bindings,), out) },
+{
+    if startup { full(bindings) } else { plain(bindings) }
+}
+
 /// Read-only views of execution registrations consumed by release recipes and previews.
-#[cfg(not(verus_keep_ghost))]
 pub enum ExecutionView {
     Methods,
     TestOwners,
@@ -739,17 +770,44 @@ pub enum ExecutionView {
     ScopedTestBindings,
 }
 
+impl ExecutionView {
+    fn dispatch<W, T, M: FnOnce(W) -> T, B: FnOnce(W) -> T, S: FnOnce(W) -> T, O: FnOnce(W) -> T>(
+        &self, writer: W, methods: M, bindings: B, scoped: S, owners: O,
+    ) -> (out: T)
+        requires methods.requires((writer,)), bindings.requires((writer,)),
+            scoped.requires((writer,)), owners.requires((writer,)),
+        ensures match self {
+            Self::Methods => methods.ensures((writer,), out),
+            Self::TestBindings => bindings.ensures((writer,), out),
+            Self::ScopedTestBindings => scoped.ensures((writer,), out),
+            Self::TestOwners => owners.ensures((writer,), out),
+        },
+    {
+        match self {
+            Self::Methods => methods(writer),
+            Self::TestBindings => bindings(writer),
+            Self::ScopedTestBindings => scoped(writer),
+            Self::TestOwners => owners(writer),
+        }
+    }
+}
+}
+
 #[cfg(not(verus_keep_ghost))]
 impl ExecutionView {
+    // verus-boundary 85b99496fe5bee7cf694e10f93d33f95bfdc80aee9226ae69acea414fb82027d Serialize the dispatch-selected registration projection to the supplied native writer and propagate serialization and flush errors.
     pub fn write(&self, input: &[u8], mut output: impl std::io::Write) -> Result<(), String> {
         let projects = crate::wire::json(input)?;
-        match self {
-            Self::Methods => serde_json::to_writer(&mut output, &methods(&projects)?),
-            Self::TestBindings => serde_json::to_writer(&mut output, &test_bindings(&projects)?),
-            Self::ScopedTestBindings => {
-                serde_json::to_writer(&mut output, &scoped_bindings(&projects)?)
-            }
-            Self::TestOwners => {
+        self.dispatch(
+            &mut output,
+            |sink| serde_json::to_writer(sink, &methods(&projects)?).map_err(|e| e.to_string()),
+            |sink| {
+                serde_json::to_writer(sink, &test_bindings(&projects)?).map_err(|e| e.to_string())
+            },
+            |sink| {
+                serde_json::to_writer(sink, &scoped_bindings(&projects)?).map_err(|e| e.to_string())
+            },
+            |sink| {
                 let mut tests_by_owner: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
                 for (test, bindings) in test_bindings(&projects)? {
                     for binding in bindings {
@@ -759,10 +817,9 @@ impl ExecutionView {
                             .insert(test.clone());
                     }
                 }
-                serde_json::to_writer(&mut output, &tests_by_owner)
-            }
-        }
-        .map_err(|error| error.to_string())?;
+                serde_json::to_writer(sink, &tests_by_owner).map_err(|e| e.to_string())
+            },
+        )?;
         output.flush().map_err(|error| error.to_string())
     }
 }

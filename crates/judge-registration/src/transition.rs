@@ -5,6 +5,282 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn mapping_output(same: bool) -> (out: Result<(), &'static str>)
+    ensures out == if same { Ok(()) } else { Err("E_MIGRATION: mapping mismatch") },
+{
+    if !same { return Err("E_MIGRATION: mapping mismatch"); }
+    Ok(())
+}
+
+fn preserved_definition<F: FnOnce() -> Result<(), String>>(same: bool, nodes: F)
+    -> (out: Result<(), String>)
+    requires nodes.requires(()),
+    ensures if same { nodes.ensures((), out) }
+        else { out matches Err(e) && e@ == "E_MIGRATION: historical definition mismatch"@ },
+{
+    if !same { return Err("E_MIGRATION: historical definition mismatch".to_string()); }
+    nodes()
+}
+
+fn historical_node(found: bool) -> (out: Result<(), String>)
+    ensures if found { out.is_ok() } else { out matches Err(e) && e@ == "E_MIGRATION: lost historical definition"@ },
+{
+    if !found { return Err("E_MIGRATION: lost historical definition".to_string()); }
+    Ok(())
+}
+
+fn original_method(count: usize, owner: bool, tool: bool, argv: bool) -> (ok: bool)
+    ensures ok == (count == 1 && owner && tool && argv),
+{
+    count == 1 && owner && tool && argv
+}
+
+fn replacement_method(original: bool, from: &str, to: &str, mapped: bool, target: bool)
+    -> (out: Result<(), &'static str>)
+    ensures out == if original && (from@ == to@ || mapped) && target { Ok(()) }
+        else { Err("E_MIGRATION: method replacement must bind original and unique candidate methods with an explicit owner mapping") },
+{
+    if !original || (from != to && !mapped) || !target {
+        return Err("E_MIGRATION: method replacement must bind original and unique candidate methods with an explicit owner mapping");
+    }
+    Ok(())
+}
+
+fn mapped_node<T, F: FnOnce(&T) -> bool>(rows: &[T], unique: F) -> (out: Result<(), &'static str>)
+    requires forall|r: &T| rows.len() == 1 && *r == rows@[0] ==> #[trigger] unique.requires((r,)),
+    ensures match out {
+        Ok(()) => rows.len() == 1 && unique.ensures((&rows@[0],), true),
+        Err(e) => e@ == "E_MIGRATION: missing/ambiguous mapping to unique candidate identity"@
+            && (rows.len() != 1 || unique.ensures((&rows@[0],), false)),
+    },
+{
+    if rows.len() != 1 || !unique(&rows[0]) {
+        return Err("E_MIGRATION: missing/ambiguous mapping to unique candidate identity");
+    }
+    Ok(())
+}
+
+fn mapped_owner<F: FnOnce() -> bool>(present: bool, resolve: F) -> (out: Result<(), &'static str>)
+    requires resolve.requires(()),
+    ensures if present { out == Ok(()) } else {
+        (out == Ok(()) && resolve.ensures((), true)) ||
+        (out == Err("E_MIGRATION: missing retired owner mapping") && resolve.ensures((), false))
+    },
+{
+    if !present && !resolve() { return Err("E_MIGRATION: missing retired owner mapping"); }
+    Ok(())
+}
+
+fn historical_method<R: FnOnce() -> bool, F: FnOnce() -> Option<bool>>(deferred: bool, replaced: R, method: F)
+    -> (out: Result<(), &'static str>)
+    requires replaced.requires(()), method.requires(()),
+    ensures if deferred { out == Ok(()) } else {
+        (replaced.ensures((), true) && out == Ok(())) ||
+        (replaced.ensures((), false) && (
+            (method.ensures((), None) && out == Err("E_MIGRATION: historical method lost")) ||
+            (method.ensures((), Some(false)) && out == Err("E_MIGRATION: historical method changed without supported mapping")) ||
+            (method.ensures((), Some(true)) && out == Ok(()))))
+    },
+{
+    if deferred || replaced() { return Ok(()); }
+    match method() {
+        None => Err("E_MIGRATION: historical method lost"),
+        Some(false) => Err("E_MIGRATION: historical method changed without supported mapping"),
+        Some(true) => Ok(()),
+    }
+}
+
+fn legacy_match<T>(same: bool, record: T) -> (selected: Option<T>)
+    ensures selected == if same { Some(record) } else { None },
+{
+    if same { Some(record) } else { None }
+}
+
+fn migration_run<C, T, R: FnOnce(C) -> Result<T, String>, L: FnOnce() -> Result<T, String>>(
+    original: Option<C>, replay: R, live: L,
+) -> (out: Result<T, String>)
+    requires forall|c: C| original == Some(c) ==> #[trigger] replay.requires((c,)),
+        live.requires(()),
+    ensures match original {
+        Some(c) => replay.ensures((c,), out),
+        None => live.ensures((), out),
+    },
+{
+    match original { Some(c) => replay(c), None => live() }
+}
+
+fn declared_tool(absolute: bool, path: bool, present: bool) -> (ok: bool)
+    ensures ok == (absolute && path && present),
+{
+    absolute && path && present
+}
+
+fn candidate_tool<F: FnOnce() -> bool>(registered: bool, digest: F) -> (ok: bool)
+    requires digest.requires(()),
+    ensures if registered { digest.ensures((), ok) } else { !ok },
+{
+    registered && digest()
+}
+
+fn replay_input<F: FnOnce() -> Result<bool, String>>(
+    input: bool, digest: F, output: bool, script: bool, script_hash: bool, tool: bool,
+) -> (out: Result<(), String>)
+    requires digest.requires(()),
+    ensures match out {
+        Ok(()) => input && digest.ensures((), Ok(true)) && output && script && script_hash && tool,
+        Err(e) => (input && digest.ensures((), Err(e))) ||
+            ((!input || digest.ensures((), Ok(false)) || !output || !script || !script_hash || !tool) &&
+             e@ == "E_MIGRATION: retained conversion differs from declared original contract"@),
+    },
+{
+    if !input || !digest()? || !output || !script || !script_hash || !tool {
+        return Err("E_MIGRATION: retained conversion differs from declared original contract".to_string());
+    }
+    Ok(())
+}
+
+fn replay_tool(program: bool, basename: bool, executable: bool, sha: bool, argv: bool,
+    cwd: bool, environment: bool, stdin: bool) -> (out: Result<(), &'static str>)
+    ensures out == if program && basename && executable && sha && argv && cwd && environment && stdin {
+        Ok(())
+    } else { Err("E_MIGRATION: retained conversion differs from declared original contract") },
+{
+    if !program || !basename || !executable || !sha || !argv || !cwd || !environment || !stdin {
+        return Err("E_MIGRATION: retained conversion differs from declared original contract");
+    }
+    Ok(())
+}
+
+fn replay_process<S: FnOnce() -> Result<bool, String>, O: FnOnce() -> Result<bool, String>>(
+    exit: i32, failure: bool, executable: bool, sha: bool, argv: bool, environment: bool,
+    stdin: S, output: O, declared: bool, candidate: bool,
+) -> (out: Result<(), String>)
+    requires stdin.requires(()), output.requires(()),
+    ensures ({
+        let valid = exit == 0 && !failure && executable && sha && argv && environment;
+        match out {
+            Ok(()) => valid && stdin.ensures((), Ok(true)) && output.ensures((), Ok(true)) &&
+                (declared || candidate),
+            Err(e) => (valid && (stdin.ensures((), Err(e)) ||
+                       (stdin.ensures((), Ok(true)) && output.ensures((), Err(e))))) ||
+                ((!valid || stdin.ensures((), Ok(false)) ||
+                  (stdin.ensures((), Ok(true)) && output.ensures((), Ok(false))) ||
+                  (!declared && !candidate)) &&
+                  e@ == "E_MIGRATION: retained conversion differs from declared original contract"@),
+        }
+    }),
+{
+    if exit != 0 || failure || !executable || !sha || !argv || !environment ||
+        !stdin()? || !output()? || (!declared && !candidate) {
+        return Err("E_MIGRATION: retained conversion differs from declared original contract".to_string());
+    }
+    Ok(())
+}
+
+fn live_script(fixed: &[u8], actual: &[u8]) -> (out: Result<(), &'static str>)
+    ensures out == if fixed@ == actual@ { Ok(()) }
+        else { Err("E_MIGRATION: decoder differs from fixed candidate") },
+{
+    if !super::registry_bytes_match(fixed, actual) {
+        return Err("E_MIGRATION: decoder differs from fixed candidate");
+    }
+    Ok(())
+}
+
+fn live_process<F: FnOnce() -> String, C: FnOnce() -> Result<bool, String>>(
+    exit: i32, failure: bool, diagnostic: F, checkout: C,
+) -> (out: Result<(), String>)
+    requires diagnostic.requires(()), checkout.requires(()),
+    ensures if exit != 0 || failure { out.is_err() && diagnostic.ensures((), out->Err_0) }
+        else { match out {
+            Ok(()) => checkout.ensures((), Ok(true)),
+            Err(e) => checkout.ensures((), Err(e)) || (checkout.ensures((), Ok(false)) &&
+                e@ == "E_SNAPSHOT_DIRTY: migration changed candidate inputs"@),
+        } },
+{
+    if exit != 0 || failure { return Err(diagnostic()); }
+    if !checkout()? { return Err("E_SNAPSHOT_DIRTY: migration changed candidate inputs".to_string()); }
+    Ok(())
+}
+
+enum ProfileAction { Match, Read, Skip }
+
+fn profile_action(versioned: bool, from: bool, to: bool, filemap: bool) -> (out: ProfileAction)
+    ensures (out is Match) == (versioned && from && to),
+        (out is Read) == (!versioned && filemap),
+        (out is Skip) == (if versioned { !from || !to } else { !filemap }),
+{
+    if versioned {
+        if from && to { ProfileAction::Match } else { ProfileAction::Skip }
+    } else if filemap { ProfileAction::Read } else { ProfileAction::Skip }
+}
+
+fn profile_blob<T, F: FnOnce(&String) -> bool>(read: Result<T, String>, fatal: F)
+    -> (out: Result<Option<T>, String>)
+    requires forall|e: &String| read == Err::<T, String>(*e) ==> #[trigger] fatal.requires((e,)),
+    ensures match read {
+        Ok(bytes) => out == Ok(Some(bytes)),
+        Err(e) => (fatal.ensures((&e,), true) && out == Err(e)) ||
+            (fatal.ensures((&e,), false) && out == Ok(None)),
+    },
+{
+    match read {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) => if fatal(&e) { Err(e) } else { Ok(None) },
+    }
+}
+
+fn profile_choice(count: usize, legacy_required: bool, allowed: bool)
+    -> (out: Result<bool, &'static str>)
+    ensures out == if count == 0 && !legacy_required { Ok(false) }
+        else if count != 1 { Err("E_MIGRATION_PROFILE: missing/ambiguous historical profile") }
+        else if !allowed { Err("E_SCHEDULING_CONVERSION: historical registries require a decoder; scheduling cannot acquire its interpreter or execute conversion") }
+        else { Ok(true) },
+{
+    if count == 0 && !legacy_required { return Ok(false); }
+    if count != 1 { return Err("E_MIGRATION_PROFILE: missing/ambiguous historical profile"); }
+    if !allowed {
+        return Err("E_SCHEDULING_CONVERSION: historical registries require a decoder; scheduling cannot acquire its interpreter or execute conversion");
+    }
+    Ok(true)
+}
+
+fn conversion_source<T, F: FnOnce(&T) -> bool>(source: Option<T>, missing: F)
+    -> (out: Result<Option<T>, &'static str>)
+    requires forall|v: &T| source == Some(*v) ==> #[trigger] missing.requires((v,)),
+    ensures match source {
+        None => out == Ok(None),
+        Some(v) => (missing.ensures((&v,), true) &&
+                out == Err("E_MIGRATION: collection lacks original conversion evidence"))
+            || (missing.ensures((&v,), false) && out == Ok(Some(v))),
+    },
+{
+    if let Some(v) = source {
+        if missing(&v) { return Err("E_MIGRATION: collection lacks original conversion evidence"); }
+        return Ok(Some(v));
+    }
+    Ok(None)
+}
+
+fn migration_pair(script: bool, test: bool) -> (out: Result<(), &'static str>)
+    ensures out == if script && test { Ok(()) } else { Err("E_TEST_PAIR: migration script") },
+{
+    if !script || !test { return Err("E_TEST_PAIR: migration script"); }
+    Ok(())
+}
+
+fn decode_schema(versioned: bool, selected: bool) -> (out: (&'static str, bool, bool))
+    ensures out.0 == (if selected { "chrono-historical-decode/v3" }
+                      else if versioned { "chrono-historical-decode/v2" }
+                      else { "chrono-historical-decode/v1" }),
+        out.1 == (versioned || selected), out.2 == !versioned,
+{
+    let schema = if selected { "chrono-historical-decode/v3" }
+        else if versioned { "chrono-historical-decode/v2" }
+        else { "chrono-historical-decode/v1" };
+    (schema, selected || versioned, !versioned)
+}
+
 fn version_admission<F: FnOnce() -> Result<(), String>>(
     exit: i32, failure: bool, required: bool, validate: F,
 ) -> (out: Result<(), String>)
@@ -1388,6 +1664,7 @@ pub(crate) fn interpret_ci_documents<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9d4d167c62351f2981e68228fcb30fdc2dfb67a3a8f8f8979d95b77638faebe3 Supply native registry, Git, runner, JSON and file observations to profile_choice, migration_run, replay_input, replay_tool, replay_process, live_process and the verified historical mapping checks.
 fn interpret_mode<'a>(
     get_reader: impl Fn() -> Result<&'a InstalledGit<'a>, String>,
     root: &Path,
@@ -1418,8 +1695,10 @@ fn interpret_mode<'a>(
     .map_err(|e| format!("E_CONTRACT_FREEZE: {e}"))?;
     let mut view = value!({"base":raw,"candidate":candidate,"historical":{},"conversion":null});
     let bindings = config_binding_selected(&raw, &candidate, config, selections)?;
-    let selected =
-        bindings["base"]["selection"].is_object() || bindings["candidate"]["selection"].is_object();
+    let selected = super::selection_required(
+        bindings["base"]["selection"].is_object(),
+        bindings["candidate"]["selection"].is_object(),
+    );
     if selected {
         view["schema"] = value!("chrono-registration-view/v2");
         view["config_bindings"] = bindings.clone();
@@ -1441,28 +1720,28 @@ fn interpret_mode<'a>(
         .into_iter()
         .flatten()
     {
-        if profile.get("from_versions").is_some() {
-            if profile["from_versions"] == from && profile["to_versions"] == to {
-                matching.push((profile, Value::Null, Value::Null, Value::Null));
-            }
-        } else if profile["filemap_version"] == raw[filemap]["schema_version"] {
-            legacy_required = true;
-            let path = profile["profile_path"].as_str().unwrap();
-            let original = get_reader()?.blob(root, base, path);
-            if let Err(e) = &original {
-                if e.starts_with("E_GIT_FACTS:") {
-                    return Err(e.clone());
-                }
-            }
-            if let Ok(bytes) = original {
-                let value = json(&bytes)?;
-                if value["schema"] == profile["id"] {
-                    matching.push((profile, value!(path), value!(bytes), value));
+        match profile_action(
+            profile.get("from_versions").is_some(),
+            profile["from_versions"] == from,
+            profile["to_versions"] == to,
+            profile["filemap_version"] == raw[filemap]["schema_version"],
+        ) {
+            ProfileAction::Skip => continue,
+            ProfileAction::Match => matching.push((profile, Value::Null, Value::Null, Value::Null)),
+            ProfileAction::Read => {
+                legacy_required = true;
+                let path = profile["profile_path"].as_str().unwrap();
+                let original = get_reader()?.blob(root, base, path);
+                if let Some(bytes) = profile_blob(original, |e| e.starts_with("E_GIT_FACTS:"))? {
+                    let value = json(&bytes)?;
+                    if let Some(value) = legacy_match(value["schema"] == profile["id"], value) {
+                        matching.push((profile, value!(path), value!(bytes), value));
+                    }
                 }
             }
         }
     }
-    if matching.is_empty() && !legacy_required {
+    if !profile_choice(matching.len(), legacy_required, allow_conversion)? {
         let old = Registrations::load_selected(&raw, config, selections.base, || {
             get_reader()?.tree_modes("base")
         })
@@ -1470,12 +1749,6 @@ fn interpret_mode<'a>(
         old.validate_reservation_delta(&new, || get_reader()?.query(value!({"op":"delta"})))?;
         validate_fragment_retirements(&old, &new)?;
         return Ok((old, new, view));
-    }
-    if matching.len() != 1 {
-        return Err("E_MIGRATION_PROFILE: missing/ambiguous historical profile".into());
-    }
-    if !allow_conversion {
-        return Err("E_SCHEDULING_CONVERSION: historical registries require a decoder; scheduling cannot acquire its interpreter or execute conversion".into());
     }
     let (profile, path, profile_bytes, profile_value) = matching.remove(0);
     let acquired;
@@ -1487,9 +1760,7 @@ fn interpret_mode<'a>(
         }
         None => None,
     };
-    if retained.is_some_and(Value::is_null) {
-        return Err("E_MIGRATION: collection lacks original conversion evidence".into());
-    }
+    let retained = conversion_source(retained, |value| value.is_null())?;
     let scripts = new.projects()["scripts"].as_array().unwrap();
     let script = scripts
         .iter()
@@ -1499,18 +1770,16 @@ fn interpret_mode<'a>(
         .iter()
         .find(|s| s["id"] == profile["test"])
         .ok_or("missing dedicated migration test")?;
-    if script["test_script"] != test["id"] || test["tests_for"] != script["id"] {
-        return Err("E_TEST_PAIR: migration script".into());
-    }
+    migration_pair(
+        script["test_script"] == test["id"],
+        test["tests_for"] == script["id"],
+    )?;
     let op = script["actions"]["execute"]["operation"]
         .as_str()
         .ok_or("migration execute action")?;
     let all = execution::methods(new.projects())?;
     let methods = all.get(op).ok_or("migration method missing")?;
-    if methods.len() != 1 {
-        return Err("E_ROUTE_AMBIGUOUS: migration".into());
-    }
-    let method = &methods[0];
+    let method = only_row(methods).ok_or("E_ROUTE_AMBIGUOUS: migration")?;
     let t = new.config()["tools"]
         .as_array()
         .unwrap()
@@ -1525,122 +1794,140 @@ fn interpret_mode<'a>(
         .keys()
         .map(|path| Ok((path.clone(), reader.blob(root, base, path)?)))
         .collect::<Result<_, String>>()?;
-    let mut input = if profile.get("from_versions").is_some() {
-        value!({"schema":"chrono-historical-decode/v2","config_path":config,"original":raw,"original_bytes":raw_bytes,"candidate":candidate,"profile":profile})
-    } else {
-        value!({"schema":"chrono-historical-decode/v1","config_path":config,"original":raw,"original_bytes":raw_bytes,"profile":profile,"profile_bytes":profile_bytes,"profile_value":profile_value})
-    };
-    if selected {
-        input["schema"] = value!("chrono-historical-decode/v3");
-        input["config_bindings"] = bindings;
+    let (schema, include_candidate, include_legacy) =
+        decode_schema(profile.get("from_versions").is_some(), selected);
+    let mut input = value!({"schema":schema,"config_path":config,"original":raw,"original_bytes":raw_bytes,"profile":profile});
+    if include_legacy {
+        input["profile_bytes"] = profile_bytes;
+        input["profile_value"] = profile_value;
+    }
+    if include_candidate {
         input["candidate"] = value!(candidate);
+    }
+    if selected {
+        input["config_bindings"] = bindings;
     }
     let script_path = script["path"].as_str().unwrap();
     let script_bytes = reader.blob(root, candidate_oid, script_path)?;
-    let (tool, receipt) = if let Some(c) = retained {
-        let tool: Tool = serde_json::from_value(c["tool"].clone()).map_err(|e| e.to_string())?;
-        let receipt: Process =
-            serde_json::from_value(c["process"].clone()).map_err(|e| e.to_string())?;
-        for process in [&tool.version, &receipt] {
-            wire::evidence::<()>(value!({"operation":"check-process","process":process}))?;
-        }
-        let mut version_argv = vec![tool.path.to_str().ok_or("migration tool path")?.to_owned()];
-        version_argv.extend(argv.clone());
-        let mut invocation = vec![tool.path.to_str().ok_or("migration tool path")?.to_owned()];
-        invocation.extend(method.argv.clone());
-        let declared_input = new.config()["environment"]["inputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| {
-                Path::new(i["location"].as_str().unwrap()).is_absolute()
-                    && i["location"].as_str() == tool.path.to_str()
-                    && i["presence"] == "present"
-            });
-        let candidate_file = tool
-            .path
-            .strip_prefix(&receipt.cwd)
-            .ok()
-            .and_then(|p| p.to_str())
-            .is_some_and(|p| {
-                new.filemap()["files"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f["path"] == p)
-                    && reader
-                        .blob(root, candidate_oid, p)
-                        .is_ok_and(|b| sha256(&b) == tool.sha256)
-            });
-        if c["input"] != input
-            || c["input_digest"] != wire::digest(&input)?
-            || c["output_digest"] != receipt.stdout_sha256
-            || c["script"] != script_path
-            || c["script_sha256"] != sha256(&script_bytes)
-            || c["tool_id"] != method.tool
-            || tool.program != t["program"].as_str().ok_or("migration program")?
-            || tool.path.file_name().and_then(|s| s.to_str()) != Some(&tool.basename)
-            || tool.version.executable != tool.path
-            || tool.version.sha256 != tool.sha256
-            || tool.version.argv != version_argv
-            || tool.version.cwd != receipt.cwd
-            || tool.version.environment != *env
-            || tool.version.stdin_sha256 != sha256(&[])
-            || receipt.exit_code != 0
-            || receipt.failure.is_some()
-            || receipt.executable != tool.path
-            || receipt.sha256 != tool.sha256
-            || receipt.argv != invocation
-            || receipt.environment != *env
-            || receipt.stdin_sha256 != wire::digest(&input)?
-            || c["output"] != json(&receipt.stdout_bytes)?
-            || (!declared_input && !candidate_file)
-        {
-            return Err(
-                "E_MIGRATION: retained conversion differs from declared original contract".into(),
-            );
-        }
-        migration_version(t, op, &tool)?;
-        (tool, receipt)
-    } else {
-        let artifacts = facts::artifact_directories(new.config())?;
-        let before = reader.checkout_excluding(root, candidate_oid, &artifacts)?;
-        let tool: Tool = runner_session::query(
-            "chrono-harness",
-            "observed-tool-v1",
-            Some(root),
-            &value!({"root":root,"program":t["program"],"version_argv":argv,"environment":env,
+    let (tool, receipt) = migration_run(
+        retained,
+        |c| {
+            let tool: Tool =
+                serde_json::from_value(c["tool"].clone()).map_err(|e| e.to_string())?;
+            let receipt: Process =
+                serde_json::from_value(c["process"].clone()).map_err(|e| e.to_string())?;
+            for process in [&tool.version, &receipt] {
+                wire::evidence::<()>(value!({"operation":"check-process","process":process}))?;
+            }
+            let mut version_argv =
+                vec![tool.path.to_str().ok_or("migration tool path")?.to_owned()];
+            version_argv.extend(argv.clone());
+            let mut invocation = vec![tool.path.to_str().ok_or("migration tool path")?.to_owned()];
+            invocation.extend(method.argv.clone());
+            let declared_input = new.config()["environment"]["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| {
+                    declared_tool(
+                        Path::new(i["location"].as_str().unwrap()).is_absolute(),
+                        i["location"].as_str() == tool.path.to_str(),
+                        i["presence"] == "present",
+                    )
+                });
+            let candidate_file = tool
+                .path
+                .strip_prefix(&receipt.cwd)
+                .ok()
+                .and_then(|p| p.to_str())
+                .is_some_and(|p| {
+                    candidate_tool(
+                        new.filemap()["files"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|f| f["path"] == p),
+                        || {
+                            reader
+                                .blob(root, candidate_oid, p)
+                                .is_ok_and(|b| sha256(&b) == tool.sha256)
+                        },
+                    )
+                });
+            replay_input(
+                c["input"] == input,
+                || Ok(c["input_digest"] == wire::digest(&input)?),
+                c["output_digest"] == receipt.stdout_sha256,
+                c["script"] == script_path,
+                c["script_sha256"] == sha256(&script_bytes),
+                c["tool_id"] == method.tool,
+            )?;
+            replay_tool(
+                tool.program == t["program"].as_str().ok_or("migration program")?,
+                tool.path.file_name().and_then(|s| s.to_str()) == Some(&tool.basename),
+                tool.version.executable == tool.path,
+                tool.version.sha256 == tool.sha256,
+                tool.version.argv == version_argv,
+                tool.version.cwd == receipt.cwd,
+                tool.version.environment == *env,
+                tool.version.stdin_sha256 == sha256(&[]),
+            )?;
+            replay_process(
+                receipt.exit_code,
+                receipt.failure.is_some(),
+                receipt.executable == tool.path,
+                receipt.sha256 == tool.sha256,
+                receipt.argv == invocation,
+                receipt.environment == *env,
+                || Ok(receipt.stdin_sha256 == wire::digest(&input)?),
+                || Ok(c["output"] == json(&receipt.stdout_bytes)?),
+                declared_input,
+                candidate_file,
+            )?;
+            migration_version(t, op, &tool)?;
+            Ok((tool, receipt))
+        },
+        || {
+            let artifacts = facts::artifact_directories(new.config())?;
+            let before = reader.checkout_excluding(root, candidate_oid, &artifacts)?;
+            let tool: Tool = runner_session::query(
+                "chrono-harness",
+                "observed-tool-v1",
+                Some(root),
+                &value!({"root":root,"program":t["program"],"version_argv":argv,"environment":env,
                 "timeout_seconds":30,"output_limit_bytes":1048576}),
-        )?;
-        migration_version(t, op, &tool)?;
-        if fs::read(root.join(script_path)).map_err(|e| e.to_string())? != script_bytes {
-            return Err("E_MIGRATION: decoder differs from fixed candidate".into());
-        }
-        let receipt: Process = runner_session::record(
-            root,
-            tool.path.to_str().ok_or("migration tool path")?,
-            &method.argv,
-            env,
-            30,
-            16 * 1024 * 1024,
-            &tool.sha256,
-            &wire::canonical(&input)?,
-        )?;
-        if receipt.exit_code != 0 || receipt.failure.is_some() {
-            return Err(format!(
-                "E_MIGRATION: exit {}: {}",
-                receipt.exit_code, receipt.stderr
-            ));
-        }
-        if before != reader.checkout_excluding(root, candidate_oid, &artifacts)? {
-            return Err("E_SNAPSHOT_DIRTY: migration changed candidate inputs".into());
-        }
-        (tool, receipt)
-    };
+            )?;
+            migration_version(t, op, &tool)?;
+            live_script(
+                &script_bytes,
+                &fs::read(root.join(script_path)).map_err(|e| e.to_string())?,
+            )?;
+            let receipt: Process = runner_session::record(
+                root,
+                tool.path.to_str().ok_or("migration tool path")?,
+                &method.argv,
+                env,
+                30,
+                16 * 1024 * 1024,
+                &tool.sha256,
+                &wire::canonical(&input)?,
+            )?;
+            live_process(
+                receipt.exit_code,
+                receipt.failure.is_some(),
+                || {
+                    format!(
+                        "E_MIGRATION: exit {}: {}",
+                        receipt.exit_code, receipt.stderr
+                    )
+                },
+                || Ok(before == reader.checkout_excluding(root, candidate_oid, &artifacts)?),
+            )?;
+            Ok((tool, receipt))
+        },
+    )?;
     let output = json(&receipt.stdout_bytes)?;
-    if output["mappings"] != profile["mappings"] {
-        return Err("E_MIGRATION: mapping mismatch".into());
-    }
+    mapping_output(output["mappings"] == profile["mappings"])?;
     view["base"] = output["values"].clone();
     view["historical"] = output["historical"].clone();
     view["conversion"] = if let Some(c) = retained {
@@ -1659,18 +1946,16 @@ fn interpret_mode<'a>(
         .unwrap()
         .iter()
         .find(|r| r["id"] == record["id"]);
-        if original != Some(&record["definition"]) {
-            return Err("E_MIGRATION: historical definition mismatch".into());
-        }
-        for node in record["nodes"].as_array().unwrap() {
-            if !old
-                .historical
-                .get(node.as_str().unwrap())
-                .is_some_and(|defs| defs.iter().any(|(_, v)| Some(v) == original))
-            {
-                return Err("E_MIGRATION: lost historical definition".into());
-            }
-        }
+        preserved_definition(original == Some(&record["definition"]), || {
+            let nodes = record["nodes"].as_array().unwrap();
+            check_definitions(nodes.len(), |index| {
+                historical_node(
+                    old.historical
+                        .get(nodes[index].as_str().unwrap())
+                        .is_some_and(|defs| defs.iter().any(|(_, v)| Some(v) == original)),
+                )
+            })
+        })?;
     }
     let nodes = new.node_data();
     let mappings = profile["mappings"].as_array().unwrap();
@@ -1699,75 +1984,64 @@ fn interpret_mode<'a>(
             })
             .filter(|(_, action)| action["operation"] == from.operation)
             .collect();
-        let original_matches = originals.len() == 1 && {
-            let (record, action) = originals[0];
-            from.owner == format!("script:{}", record["id"].as_str().unwrap())
-                && action["tool"] == from.tool
-                && action["argv"] == value!(from.argv)
-        };
-        let target = all.get(&to.operation);
-        let owner_mapped = from.owner == to.owner
-            || mappings
+        let (owner, tool, argv) = originals
+            .first()
+            .map(|(record, action)| {
+                (
+                    from.owner == format!("script:{}", record["id"].as_str().unwrap()),
+                    action["tool"] == from.tool,
+                    action["argv"] == value!(from.argv),
+                )
+            })
+            .unwrap_or_default();
+        let original_matches = original_method(originals.len(), owner, tool, argv);
+        let target = all.get(&to.operation).and_then(|methods| only_row(methods));
+        replacement_method(
+            original_matches,
+            &from.owner,
+            &to.owner,
+            mappings
                 .iter()
-                .any(|m| m["from"] == from.owner && m["to"] == to.owner);
-        if !original_matches || !owner_mapped || target != Some(&vec![to]) {
-            return Err("E_MIGRATION: method replacement must bind original and unique candidate methods with an explicit owner mapping".into());
-        }
+                .any(|m| m["from"] == from.owner && m["to"] == to.owner),
+            target == Some(&to),
+        )?;
         replacements.insert(from.operation);
     }
     for record in profile["legacy_records"].as_array().unwrap() {
         for node in record["nodes"].as_array().unwrap() {
             let matches: Vec<_> = mappings.iter().filter(|m| m["from"] == *node).collect();
-            if matches.len() != 1
-                || !nodes
-                    .get(matches[0]["to"].as_str().unwrap())
+            mapped_node(&matches, |mapping| {
+                nodes
+                    .get(mapping["to"].as_str().unwrap())
                     .is_some_and(|n| n.unique().is_some())
-            {
-                return Err(
-                    "E_MIGRATION: missing/ambiguous mapping to unique candidate identity".into(),
-                );
-            }
+            })?;
         }
         let owner = format!("owner:{}", record["id"].as_str().unwrap());
-        if !new.projects()["owners"]
-            .as_array()
-            .unwrap()
-            .contains(&record["id"])
-        {
-            let matches: Vec<_> = mappings.iter().filter(|m| m["from"] == owner).collect();
-            if matches.len() != 1
-                || !matches[0]["to"]
-                    .as_str()
-                    .and_then(|s| s.strip_prefix("owner:"))
-                    .is_some_and(|id| {
-                        new.projects()["owners"]
-                            .as_array()
-                            .unwrap()
-                            .contains(&value!(id))
-                    })
-            {
-                return Err("E_MIGRATION: missing retired owner mapping".into());
-            }
-        }
+        let owners = new.projects()["owners"].as_array().unwrap();
+        mapped_owner(owners.contains(&record["id"]), || {
+            let rows: Vec<_> = mappings.iter().filter(|m| m["from"] == owner).collect();
+            only_row(&rows)
+                .and_then(|m| m["to"].as_str())
+                .and_then(|s| s.strip_prefix("owner:"))
+                .is_some_and(|id| owners.contains(&value!(id)))
+        })?;
         for action in record["definition"]["actions"]
             .as_object()
             .unwrap()
             .values()
         {
-            if deferred || replacements.contains(action["operation"].as_str().unwrap()) {
-                continue;
-            }
-            let current = all
-                .get(action["operation"].as_str().unwrap())
-                .ok_or("E_MIGRATION: historical method lost")?;
-            if current.len() != 1
-                || current[0].tool != action["tool"]
-                || value!(current[0].argv) != action["argv"]
-            {
-                return Err(
-                    "E_MIGRATION: historical method changed without supported mapping".into(),
-                );
-            }
+            let operation = || action["operation"].as_str().unwrap();
+            historical_method(
+                deferred,
+                || replacements.contains(operation()),
+                || {
+                    all.get(operation()).map(|methods| {
+                        only_row(methods).is_some_and(|current| {
+                            current.tool == action["tool"] && value!(current.argv) == action["argv"]
+                        })
+                    })
+                },
+            )?;
         }
     }
     validate_fragment_retirements(&old, &new)?;

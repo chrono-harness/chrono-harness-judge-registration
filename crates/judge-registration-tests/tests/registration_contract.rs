@@ -2645,6 +2645,10 @@ fn public_methods_keep_every_owner_and_reject_a_bad_registry_before_writing() {
             "projects collection missing",
         ),
         (
+            br#"{"projects":[],"scripts":[{"actions":{"x":{"operation":"x"}}}]}"#.as_slice(),
+            "owner missing",
+        ),
+        (
             br#"{"projects":[],"scripts":[{"id":"s","actions":{"x":{"operation":"x"}}}]}"#
                 .as_slice(),
             "tool missing",
@@ -5076,8 +5080,63 @@ fn migration_uses_the_observed_tool_for_the_selected_script() {
         } else {
             let (_, _, view) = result.unwrap();
             assert_eq!(view["conversion"]["tool"]["version"]["stdout"], probe);
+            assert_eq!(
+                view["conversion"]["input"]["schema"],
+                "chrono-historical-decode/v2"
+            );
+            assert_eq!(
+                view["conversion"]["input"]["original"],
+                serde_json::to_value(&raw).unwrap()
+            );
+            assert!(view["conversion"]["input"].get("profile_bytes").is_none());
         }
     }
+    fs::write(state.join("migration-probe"), "sh 4.2.1\n").unwrap();
+    let interpret = |candidate| {
+        chrono_judge_registration::interpret(
+            host.root(),
+            &host.base,
+            &host.candidate,
+            support::CONFIG,
+            raw.clone(),
+            candidate,
+            &Default::default(),
+        )
+    };
+    let mut duplicate = docs.clone();
+    let profiles = duplicate.get_mut(support::WORKFLOW).unwrap()["historical_profiles"]
+        .as_array_mut()
+        .unwrap();
+    let mut other = profiles[0].clone();
+    other["id"] = json!("also-matches");
+    profiles.push(other);
+    assert_eq!(
+        interpret(duplicate).err().unwrap(),
+        "E_MIGRATION_PROFILE: missing/ambiguous historical profile"
+    );
+    let mut wrong_pair = docs.clone();
+    wrong_pair.get_mut(support::WORKFLOW).unwrap()["historical_profiles"][0]["test"] = json!("s");
+    assert_eq!(
+        interpret(wrong_pair).err().unwrap(),
+        "E_TEST_PAIR: migration script"
+    );
+    let mut mismatch = docs.clone();
+    mismatch.get_mut(support::WORKFLOW).unwrap()["historical_profiles"][0]["mappings"] =
+        json!([{"from":"old","to":"new"}]);
+    assert_eq!(
+        interpret(mismatch).err().unwrap(),
+        "E_MIGRATION: mapping mismatch"
+    );
+    let mut wrong_version = docs.clone();
+    wrong_version.get_mut(support::WORKFLOW).unwrap()["historical_profiles"][0]["from_versions"]
+        ["filemap"] = json!(2);
+    let (_, _, direct) = interpret(wrong_version).unwrap();
+    assert!(direct["conversion"].is_null());
+    fs::write(host.root().join("s.sh"), "changed after the snapshot").unwrap();
+    assert_eq!(
+        interpret(docs).err().unwrap(),
+        "E_MIGRATION: decoder differs from fixed candidate"
+    );
 }
 
 #[cfg(not(verus_keep_ghost))]
