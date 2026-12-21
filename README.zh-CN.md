@@ -131,7 +131,7 @@ chrono-judge-registration test-owners < .chrono-harness/projects.json
 
 历史基线采集可调用 `baseline-capture-plan-v1`。调用方在 `capture` 中传入固定基线的采集请求，在 `release_toolchains` 中传入已核验发行归档的物理绝对目录。v5 传入经核验的 sysroot 目录本身。旧格式在目录下按完整 Rust 工具链名存放文件。登记器从基线配置核对本机平台、编译器声明、启动文件和后端摘要，再逐项核对所选 sysroot 成员的长度与 SHA-256。候选端继续使用 `capture-plan-v1` 实测编译器。
 
-使用平台选择器的 v5 macOS 配置可在 `present` 文件上登记 `sdk_alias`。登记平台与 SDK 名称（如 `MacOSX15.5.sdk`），`location`、`resolved` 和有序 `links[].path` 均相对于所选 SDK 的父目录，包含 SDK 名称。每个链接的 `target` 是同级名称。完整绝对路径的既有声明仍按其指定位置核验。`capture-plan-v1` 依据同一份 `inherited_environment`，用系统 `xcrun` 查找实际的 macOS SDK，核对选择结果及每级路径，只在 SDK 根和文件终点接纳登记的同级跳转。把相对路径展开到本轮所选的实际安装后，在 `sdk_aliases` 按输入 ID 返回 `{alias, sha256, length}`。登记核对 v3 blob 的别名与固定配置、平台一致，并重读 blob 验证摘要和长度。现役必需输入还重新核对 SDK 查找、路径链和最终文件字节。
+使用平台选择器的 v5 macOS 配置可在 `present` 文件上登记 `sdk_alias`。登记平台与 SDK 名称（如 `MacOSX15.5.sdk`），相对声明中，仅当 `location`、`resolved` 或有序 `links[].path` 的首组件完整等于 `sdk_root` 时，才把该组件替换为本次 `xcrun` 所选的实际根。同级路径仍相对实际根的父目录展开，历史声明继续核对 SDK 名称。每个链接的 `target` 是同级名称。完整绝对路径的既有声明仍按其指定位置核验。`capture-plan-v1` 依据同一份 `inherited_environment`，用系统 `xcrun` 查找实际的 macOS SDK，核对选择结果及每级路径，只在 SDK 根和文件终点接纳登记的同级跳转。把相对路径展开到本轮所选的实际安装后，在 `sdk_aliases` 按输入 ID 返回 `{alias, sha256, length}`。登记核对 v3 blob 的别名与固定配置、平台一致，并重读 blob 验证摘要和长度。现役必需输入还重新核对 SDK 查找、路径链和最终文件字节。
 
 同一 macOS 配置的 `present` 输入可用 `xcrun_tool: true`、`location: "clang"` 或 `"ld"` 登记 Xcode 工具。`capture-plan-v1` 以该次有效的 `DEVELOPER_DIR`、`SDKROOT` 运行系统 xcrun 的 `--no-cache --sdk macosx --find` 查询，记录返回文件的摘要，并在 `installed_paths` 返回实际路径。
 

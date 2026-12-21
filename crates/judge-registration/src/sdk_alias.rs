@@ -44,6 +44,14 @@ fn sdk_platform(platform:&str,selected:Option<&str>) -> (ok:bool)
     ensures ok==(selected matches Some(s) && s@==platform@),
 { selected==Some(platform) }
 
+/// The first component names the logical root only for current relative declarations.
+fn sdk_member<'a>(current:bool, declared:&str, first:&str, suffix:&'a str)
+    -> (member:Option<&'a str>)
+    ensures member == if current && declared@ == first@ {Some(suffix)} else {None},
+{
+    if current && declared == first {Some(suffix)} else {None}
+}
+
 fn walk_input(valid:bool,root:bool,within:bool) -> (ok:bool)
     ensures ok==(valid && !root && within),
 { valid && !root && within }
@@ -272,8 +280,16 @@ mod native {
             Ok(super::observed_root(alias, absolute)?)
         }
 
-        // verus-boundary 4211a3db9d56eb8b0c91b4b9287e8d71c95b42f1471c8fa5a2d62b3ae23b039b Expand OS paths against the selected parent under select_root and require_sdk.
-        fn at_root(self, location: &str, selected: &str) -> Result<(Self, String), String> {
+        // verus-boundary 0b6c7c11e4a13740718dc1028b826af1a5338bdfb64b011dc3c16d4351603f7d Supply OS path components to sdk_member and expand relative SDK paths under select_root.
+        fn at_root(
+            self,
+            location: &str,
+            selected: &str,
+            current: bool,
+        ) -> Result<(Self, String), String> {
+            super::require_sdk((), absolute(selected) && selected.ends_with(".sdk"), || {
+                format!("invalid selected SDK: {selected}")
+            })?;
             let is_absolute = self.sdk_root.starts_with('/');
             let (alias, location) = super::select_root(
                 (self, location.to_owned()),
@@ -282,7 +298,15 @@ mod native {
                     let parent = Path::new(selected)
                         .parent()
                         .ok_or("missing selected SDK parent")?;
-                    let expand = |path: &str| parent.join(path).to_string_lossy().into_owned();
+                    let declared = alias.sdk_root.clone();
+                    let expand = |path: &str| {
+                        let (first, suffix) = path.split_once('/').unwrap_or((path, ""));
+                        match super::sdk_member(current, &declared, first, suffix) {
+                            Some("") => selected.to_owned(),
+                            Some(member) => format!("{selected}/{member}"),
+                            None => parent.join(path).to_string_lossy().into_owned(),
+                        }
+                    };
                     alias.sdk_root = expand(&alias.sdk_root);
                     alias.resolved = expand(&alias.resolved);
                     for link in &mut alias.links {
@@ -300,15 +324,20 @@ mod native {
             Ok((alias, location))
         }
 
-        // verus-boundary a4a0a09b2ea4ad3114237c6c9dc8ada8c33ef8b4ef749bf0689ad589246fbd03 Rebase the checked declaration and compare its serialized JSON with the supplied observation.
+        // verus-boundary 567f402638320e7f44821242a557add40e99ddb38d2a49f250b2cd578c5c4709 Rebase the checked declaration and compare its serialized JSON with the supplied observation.
         pub(crate) fn matches_observation(
             declared: &Value,
             location: &str,
             observed: &Value,
+            current: bool,
         ) -> Result<bool, String> {
             let selected = Self::observation(observed)?;
-            let (expected, _) =
-                Self::declaration(declared, location)?.at_root(location, &selected.sdk_root)?;
+            let (expected, actual_location) = Self::declaration(declared, location)?.at_root(
+                location,
+                &selected.sdk_root,
+                current,
+            )?;
+            expected.walk(&actual_location, |_, _, _| Ok(()))?;
             Ok(serde_json::json!(expected) == *observed)
         }
 
@@ -432,7 +461,7 @@ mod native {
     pub(crate) struct SdkLookup(Option<String>);
 
     impl SdkLookup {
-        // verus-boundary 9ccaea3c8498977eca57f5d6e0c8aff98902a832c2450f88069a8ac6443b0926 Read native file identity between alias walks, using cached_sdk and recheck_sdk for selection and digest admission.
+        // verus-boundary c5399efe85c2912bae9ca3fd21fab098869e3d3a7b8aa20064781acd8b8ab972 Read native file identity between alias walks, using cached_sdk and recheck_sdk for selection and digest admission.
         pub(crate) fn observe(
             &mut self,
             root: &Path,
@@ -447,7 +476,8 @@ mod native {
                 alias.bind_platform(Some(&platform))?;
                 super::cached_sdk(&mut self.0, || selected_sdk(root, config, environment))?;
                 let selected = self.0.as_deref().unwrap();
-                let (alias, location) = alias.at_root(location, selected)?;
+                let (alias, location) =
+                    alias.at_root(location, selected, config["schema_version"] == 5)?;
                 let path = alias.resolve(&location)?;
                 let (digest, length) = inputs::observe_file(&path)?
                     .ok_or_else(|| format!("missing SDK input: {}", path.display()))?;
