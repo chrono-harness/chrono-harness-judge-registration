@@ -3160,6 +3160,36 @@ fn freeze_reads_only_needed_endpoints_once_and_stops_at_the_first_failure() {
         panic!("removed target")
     });
     assert!(removed.unwrap_err().contains("frozen declaration removed"));
+
+    let thaw = json!({"contract_freeze":[{"path":"api","thaw":{"reason":"v2","impact":"client"}}]});
+    check(&thaw, &thaw, "old", "new", |_| panic!("unchanged thaw")).unwrap();
+    let mut changed = thaw.clone();
+    changed["contract_freeze"][0]["thaw"]["reason"] = json!("v3");
+    assert_eq!(
+        check(&thaw, &changed, "old", "new", |_| panic!("changed thaw")).unwrap_err(),
+        "api None: thaw needs a frozen baseline"
+    );
+    let invalid = json!({"contract_freeze":[
+        {"path":"api"},
+        {"path":"api","requirement":" ","thaw":null}
+    ]});
+    assert_eq!(
+        check(&invalid, &policy, "old", "new", |_| panic!(
+            "invalid declaration"
+        ))
+        .unwrap_err(),
+        "contract_freeze/1: expected nonblank text"
+    );
+
+    // Even a cache hit for the tree must validate the next target's own entry.
+    let pair = json!({"contract_freeze":[{"path":"a"},{"path":"b"}]});
+    let mut reads = Vec::new();
+    let missing = check(&pair, &pair, "old", "new", |op| {
+        reads.push(op);
+        Ok(json!({"a":{"kind":"blob","mode":"100644","oid":"a".repeat(40)}}))
+    });
+    assert_eq!(missing.unwrap_err(), "b : b: missing regular file");
+    assert_eq!(reads, both[..2]);
 }
 
 #[test]
@@ -3223,6 +3253,24 @@ fn freeze_compares_the_selected_spec_contract_by_identity() {
             "{message}"
         );
     }
+    let mut two_errors = next.clone();
+    two_errors["requirements"][1]["acceptance"] = json!(["ok", " "]);
+    two_errors["requirements"][1]["requires"] = json!(null);
+    assert_eq!(
+        run(&two_errors).unwrap_err(),
+        "spec/catalog.json p/read: expected nonblank text"
+    );
+    two_errors["requirements"][1]["acceptance"] = json!(["ok"]);
+    two_errors["requirements"][1]["requires"] = json!(["valid", " "]);
+    assert_eq!(
+        run(&two_errors).unwrap_err(),
+        "spec/catalog.json p/read: expected nonblank text"
+    );
+    two_errors["requirements"][0]["id"] = json!("p/read");
+    assert_eq!(
+        run(&two_errors).unwrap_err(),
+        "spec/catalog.json p/read: duplicate requirement"
+    );
     next["requirements"][0]["id"] = json!("p/read");
     assert!(run(&next).unwrap_err().contains("duplicate"));
     next["requirements"] = json!([]);
