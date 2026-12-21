@@ -69,16 +69,17 @@ fn invalid_registration_cannot_be_interpreted_as_empty_impact() {
 
 #[test]
 fn endpoints_distinguish_absent_conflicting_and_invalid_claims() {
-    let base = values();
+    let mut base = values();
+    script_pair(&mut base, "st");
     let mut current = base.clone();
     let fm = current.get_mut(FM).unwrap();
     fm["schema_version"] = json!(2);
     fm["execution_plans"] = json!({});
     fm["execution_scheduling"] = json!({
         "max_running":2, "resources":["shared"], "claims":{
-            "writer":{"resources":["shared"],"outputs":[]},
-            "other":{"resources":[],"outputs":[]},
-            "reader":{"resources":["shared"],"outputs":[]}
+            "execute.p":{"resources":["shared"],"outputs":[]},
+            "script.s":{"resources":[],"outputs":[]},
+            "execute.t":{"resources":["shared"],"outputs":[]}
         }
     });
     let out = fixed(&base, &current).unwrap();
@@ -86,8 +87,18 @@ fn endpoints_distinguish_absent_conflicting_and_invalid_claims() {
     assert_eq!(
         out["candidate"]["claim_conflicts"],
         json!({
-            "other":["other"], "reader":["reader","writer"], "writer":["reader","writer"]
+            "script.s":["script.s"],
+            "execute.p":["execute.p","execute.t"],
+            "execute.t":["execute.p","execute.t"]
         })
+    );
+    let mut unknown = current.clone();
+    unknown.get_mut(FM).unwrap()["execution_scheduling"]["claims"]["other"] =
+        json!({"resources":[],"outputs":[]});
+    let missing = fixed(&base, &unknown).unwrap_err();
+    assert!(
+        missing.contains("unknown or ambiguous operation other"),
+        "{missing}"
     );
     current.get_mut(FM).unwrap()["execution_scheduling"]["max_running"] = json!(0);
     let failure = fixed(&base, &current).unwrap_err();
