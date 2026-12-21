@@ -4092,6 +4092,71 @@ fn binding_query() -> Value {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn graph_preflight_precedes_bindings_and_scoped_rows_keep_their_positions() {
+    let run = |q: &Value| chrono_judge_registration::criterion_bindings(q.to_string().as_bytes());
+    let mut q = binding_query();
+    q["tree"]["../invalid"] = json!("100644");
+    q["tree"].as_object_mut().unwrap().remove("links.json");
+    q["tree"][".chrono-harness/filemap.unlisted.json"] = json!("100644");
+    q["documents"]["links.json"] = json!({});
+    assert!(run(&q).unwrap_err().starts_with("tree: "));
+    q["tree"].as_object_mut().unwrap().remove("../invalid");
+    assert_eq!(
+        run(&q).unwrap_err(),
+        "links.json: missing regular registry document in tree"
+    );
+    q["tree"]["links.json"] = json!("100755");
+    assert_eq!(
+        run(&q).unwrap_err(),
+        ".chrono-harness/filemap.unlisted.json: missing FILEMAP fragment"
+    );
+    q["tree"]
+        .as_object_mut()
+        .unwrap()
+        .remove(".chrono-harness/filemap.unlisted.json");
+    assert_eq!(run(&q).unwrap_err(), "links.json: expected binding array");
+
+    let mut q = scoped_query('c');
+    q["documents"]["links.json"][2]["owner"] = json!("bad:owner");
+    q["documents"]["links.json"][4]["owner"] = json!("bad:owner");
+    let out = run(&q).unwrap();
+    let gaps = out["coverage"]["gaps"][q["criteria"][0].as_str().unwrap()]
+        .as_array()
+        .unwrap();
+    assert_eq!(gaps.len(), 2);
+    assert!(
+        gaps[0]
+            .as_str()
+            .unwrap()
+            .starts_with("links.json#/2: owner")
+    );
+    assert!(
+        gaps[1]
+            .as_str()
+            .unwrap()
+            .starts_with("links.json#/4: owner")
+    );
+    let sources: Vec<_> = out["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            "links.json#/0",
+            "links.json#/1",
+            "links.json#/3",
+            "links.json#/5"
+        ]
+    );
+    q.as_object_mut().unwrap().remove("criteria");
+    assert_eq!(run(&q).unwrap_err(), gaps[0]);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn trace_contract_belongs_only_to_a_declared_source_edge() {
     let query = |index: usize, trace: serde_json::Value| {
         let mut q = binding_query();
