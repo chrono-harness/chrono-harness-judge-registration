@@ -520,8 +520,8 @@ fn check_action<T,A,C>(fields: std::result::Result<T, String>, operation: Option
     },
 {
     fields?;
-    required_string(tool)?;
     required_string(operation)?;
+    required_string(tool)?;
     arguments()?;
     contract()
 }
