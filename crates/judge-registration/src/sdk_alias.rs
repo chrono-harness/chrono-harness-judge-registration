@@ -14,6 +14,14 @@ fn sdk_header(portable:bool, nested:bool, platform:&str, root:bool, suffix:bool,
         && root && suffix && resolved && links>0
 }
 
+fn sdk_path<N: FnOnce() -> bool, A: FnOnce() -> bool>(portable: bool, normal: N, absolute: A)
+    -> (ok: bool)
+    requires normal.requires(()), absolute.requires(()),
+    ensures if portable { normal.ensures((), ok) } else { absolute.ensures((), ok) },
+{
+    if portable { normal() } else { absolute() }
+}
+
 fn sdk_link(path:bool,target:bool,nested:bool) -> (ok:bool)
     ensures ok==(path && target && !nested),
 { path && target && !nested }
@@ -50,6 +58,27 @@ fn sdk_hop(repeated:bool,terminal:bool,root:bool,sibling:Option<bool>) -> (out:R
         if !sdk_alias_at_component(terminal,root,sdk) {return Err("invalid SDK directory alias");}
     }
     Ok(())
+}
+
+// A failed hop must not trigger filesystem inspection or return a link to follow.
+fn checked_hop<T: Copy, E, C>(link: Option<T>, allowed: Result<(), &'static str>, fail: E, inspect: C)
+    -> (out: Result<Option<T>, String>)
+    where E: FnOnce(&'static str) -> String, C: FnOnce(Option<T>) -> Result<(), String>,
+    requires forall|s:&'static str| #[trigger] fail.requires((s,)), inspect.requires((link,)),
+    ensures match allowed {
+        Err(s) => out matches Err(e) && fail.ensures((s,), e),
+        Ok(()) => match out {
+            Err(e) => inspect.ensures((link,), Err(e)),
+            Ok(selected) => selected == link && exists|r:Result<(),String>|
+                r.is_ok() && #[trigger] inspect.ensures((link,), r),
+        },
+    },
+{
+    if let Err(reason) = allowed { return Err(fail(reason)); }
+    let observed = inspect(link);
+    assert(inspect.ensures((link,), observed));
+    observed?;
+    Ok(link)
 }
 
 fn update_root<T,F:FnOnce()->T>(root:&mut T,terminal:bool,update:F)
@@ -205,13 +234,14 @@ mod native {
     }
 
     impl SdkAlias {
-        // verus-boundary 1c9cc00a7837e53674a90f8f894f68a4f9147314621022519565f6de06f152f4 Decode platform and path fields and supply link observations to sdk_header, first_bad_link and sdk_link.
+        // verus-boundary 000db46e1e3255992d3b90f21af634f8fe5294995eacc78f28b9451ececd151f Decode SDK fields and literal path observations for sdk_path, sdk_header and declared_links.
         pub(crate) fn parse(value: &Value) -> Result<Self, String> {
             let alias: Self = serde_json::from_value(value.clone())
                 .map_err(|e| format!("invalid SDK alias declaration: {e}"))?;
             let portable = !alias.sdk_root.starts_with('/');
-            let valid_path = if portable { normal } else { absolute };
-            if !super::sdk_header(
+            let valid_path =
+                |path: &str| super::sdk_path(portable, || normal(path), || absolute(path));
+            let header = super::sdk_header(
                 portable,
                 alias.sdk_root.contains('/'),
                 &alias.platform,
@@ -219,20 +249,19 @@ mod native {
                 alias.sdk_root.ends_with(".sdk"),
                 valid_path(&alias.resolved),
                 alias.links.len(),
-            ) || crate::system_alias::first_bad_link(&alias.links, |link| {
-                super::sdk_link(
-                    valid_path(&link.path),
-                    normal(&link.target),
-                    link.target.contains('/'),
-                )
-            })
-            .is_some()
-            {
-                return Err(format!(
-                    "invalid SDK alias declaration at {}",
-                    alias.sdk_root
-                ));
-            }
+            );
+            crate::system_alias::declared_links(
+                header,
+                &alias.links,
+                |link| {
+                    super::sdk_link(
+                        valid_path(&link.path),
+                        normal(&link.target),
+                        link.target.contains('/'),
+                    )
+                },
+                |_| format!("invalid SDK alias declaration at {}", alias.sdk_root),
+            )?;
             Ok(alias)
         }
 
@@ -303,7 +332,7 @@ mod native {
         }
 
         // Apply only the declared sibling hops, at the selected SDK root or the terminal file.
-        // verus-boundary f4ddb843f8c4454f877c4859d8bc3518db286f028826a8ae8382c12a315b4596 Iterate native components, ordered link paths and visited set for walk_input, sdk_hop, update_root and finish_walk.
+        // verus-boundary de3a80e868fcf5dfe26ce6631ecb4749a75ad64334b86bb55406b9965a74df2e Supply OS components, visited paths and native checks to next_link, sdk_hop, checked_hop, update_root and finish_walk.
         fn walk(
             &self,
             location: &str,
@@ -311,19 +340,17 @@ mod native {
         ) -> Result<PathBuf, String> {
             let logical = Path::new(location);
             let mut sdk_root = PathBuf::from(&self.sdk_root);
-            let valid_path = if self.sdk_root.starts_with('/') {
-                absolute
-            } else {
-                normal
-            };
-            if !super::walk_input(
-                valid_path(location),
-                logical == sdk_root,
-                logical.starts_with(&sdk_root),
-            ) {
-                return Err(format!("SDK input outside selected SDK: {location}"));
-            }
-            let mut links = self.links.iter().peekable();
+            let valid = super::sdk_path(
+                !self.sdk_root.starts_with('/'),
+                || normal(location),
+                || absolute(location),
+            );
+            super::require_sdk(
+                (),
+                super::walk_input(valid, logical == sdk_root, logical.starts_with(&sdk_root)),
+                || format!("SDK input outside selected SDK: {location}"),
+            )?;
+            let mut links = self.links.as_slice();
             let mut visited = BTreeSet::new();
             let mut components = logical.components().peekable();
             let mut path = PathBuf::new();
@@ -331,16 +358,24 @@ mod native {
                 path.push(component);
                 let terminal = components.peek().is_none();
                 loop {
-                    let link = links.next_if(|link| Path::new(&link.path) == path);
-                    super::sdk_hop(
+                    let (link, remaining) =
+                        crate::system_alias::next_link(links, |link| Path::new(&link.path) == path);
+                    let allowed = super::sdk_hop(
                         visited.contains(&path),
                         terminal,
                         path == sdk_root,
                         link.map(|l| l.target.ends_with(".sdk")),
-                    )
-                    .map_err(|reason| format!("{reason}: {}", path.display()))?;
-                    check(&path, link.map(|link| link.target.as_str()), terminal)?;
-                    let Some(link) = link else { break };
+                    );
+                    let Some(link) = super::checked_hop(
+                        link,
+                        allowed,
+                        |reason| format!("{reason}: {}", path.display()),
+                        |selected| check(&path, selected.map(|l| l.target.as_str()), terminal),
+                    )?
+                    else {
+                        break;
+                    };
+                    links = remaining;
                     visited.insert(path.clone());
                     path.set_file_name(&link.target);
                     super::update_root(&mut sdk_root, terminal, || path.clone());
@@ -349,7 +384,7 @@ mod native {
             let exact = path == Path::new(&self.resolved);
             super::finish_walk(
                 (),
-                links.next(),
+                links.first(),
                 exact,
                 |link| format!("unobserved SDK alias: {}", link.path),
                 || {

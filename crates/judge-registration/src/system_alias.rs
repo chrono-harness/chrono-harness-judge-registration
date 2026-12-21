@@ -69,7 +69,7 @@ fn target_part(part: &str, relative: bool) -> (ok: bool)
     part == ".." || (part != "" && part != "." && relative)
 }
 
-pub(crate) fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
+fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
     where F: Fn(&T) -> bool,
     requires forall|i: int| 0 <= i < links.len() ==> #[trigger] check.requires((&links[i],)),
     ensures match bad {
@@ -92,6 +92,53 @@ pub(crate) fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
     None
 }
 
+fn system_link<F: Fn(&&str) -> bool>(absolute: bool, parts: &[&str], check: F) -> (ok: bool)
+    requires forall|r:&&str| #[trigger] check.requires((r,)),
+    ensures if ok {
+        absolute && forall|i:int| 0 <= i < parts.len() ==> #[trigger] check.ensures((&parts[i],), true)
+    } else {
+        !absolute || exists|i:int| 0 <= i < parts.len() && #[trigger] check.ensures((&parts[i],), false)
+    },
+{
+    absolute && first_bad_link(parts, check).is_none()
+}
+
+pub(crate) fn declared_links<T, F, E>(valid: bool, links: &[T], check: F, invalid: E)
+    -> (out: Result<(), String>)
+    where F: Fn(&T) -> bool, E: FnOnce(Option<&T>) -> String,
+    requires forall|r:&T| #[trigger] check.requires((r,)),
+        forall|r:Option<&T>| #[trigger] invalid.requires((r,)),
+    ensures if !valid { out matches Err(e) && invalid.ensures((None,), e) }
+        else { match out {
+            Ok(()) => forall|i:int| 0 <= i < links.len() ==> #[trigger] check.ensures((&links[i],), true),
+            Err(e) => exists|i:int| 0 <= i < links.len() && #[trigger] check.ensures((&links[i],), false)
+                && invalid.ensures((Some(&links[i]),), e)
+                && forall|j:int| 0 <= j < i ==> #[trigger] check.ensures((&links[j],), true),
+        } },
+{
+    if !valid { return Err(invalid(None)); }
+    match first_bad_link(links, check) {
+        Some(link) => Err(invalid(Some(link))),
+        None => Ok(()),
+    }
+}
+
+// A later declaration cannot stand in for the next expected link.
+pub(crate) fn next_link<T, F: FnOnce(&T) -> bool>(links: &[T], same: F)
+    -> (out: (Option<&T>, &[T]))
+    requires links.len() > 0 ==> same.requires((&links[0],)),
+    ensures if links.len() == 0 { out == (None, links) } else {
+        (same.ensures((&links[0],), false) && out == (None, links))
+        || (same.ensures((&links[0],), true) && out.0 == Some(&links[0])
+            && out.1@ == links@.skip(1))
+    },
+{
+    if let Some((head, tail)) = links.split_first() {
+        if same(head) { return (Some(head), tail); }
+    }
+    (None, links)
+}
+
 fn target_matches(bytes: &[u8], expected: &[u8]) -> (same: bool)
     ensures same == (bytes@ == expected@),
 {
@@ -100,10 +147,52 @@ fn target_matches(bytes: &[u8], expected: &[u8]) -> (same: bool)
     super::verified_path_components::has_byte_prefix(bytes, expected)
 }
 
-fn endpoint(remaining: bool, exact: bool) -> (ok: bool)
-    ensures ok == (!remaining && exact),
+fn check_target<F: FnOnce() -> String>(actual: &[u8], expected: &[u8], changed: F)
+    -> (out: Result<(), String>)
+    requires changed.requires(()),
+    ensures if actual@ == expected@ { out == Ok(()) }
+        else { out matches Err(e) && changed.ensures((), e) },
 {
-    !remaining && exact
+    if target_matches(actual, expected) { Ok(()) } else { Err(changed()) }
+}
+
+// Pop from the end. All components of a link target precede the pending suffix.
+fn push_target<'a>(pending: &mut Vec<&'a str>, parts: &[&'a str])
+    ensures
+        final(pending)@.len() == old(pending)@.len() + parts.len(),
+        forall|i:int| 0 <= i < old(pending)@.len() ==>
+            #[trigger] final(pending)@[i] == old(pending)@[i],
+        forall|i:int| 0 <= i < parts.len() ==>
+            #[trigger] final(pending)@[old(pending)@.len() + i] == parts[parts.len()-1-i],
+{
+    for i in 0..parts.len()
+        invariant
+            pending@.len() == old(pending)@.len() + i,
+            forall|j:int| 0 <= j < old(pending)@.len() ==>
+                #[trigger] pending@[j] == old(pending)@[j],
+            forall|j:int| 0 <= j < i ==>
+                #[trigger] pending@[old(pending)@.len() + j] == parts[parts.len()-1-j],
+    {
+        pending.push(parts[parts.len() - 1 - i]);
+    }
+}
+
+fn require_path<F: FnOnce() -> String>(absolute: bool, invalid: F) -> (out: Result<(), String>)
+    requires invalid.requires(()),
+    ensures if absolute { out == Ok(()) } else { out matches Err(e) && invalid.ensures((), e) },
+{
+    if !absolute { return Err(invalid()); }
+    Ok(())
+}
+
+fn endpoint<P, F: FnOnce() -> String>(path: P, remaining: bool, exact: bool, mismatch: F)
+    -> (out: Result<P, String>)
+    requires mismatch.requires(()),
+    ensures if !remaining && exact { out == Ok(path) }
+        else { out matches Err(e) && mismatch.ensures((), e) },
+{
+    if remaining || !exact { return Err(mismatch()); }
+    Ok(path)
 }
 
 spec fn matches_identity(identity: (String, u64), expected: Option<Option<&str>>, length: Option<u64>) -> bool {
@@ -154,7 +243,6 @@ mod native {
     use serde::Deserialize;
     use serde_json::Value;
     use std::{
-        collections::VecDeque,
         fs,
         path::{Path, PathBuf},
     };
@@ -181,45 +269,52 @@ mod native {
     }
 
     impl SystemAlias {
-        // verus-boundary ec08ab751b3be99d04cec9912a783d556752a3396e678b0a25a39c04e77d351b Deserialize ordered links and split native paths. valid_header, first_bad_link, literal_path and target_part decide admission and first failure.
+        // verus-boundary 382a362807874033428453c7964c9023d144849f5a7f3e74d9eb884deb4cc062 Decode JSON and split paths for valid_header, declared_links, system_link and target_part.
         pub(crate) fn parse(value: &Value, platform: Option<&str>) -> Result<Self, String> {
             let alias: Self = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-            if !super::valid_header(
+            let header = super::valid_header(
                 &alias.platform,
                 platform,
                 absolute(&alias.resolved),
                 alias.links.len(),
-            ) {
-                return Err("invalid Linux system alias platform, endpoint or link count".into());
-            }
-            if let Some(link) = super::first_bad_link(&alias.links, |link| {
-                let target = link.target.strip_prefix('/').unwrap_or(&link.target);
-                absolute(&link.path)
-                    && target
-                        .split('/')
-                        .all(|part| super::target_part(part, schema::relative_path(part).is_ok()))
-            }) {
-                return Err(format!("invalid Linux system link: {}", link.path));
-            }
+            );
+            super::declared_links(
+                header,
+                &alias.links,
+                |link| {
+                    let target = link.target.strip_prefix('/').unwrap_or(&link.target);
+                    super::system_link(
+                        absolute(&link.path),
+                        &target.split('/').collect::<Vec<_>>(),
+                        |part| super::target_part(part, schema::relative_path(part).is_ok()),
+                    )
+                },
+                |link| match link {
+                    None => "invalid Linux system alias platform, endpoint or link count".into(),
+                    Some(link) => format!("invalid Linux system link: {}", link.path),
+                },
+            )?;
             Ok(alias)
         }
 
-        // verus-boundary a2f1bdb1b70611bbf553dba1af212b400ff4d2fae4b4e84f4d30adc5c85e540f Feed OS components, metadata, read_link bytes and endpoint paths to parent_component, observe_node, expand_target and endpoint.
+        // verus-boundary 6bbba715e0187b3c646a6cc4ac0b2f0802836ef53d9146df6d978973b35cbba7 Supply paths, metadata and link bytes to require_path, next_link, observe_node, check_target, expand_target, push_target and endpoint.
         pub(crate) fn walk(&self, location: &str, observe: bool) -> Result<PathBuf, String> {
-            if !absolute(location) {
-                return Err(format!("invalid Linux system input: {location}"));
-            }
+            super::require_path(absolute(location), || {
+                format!("invalid Linux system input: {location}")
+            })?;
             let mut path = PathBuf::from("/");
-            let mut parts: VecDeque<_> = location[1..].split('/').collect();
-            let mut links = self.links.iter().peekable();
-            while let Some(part) = parts.pop_front() {
+            let mut components: Vec<_> = location[1..].split('/').collect();
+            let mut parts = Vec::new();
+            super::push_target(&mut parts, &components);
+            let mut links = self.links.as_slice();
+            while let Some(part) = parts.pop() {
                 if super::parent_component(part, || path.pop())
                     .map_err(|()| format!("system link target goes above root: {location}"))?
                 {
                     continue;
                 }
                 path.push(part);
-                let link = links.next_if(|link| Path::new(&link.path) == path);
+                let (link, remaining) = super::next_link(links, |l| Path::new(&l.path) == path);
                 super::observe_node(
                     observe,
                     link,
@@ -232,13 +327,11 @@ mod native {
                     |link| {
                         let target =
                             fs::read_link(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                        if !super::target_matches(
+                        super::check_target(
                             target.as_os_str().as_encoded_bytes(),
                             link.target.as_bytes(),
-                        ) {
-                            return Err(format!("system link target changed: {}", path.display()));
-                        }
-                        Ok(())
+                            || format!("system link target changed: {}", path.display()),
+                        )
                     },
                     || {
                         format!(
@@ -247,6 +340,7 @@ mod native {
                         )
                     },
                 )?;
+                links = remaining;
                 if let Some(link) = link {
                     let (next, target) = super::expand_target(
                         path,
@@ -259,17 +353,15 @@ mod native {
                         },
                     );
                     path = next;
-                    for component in target.split('/').rev() {
-                        parts.push_front(component);
-                    }
+                    components.clear();
+                    components.extend(target.split('/'));
+                    super::push_target(&mut parts, &components);
                 }
             }
-            if !super::endpoint(links.next().is_some(), path == Path::new(&self.resolved)) {
-                return Err(format!(
-                    "system link chain differs from declared endpoint: {location}"
-                ));
-            }
-            Ok(path)
+            let exact = path == Path::new(&self.resolved);
+            super::endpoint(path, !links.is_empty(), exact, || {
+                format!("system link chain differs from declared endpoint: {location}")
+            })
         }
     }
 
