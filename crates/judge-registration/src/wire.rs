@@ -73,12 +73,13 @@ pub fn digest<T: Serialize>(value: &T) -> Result<String, String> {
     Ok(sha256(&canonical(value)?))
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq))]
+#[cfg_attr(not(verus_keep_ghost), serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields))]
 pub enum Scope {
     Unit { unit: String },
     Collect { manifest: String },
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
