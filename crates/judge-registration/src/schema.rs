@@ -102,6 +102,54 @@ fn transition_profile(version: Option<u64>, declared: bool) -> (ok: bool)
     ensures ok == (version == Some(3) && declared),
 { version == Some(3) && declared }
 
+fn schema_branch<T,Y:FnOnce()->T,N:FnOnce()->T>(enabled:bool, yes:Y, no:N) -> (out:T)
+    requires yes.requires(()), no.requires(()),
+    ensures if enabled { yes.ensures((),out) } else { no.ensures((),out) },
+{
+    if enabled { yes() } else { no() }
+}
+
+fn schema_field<T,F:FnOnce(T)->std::result::Result<(),String>>(value:Option<T>, check:F)
+    -> (out:std::result::Result<(),String>)
+    requires forall|v:T| #[trigger] check.requires((v,)),
+    ensures match value {
+        Some(v) => check.ensures((v,),out), None => out == Ok(()),
+    },
+{
+    match value { Some(v) => check(v), None => Ok(()) }
+}
+
+fn historical_selector(equal:bool) -> (out:std::result::Result<(), &'static str>)
+    ensures out == if equal { Err("historical version selector must describe a transition") } else { Ok(()) },
+{
+    if equal { return Err("historical version selector must describe a transition"); }
+    Ok(())
+}
+
+fn configured_edges(count:usize, rows:bool) -> (out:std::result::Result<(), &'static str>)
+    ensures out == if count > 0 { Ok(()) } else if rows {
+        Err("configuration edges require nonempty configurations")
+    } else { Err("configuration edges require nonempty edges") },
+{
+    if count > 0 { Ok(()) }
+    else if rows { Err("configuration edges require nonempty configurations") }
+    else { Err("configuration edges require nonempty edges") }
+}
+
+fn length_origin(length:bool, sysroot:bool, system:bool) -> (ok:bool)
+    ensures ok == (!length || sysroot || system),
+{ !length || sysroot || system }
+
+fn supported_pointer(bytes:&[u8]) -> (valid:bool)
+    ensures valid == (bytes.len() > 0 && bytes@[0] == 47),
+{ !bytes.is_empty() && bytes[0] == b'/' }
+
+fn allowed_credentials(current:bool, previous:bool) -> (fields:&'static [&'static str])
+    ensures fields@ == if current || previous { seq!["credential_environment"] } else { Seq::empty() },
+{
+    if current || previous { &["credential_environment"] } else { &[] }
+}
+
 fn valid_version(version: Option<u64>) -> (ok: bool)
     ensures ok == (version matches Some(n) && n > 0),
 { match version { Some(n) => n > 0, None => false } }
@@ -1232,7 +1280,7 @@ pub(crate) fn version_consumers(config: &Value, projects: &Value) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 69d93ca848065b469f01180b0312ede79960b33a81b070eb751698c09cb8b5d3 Read versioned JSON fields under config_features, check aliases with xcrun_input, system_input, sdk_input and sysroot_input, and call the registered validators.
+// verus-boundary e30d0650992a84836714c7d791a56a1148a975749a20df30f8287cd92e3b61e6 Read JSON objects, filesystem path components and installed declarations. Use config_features, schema_branch, ordered_rows and length_origin for versioned validation.
 pub fn config(v: &Value) -> Result {
     let mut fields = vec![
         "enforcement",
@@ -1248,79 +1296,113 @@ pub fn config(v: &Value) -> Result {
     ];
     let features = config_features(v["schema_version"].as_u64());
     let current = features.current;
-    if features.git {
+    crate::inputs::input_stage((), features.git, |()| {
         fields.push("facts_git");
-        if let Some(units) = v.get("execution_units") {
+        schema_field(v.get("execution_units"), |units| {
             fields.push("execution_units");
             validate_execution_units(units)?;
-        }
-    }
+            Ok(())
+        })?;
+        Ok(())
+    })?;
     common_versions(v, &fields, &[1, 2, 3, 4, 5])?;
     choice(&v["enforcement"], &["enabled", "not-implemented"])?;
-    if current {
-        object(&v["runner"], &["path"], &[]).map_err(|e| format!("#/runner: {e}"))?;
-    } else {
-        object(&v["runner"], &["path", "version", "sha256"], &[])?;
-        string(&v["runner"]["version"])?;
-        hash(&v["runner"]["sha256"])?;
-    }
+    schema_branch(
+        current,
+        || -> Result {
+            object(&v["runner"], &["path"], &[]).map_err(|e| format!("#/runner: {e}"))?;
+            Ok(())
+        },
+        || -> Result {
+            object(&v["runner"], &["path", "version", "sha256"], &[])?;
+            string(&v["runner"]["version"])?;
+            hash(&v["runner"]["sha256"])?;
+            Ok(())
+        },
+    )?;
     path(&v["runner"]["path"])?;
     let registries = object(
         &v["registries"],
         &["judges", "projects", "filemap", "workflow"],
         &[],
     )?;
-    let mut seen = BTreeSet::new();
-    for p in registries.values() {
-        path(p)?;
-        if !seen.insert(string(p)?) {
-            return Err("duplicate registry path".into());
-        }
-    }
-    if !current && !features.previous {
+    let seen = BTreeSet::new();
+    crate::transition::ordered_rows(
+        &registries.values().collect::<Vec<_>>(),
+        seen,
+        |&p, mut seen| {
+            path(p)?;
+            crate::inputs::admit_observation(seen.insert(string(p)?), || {
+                "duplicate registry path".into()
+            })?;
+            Ok(seen)
+        },
+    )?;
+    crate::inputs::input_stage((), !current && !features.previous, |()| {
         object(&v["canonical_check"], &["operation", "argv"], &[])?;
-    }
+        Ok(())
+    })?;
     choice(&v["canonical_check"]["operation"], &["validate.delta"])?;
     strings(&v["canonical_check"]["argv"])?;
     unique(&v["tools"], Some("id"))?;
-    for (index, t) in array(&v["tools"])?.iter().enumerate() {
-        let required = [
-            "id",
-            "program",
-            "resolution",
-            "version_argv",
-            "expected_version",
-        ];
-        if current {
-            object(t, &required[..4], &["version_requirements"])
-                .map_err(|e| format!("#/tools/{index}: {e}"))?;
-        } else if features.previous {
-            object(
-                t,
-                &required[..4],
-                &["expected_version", "version_requirements"],
+    crate::transition::ordered_rows(
+        &array(&v["tools"])?.iter().enumerate().collect::<Vec<_>>(),
+        (),
+        |&(index, t), ()| {
+            let required = [
+                "id",
+                "program",
+                "resolution",
+                "version_argv",
+                "expected_version",
+            ];
+            schema_branch(
+                current,
+                || -> Result {
+                    object(t, &required[..4], &["version_requirements"])
+                        .map_err(|e| format!("#/tools/{index}: {e}"))?;
+                    Ok(())
+                },
+                || {
+                    schema_branch(
+                        features.previous,
+                        || -> Result {
+                            object(
+                                t,
+                                &required[..4],
+                                &["expected_version", "version_requirements"],
+                            )?;
+                            Ok(())
+                        },
+                        || -> Result {
+                            object(t, &required, &[])?;
+                            Ok(())
+                        },
+                    )
+                },
             )?;
-        } else {
-            object(t, &required, &[])?;
-        }
-        string(&t["program"])?;
-        choice(&t["resolution"], &["PATH-once"])?;
-        strings(&t["version_argv"])?;
-        if !t["expected_version"].is_null() {
-            string(&t["expected_version"])?;
-        }
-        if let Some(requirements) = t.get("version_requirements") {
-            if !version_list(!t["expected_version"].is_null(), || {
-                Ok(array(requirements)?.len())
-            })? {
-                return Err(format!(
-                    "tool {} needs nonempty version_requirements without an exact pin",
-                    t["id"]
-                ));
-            }
-            validate_tool_version(requirements, &[], "")?;
-        }
-    }
+            string(&t["program"])?;
+            choice(&t["resolution"], &["PATH-once"])?;
+            strings(&t["version_argv"])?;
+            crate::inputs::input_stage((), !t["expected_version"].is_null(), |()| {
+                string(&t["expected_version"])?;
+                Ok(())
+            })?;
+            schema_field(t.get("version_requirements"), |requirements| {
+                if !version_list(!t["expected_version"].is_null(), || {
+                    Ok(array(requirements)?.len())
+                })? {
+                    return Err(format!(
+                        "tool {} needs nonempty version_requirements without an exact pin",
+                        t["id"]
+                    ));
+                }
+                validate_tool_version(requirements, &[], "")?;
+                Ok(())
+            })?;
+            Ok(())
+        },
+    )?;
     object(
         &v["protocol"],
         &["id", "timeout_seconds", "stdout_limit_bytes", "encoding"],
@@ -1329,136 +1411,171 @@ pub fn config(v: &Value) -> Result {
     choice(&v["protocol"]["id"], &[wire::PROTOCOL])?;
     choice(&v["protocol"]["encoding"], &["UTF-8"])?;
     protocol_limits(&v["protocol"])?;
-    for s in array(&v["semantic_fields"])? {
+    crate::transition::ordered_rows(array(&v["semantic_fields"])?, (), |s, ()| {
         object(s, &["path", "pointers", "on"], &[])?;
         path(&s["path"])?;
         strings(&s["pointers"])?;
         choice(&s["on"], &["add-modify-delete", "modify-delete-existing"])?;
-        for p in array(&s["pointers"])? {
-            if !string(p)?.starts_with('/') {
-                return Err("invalid semantic pointer".into());
-            }
-        }
-    }
+        crate::transition::ordered_rows(array(&s["pointers"])?, (), |p, ()| {
+            crate::inputs::admit_observation(supported_pointer(string(p)?.as_bytes()), || {
+                "invalid semantic pointer".into()
+            })?;
+            Ok(())
+        })?;
+        Ok(())
+    })?;
     unique(&v["artifacts"], Some("path"))?;
-    for a in array(&v["artifacts"])? {
+    crate::transition::ordered_rows(array(&v["artifacts"])?, (), |a, ()| {
         object(a, &["path", "owner", "kind", "tracked"], &[])?;
         let p = string(&a["path"])?;
         path(&Value::from(p.strip_suffix('/').unwrap_or(p)))?;
         string(&a["owner"])?;
         string(&a["kind"])?;
-        if a["tracked"] != false {
-            return Err("artifact tracked must be false".into());
-        }
-    }
+        crate::inputs::admit_observation(a["tracked"] == false, || {
+            "artifact tracked must be false".into()
+        })?;
+        Ok(())
+    })?;
     object(
         &v["environment"],
         &["inherit", "values", "inputs"],
-        if current || features.previous {
-            &["credential_environment"]
-        } else {
-            &[]
-        },
+        allowed_credentials(current, features.previous),
     )?;
     unique(&v["environment"]["inherit"], None)?;
-    for (k, val) in v["environment"]["values"]
+    let fixed = v["environment"]["values"]
         .as_object()
         .ok_or("environment values must be object")?
-    {
-        if !fixed_variable(k, k.contains(['=', '\0']), val.is_string()) {
-            return Err("invalid environment value".into());
-        }
-    }
+        .iter()
+        .collect::<Vec<_>>();
+    crate::transition::ordered_rows(&fixed, (), |&(k, val), ()| {
+        crate::inputs::admit_observation(
+            fixed_variable(k, k.contains(['=', '\0']), val.is_string()),
+            || "invalid environment value".into(),
+        )?;
+        Ok(())
+    })?;
     unique(&v["environment"]["inputs"], Some("id"))?;
-    for (index, i) in array(&v["environment"]["inputs"])?.iter().enumerate() {
-        if features.presence {
-            choice(&i["presence"], &["present", "absent"])?;
-            if i["presence"] == "absent" {
-                object(i, &["id", "location", "presence"], &[])
-                    .map_err(|e| format!("#/environment/inputs/{index}: {e}"))?;
-            } else {
-                let optional: &[&str] = if features.previous {
-                    &[
-                        "relative_to_tool",
-                        "relative_to_sysroot",
-                        "length",
-                        "sdk_alias",
-                        "xcrun_tool",
-                        "system_alias",
-                    ]
-                } else {
-                    &[]
-                };
-                if current {
-                    object(
-                        i,
-                        &["id", "location", "presence"],
-                        &[
-                            "relative_to_tool",
-                            "relative_to_sysroot",
-                            "sdk_alias",
-                            "xcrun_tool",
-                            "system_alias",
-                        ],
-                    )
-                    .map_err(|e| format!("#/environment/inputs/{index}: {e}"))?;
-                } else {
-                    object(i, &["id", "location", "presence", "sha256"], optional)?;
-                    hash(&i["sha256"])?;
-                }
-                if let Some(tool) = i.get("xcrun_tool") {
-                    if !xcrun_input(
-                        tool.as_bool(),
-                        i["location"].as_str(),
-                        i.get("relative_to_tool").is_some(),
-                        i.get("relative_to_sysroot").is_some(),
-                        i.get("sdk_alias").is_some(),
-                        i.get("system_alias").is_some(),
-                    ) {
-                        return Err("xcrun_tool requires an independently bound clang or ld".into());
-                    }
-                }
-                if let Some(alias) = i.get("system_alias") {
-                    let location = string(&i["location"])?;
-                    if !system_input(
-                        current,
-                        i.get("relative_to_tool").is_some(),
-                        i.get("relative_to_sysroot").is_some(),
-                        i.get("sdk_alias").is_some(),
-                        i["length"].as_u64().is_some(),
-                    ) {
-                        return Err(format!(
-                            "{location}: Linux system alias requires its own origin"
-                        ));
-                    }
-                    crate::system_alias::SystemAlias::parse(alias, Some("linux-x86_64"))
-                        .map_err(|e| format!("{location}: {e}"))?
-                        .walk(location, false)?;
-                }
-                if let Some(alias) = i.get("sdk_alias") {
-                    let location = string(&i["location"])?;
-                    if !sdk_input(
-                        i.get("relative_to_tool").is_some(),
-                        i.get("relative_to_sysroot").is_some(),
-                    ) {
-                        return Err(format!("{location}: SDK input requires its own origin"));
-                    }
-                    crate::sdk_alias::SdkAlias::declaration(alias, location)
-                        .map_err(|e| format!("{location}: {e}"))?;
-                }
-                if let Some(tool) = i.get("relative_to_tool") {
-                    installed_member_program(v, string(tool)?)?;
-                    path(&i["location"])?;
-                }
-                if let Some(sysroot) = i.get("relative_to_sysroot") {
-                    let location = string(&i["location"])?;
-                    (|| {
-                        let fields: &[&str] = if current {&["target"]} else {&["target","toolchain"]};
-                        if current {
+    crate::transition::ordered_rows(
+        &array(&v["environment"]["inputs"])?
+            .iter()
+            .enumerate()
+            .collect::<Vec<_>>(),
+        (),
+        |&(index, i), ()| {
+            schema_branch(
+                features.presence,
+                || -> Result {
+                    choice(&i["presence"], &["present", "absent"])?;
+                    schema_branch(
+                        i["presence"] == "absent",
+                        || -> Result {
+                            object(i, &["id", "location", "presence"], &[])
+                                .map_err(|e| format!("#/environment/inputs/{index}: {e}"))?;
+                            Ok(())
+                        },
+                        || -> Result {
+                            let optional: &[&str] = schema_branch(
+                                features.previous,
+                                || {
+                                    &[
+                                        "relative_to_tool",
+                                        "relative_to_sysroot",
+                                        "length",
+                                        "sdk_alias",
+                                        "xcrun_tool",
+                                        "system_alias",
+                                    ][..]
+                                },
+                                || &[][..],
+                            );
+                            schema_branch(
+                                current,
+                                || -> Result {
+                                    object(
+                                        i,
+                                        &["id", "location", "presence"],
+                                        &[
+                                            "relative_to_tool",
+                                            "relative_to_sysroot",
+                                            "sdk_alias",
+                                            "xcrun_tool",
+                                            "system_alias",
+                                        ],
+                                    )
+                                    .map_err(|e| format!("#/environment/inputs/{index}: {e}"))?;
+                                    Ok(())
+                                },
+                                || -> Result {
+                                    object(i, &["id", "location", "presence", "sha256"], optional)?;
+                                    hash(&i["sha256"])?;
+                                    Ok(())
+                                },
+                            )?;
+                            schema_field(i.get("xcrun_tool"), |tool| {
+                                if !xcrun_input(
+                                    tool.as_bool(),
+                                    i["location"].as_str(),
+                                    i.get("relative_to_tool").is_some(),
+                                    i.get("relative_to_sysroot").is_some(),
+                                    i.get("sdk_alias").is_some(),
+                                    i.get("system_alias").is_some(),
+                                ) {
+                                    return Err(
+                                        "xcrun_tool requires an independently bound clang or ld"
+                                            .into(),
+                                    );
+                                }
+                                Ok(())
+                            })?;
+                            schema_field(i.get("system_alias"), |alias| {
+                                let location = string(&i["location"])?;
+                                if !system_input(
+                                    current,
+                                    i.get("relative_to_tool").is_some(),
+                                    i.get("relative_to_sysroot").is_some(),
+                                    i.get("sdk_alias").is_some(),
+                                    i["length"].as_u64().is_some(),
+                                ) {
+                                    return Err(format!(
+                                        "{location}: Linux system alias requires its own origin"
+                                    ));
+                                }
+                                crate::system_alias::SystemAlias::parse(
+                                    alias,
+                                    Some("linux-x86_64"),
+                                )
+                                .map_err(|e| format!("{location}: {e}"))?
+                                .walk(location, false)?;
+                                Ok(())
+                            })?;
+                            schema_field(i.get("sdk_alias"), |alias| {
+                                let location = string(&i["location"])?;
+                                if !sdk_input(
+                                    i.get("relative_to_tool").is_some(),
+                                    i.get("relative_to_sysroot").is_some(),
+                                ) {
+                                    return Err(format!(
+                                        "{location}: SDK input requires its own origin"
+                                    ));
+                                }
+                                crate::sdk_alias::SdkAlias::declaration(alias, location)
+                                    .map_err(|e| format!("{location}: {e}"))?;
+                                Ok(())
+                            })?;
+                            schema_field(i.get("relative_to_tool"), |tool| {
+                                installed_member_program(v, string(tool)?)?;
+                                path(&i["location"])?;
+                                Ok(())
+                            })?;
+                            schema_field(i.get("relative_to_sysroot"), |sysroot| {
+                                let location = string(&i["location"])?;
+                                (|| {
+let fields = schema_branch(current, || &["target"][..], || &["target","toolchain"][..]);
+schema_branch(current, || -> Result {
                             object(sysroot, &["tool","target"], &[])?;
-                        } else {
+Ok(()) }, || -> Result {
                             object(sysroot, &["tool", "toolchain", "target"], &[])?;
-                        }
+Ok(()) })?;
                     if !sysroot_input(current, i.get("relative_to_tool").is_some(), i["length"].as_u64().is_some()) {
                             return Err("sysroot input requires its own origin".into());
                         }
@@ -1468,37 +1585,58 @@ pub fn config(v: &Value) -> Result {
                                 "sysroot input requires the registered Verus launcher or native Rust compiler".into()
                             );
                         }
-                        for &field in fields {
-                            if !sysroot_name(string(&sysroot[field])?) {
-                                return Err(format!("invalid sysroot {field}"));
-                            }
-                        }
+crate::transition::ordered_rows(fields, (), |&field, ()| {
+crate::inputs::admit_observation(sysroot_name(string(&sysroot[field])?), || format!("invalid sysroot {field}"))?;
+Ok(()) })?;
                         path(&i["location"])
                     })()
                     .map_err(|error| format!("{location}: {error}"))?;
-                } else if i.get("length").is_some() && i.get("system_alias").is_none() {
-                    return Err("input length requires relative_to_sysroot or system_alias".into());
-                }
-            }
-        } else {
-            object(i, &["id", "location", "sha256"], &[])?;
-            hash(&i["sha256"])?;
-        }
-        let s = string(&i["location"])?;
-        if std::path::Path::new(s).is_absolute() {
-            check_path(s, PathUse::External, "")?;
-        } else {
-            path(&i["location"])?;
-        }
-    }
-    if current {
-        for operation in [
-            "validate-git-declaration",
-            "validate-preparation-declaration",
-        ] {
-            wire::evidence::<()>(serde_json::json!({"operation":operation,"config":v}))?;
-        }
-    }
+                                Ok(())
+                            })?;
+                            crate::inputs::admit_observation(
+                                length_origin(
+                                    i.get("length").is_some(),
+                                    i.get("relative_to_sysroot").is_some(),
+                                    i.get("system_alias").is_some(),
+                                ),
+                                || {
+                                    "input length requires relative_to_sysroot or system_alias"
+                                        .into()
+                                },
+                            )?;
+                            Ok(())
+                        },
+                    )
+                },
+                || -> Result {
+                    object(i, &["id", "location", "sha256"], &[])?;
+                    hash(&i["sha256"])?;
+                    Ok(())
+                },
+            )?;
+            let s = string(&i["location"])?;
+            schema_branch(
+                std::path::Path::new(s).is_absolute(),
+                || check_path(s, PathUse::External, ""),
+                || path(&i["location"]),
+            )?;
+            Ok(())
+        },
+    )?;
+    crate::inputs::input_stage((), current, |()| {
+        crate::transition::ordered_rows(
+            &[
+                "validate-git-declaration",
+                "validate-preparation-declaration",
+            ],
+            (),
+            |&operation, ()| {
+                wire::evidence::<()>(serde_json::json!({"operation":operation,"config":v}))?;
+                Ok(())
+            },
+        )?;
+        Ok(())
+    })?;
     input_closure(&v["input_closure"], v["schema_version"].as_u64())
 }
 
@@ -1601,7 +1739,7 @@ pub fn projects(v: &Value) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e387760a8da7c5bc8d3c9425c288f95949c190ae00953008abb48528ce3e37ed Traverse project and script rows and their decoded test bindings for project_registry_pair, assertion_helper_owner and admit_assertion_operation.
+// verus-boundary bf58e292301937bebccbac95ce4c0b6ab0ce95b80611344c3637864e4e3bcef4 Read native project and script fields in ordered_rows, preserving project_registry_pair errors and assertion helper owner and operation checks.
 pub(crate) fn project_bindings(
     v: &Value,
 ) -> std::result::Result<
@@ -1620,7 +1758,7 @@ pub(crate) fn project_bindings(
     unique(&v["scripts"], Some("id"))?;
     let project_required = project_registry_required(true, languages);
     let script_required = project_registry_required(false, languages);
-    for p in array(&v["projects"])? {
+    crate::transition::ordered_rows(array(&v["projects"])?, (), |p, ()| {
         let owner = |error: String| format!("project {}: {error}", p["id"]);
         object(
             p,
@@ -1639,9 +1777,10 @@ pub(crate) fn project_bindings(
         let kind = string(&p["kind"])?;
         let production =
             project_registry_kind(kind).map_err(|()| format!("unsupported value {kind}"))?;
-        if !project_registry_language(languages, p["language"].as_str()) {
-            return Err(owner("language: expected nonempty string".into()));
-        }
+        crate::inputs::admit_observation(
+            project_registry_language(languages, p["language"].as_str()),
+            || owner("language: expected nonempty string".into()),
+        )?;
         let pair = project_registry_pair(
             Some(production),
             p.get("test_project").is_some(),
@@ -1656,15 +1795,18 @@ pub(crate) fn project_bindings(
                 ));
             }
         };
-        for k in ["manifest", "lockfile", "root"] {
-            if let Some(value) = p.get(k) {
+        crate::transition::ordered_rows(&["manifest", "lockfile", "root"], (), |&k, ()| {
+            schema_field(p.get(k), |value| {
                 path(value)?;
-            }
-        }
+                Ok(())
+            })?;
+            Ok(())
+        })?;
         actions(&p["actions"])?;
         string(&p[pair])?;
-    }
-    for s in array(&v["scripts"])? {
+        Ok(())
+    })?;
+    crate::transition::ordered_rows(array(&v["scripts"])?, (), |s, ()| {
         let owner = |error: String| format!("script {} at {}: {error}", s["id"], s["path"]);
         object(
             s,
@@ -1672,9 +1814,10 @@ pub(crate) fn project_bindings(
             &["test_script", "tests_for", "assertion_helpers"],
         )
         .map_err(owner)?;
-        if !project_registry_language(languages, s["language"].as_str()) {
-            return Err(owner("language: expected nonempty string".into()));
-        }
+        crate::inputs::admit_observation(
+            project_registry_language(languages, s["language"].as_str()),
+            || owner("language: expected nonempty string".into()),
+        )?;
         path(&s["path"])?;
         actions(&s["actions"])?;
         let pair = project_registry_pair(
@@ -1692,49 +1835,62 @@ pub(crate) fn project_bindings(
             }
         };
         string(&s[pair])?;
-    }
+        Ok(())
+    })?;
     let bindings = crate::execution::test_bindings(v)?;
-    for (key, prefix) in [("projects", "project"), ("scripts", "script")] {
-        for row in array(&v[key])? {
-            let Some(helpers) = row.get("assertion_helpers") else {
-                continue;
-            };
-            if !assertion_helpers_allowed(languages, row.get("tests_for").is_some()) {
-                return Err("assertion_helpers requires a schema v2 dedicated test".into());
-            }
-            let owner = format!("{prefix}:{}", string(&row["id"])?);
-            for (test, operations) in helpers
-                .as_object()
-                .ok_or("assertion_helpers must map test identities to operations")?
-            {
-                let entries = bindings.get(test).map_or(&[][..], Vec::as_slice);
-                let bound = entries.first().map(|entry| entry.owner.as_str());
-                if !assertion_helper_owner(entries.len(), bound, &owner) {
-                    return Err(format!(
-                        "E_TEST_BINDING: {test} is not a dedicated test of {owner}"
-                    ));
-                }
-                let operations = array(operations)?;
-                if !assertion_operations_nonempty(operations.len()) {
-                    return Err(format!(
-                        "assertion_helpers: empty operation list for {test}"
-                    ));
-                }
-                let mut seen = StringHashSet::new();
-                for operation in operations {
-                    match admit_assertion_operation(operation.as_str(), &mut seen) {
-                        Ok(()) => (),
-                        Err(AssertionOperationError::ExpectedName) => {
-                            return Err("expected nonempty string".into());
-                        }
-                        Err(AssertionOperationError::Duplicate(name)) => {
-                            return Err(format!("duplicate ID {name}"));
-                        }
-                    }
-                }
-            }
-        }
-    }
+    crate::transition::ordered_rows(
+        &[("projects", "project"), ("scripts", "script")],
+        (),
+        |&(key, prefix), ()| {
+            crate::transition::ordered_rows(array(&v[key])?, (), |row, ()| {
+                schema_field(row.get("assertion_helpers"), |helpers| {
+                    crate::inputs::admit_observation(
+                        assertion_helpers_allowed(languages, row.get("tests_for").is_some()),
+                        || "assertion_helpers requires a schema v2 dedicated test".into(),
+                    )?;
+                    let owner = format!("{prefix}:{}", string(&row["id"])?);
+                    let entries = helpers
+                        .as_object()
+                        .ok_or("assertion_helpers must map test identities to operations")?
+                        .iter()
+                        .collect::<Vec<_>>();
+                    crate::transition::ordered_rows(&entries, (), |&(test, operations), ()| {
+                        let entries = bindings.get(test).map_or(&[][..], Vec::as_slice);
+                        let bound = entries.first().map(|entry| entry.owner.as_str());
+                        crate::inputs::admit_observation(
+                            assertion_helper_owner(entries.len(), bound, &owner),
+                            || format!("E_TEST_BINDING: {test} is not a dedicated test of {owner}"),
+                        )?;
+                        let operations = array(operations)?;
+                        crate::inputs::admit_observation(
+                            assertion_operations_nonempty(operations.len()),
+                            || format!("assertion_helpers: empty operation list for {test}"),
+                        )?;
+                        let seen = StringHashSet::new();
+                        crate::transition::ordered_rows(
+                            operations,
+                            seen,
+                            |operation, mut seen| {
+                                match admit_assertion_operation(operation.as_str(), &mut seen) {
+                                    Ok(()) => (),
+                                    Err(AssertionOperationError::ExpectedName) => {
+                                        return Err("expected nonempty string".into());
+                                    }
+                                    Err(AssertionOperationError::Duplicate(name)) => {
+                                        return Err(format!("duplicate ID {name}"));
+                                    }
+                                }
+                                Ok(seen)
+                            },
+                        )?;
+                        Ok(())
+                    })
+                })?;
+                Ok(())
+            })?;
+            Ok(())
+        },
+    )?;
     Ok(bindings)
 }
 #[cfg(not(verus_keep_ghost))]
@@ -1847,111 +2003,137 @@ pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::Reservation
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7d236ba629a00608e7c31bb958c519c1bb630cd642ea4db84ca6e89fc84ad6c2 Decode FILEMAP rows, edges, projections and scheduling inputs and use source_verdicts for the conditional compiler query and reply shape.
+// verus-boundary e6a6560fcb2ee8ec6d89c59a12922d8b9e2338387549d925a5ff279e9f4392e5 Read FILEMAP JSON and native path components. Select v2 declarations via input_stage and enforce registered policies and configured_edges in order.
 pub fn filemap(v: &Value) -> Result {
     require_concrete_filemap(v)?;
     filemap_header(v)?;
-    let mut plan_operations = Vec::new();
-    if v["schema_version"] == 2 {
-        if let Some(required) = v.get("require_new_file_classification") {
-            boolean(required)?;
-        }
-        if let Some(declaration) = v.get("reference_syntax") {
-            validate_reference_syntax(declaration)?;
-        }
-        let plans = crate::execution::plans(v)?;
-        for plan in plans.values() {
-            plan_operations.extend(plan.operations.iter().cloned());
-        }
-        if let Some(policy) = v.get("execution_scheduling") {
-            let policy: crate::execution::Scheduling =
-                serde_json::from_value(policy.clone()).map_err(|e| e.to_string())?;
-            policy.validate()?;
-        }
-    }
-    for c in v["cost_models"]
+    let plan_operations = Vec::new();
+    let plan_operations = crate::inputs::input_stage(
+        plan_operations,
+        v["schema_version"] == 2,
+        |mut plan_operations| {
+            schema_field(v.get("require_new_file_classification"), |required| {
+                boolean(required)?;
+                Ok(())
+            })?;
+            schema_field(v.get("reference_syntax"), |declaration| {
+                validate_reference_syntax(declaration)?;
+                Ok(())
+            })?;
+            let plans = crate::execution::plans(v)?;
+            for plan in plans.values() {
+                plan_operations.extend(plan.operations.iter().cloned());
+            }
+            schema_field(v.get("execution_scheduling"), |policy| {
+                let policy: crate::execution::Scheduling =
+                    serde_json::from_value(policy.clone()).map_err(|e| e.to_string())?;
+                policy.validate()?;
+                Ok(())
+            })?;
+            Ok(plan_operations)
+        },
+    )?;
+    let costs = v["cost_models"]
         .as_object()
         .ok_or("cost_models object")?
         .values()
-    {
+        .collect::<Vec<_>>();
+    crate::transition::ordered_rows(&costs, (), |&c, ()| {
         object(
             c,
             &["cpu_ms", "wall_ms", "peak_rss_bytes", "io_bytes", "basis"],
             &[],
         )?;
-        for k in ["cpu_ms", "wall_ms", "peak_rss_bytes", "io_bytes"] {
-            if !c[k].is_null() {
-                number(&c[k])?;
-            }
-        }
-        string(&c["basis"])?;
-    }
-    let mut declared_sources = Vec::new();
-    unique(&v["files"], Some("path"))?;
-    for f in array(&v["files"])? {
-        object(
-            f,
-            &["path", "owner", "surface", "cost", "edges"],
-            &["symlink", "projection", "verification"],
+        crate::transition::ordered_rows(
+            &["cpu_ms", "wall_ms", "peak_rss_bytes", "io_bytes"],
+            (),
+            |&k, ()| {
+                crate::inputs::input_stage((), !c[k].is_null(), |()| {
+                    number(&c[k])?;
+                    Ok(())
+                })?;
+                Ok(())
+            },
         )?;
-        if !f["verification"].is_null() {
-            declared_sources
-                .push(serde_json::json!({"path":f["path"],"verification":f["verification"]}));
-        }
-        path(&f["path"])?;
-        file_registration(f)?;
-        if let Some(s) = f.get("symlink") {
-            let s = string(s)?;
-            if std::path::Path::new(s).is_absolute() {
-                return Err("absolute symlink target".into());
-            }
-        }
-        if let Some(p) = f.get("projection") {
-            object(p, &["sources", "producer", "scope"], &[])?;
-            paths(&p["sources"])?;
-            string(&p["producer"])?;
-            choice(&p["scope"], &["managed-block", "whole-file"])?;
-        }
-    }
+        string(&c["basis"])?;
+        Ok(())
+    })?;
+    let declared_sources = Vec::new();
+    unique(&v["files"], Some("path"))?;
+    let declared_sources = crate::transition::ordered_rows(
+        array(&v["files"])?,
+        declared_sources,
+        |f, mut declared_sources| {
+            object(
+                f,
+                &["path", "owner", "surface", "cost", "edges"],
+                &["symlink", "projection", "verification"],
+            )?;
+            crate::inputs::input_stage((), !f["verification"].is_null(), |()| {
+                declared_sources
+                    .push(serde_json::json!({"path":f["path"],"verification":f["verification"]}));
+                Ok(())
+            })?;
+            path(&f["path"])?;
+            file_registration(f)?;
+            schema_field(f.get("symlink"), |s| {
+                let s = string(s)?;
+                crate::inputs::admit_observation(!std::path::Path::new(s).is_absolute(), || {
+                    "absolute symlink target".into()
+                })?;
+                Ok(())
+            })?;
+            schema_field(f.get("projection"), |p| {
+                object(p, &["sources", "producer", "scope"], &[])?;
+                paths(&p["sources"])?;
+                string(&p["producer"])?;
+                choice(&p["scope"], &["managed-block", "whole-file"])?;
+                Ok(())
+            })?;
+            Ok(declared_sources)
+        },
+    )?;
     source_verdicts(declared_sources.len(), || {
         compiler_query(&serde_json::json!({
             "operation":"source-declarations", "files":declared_sources, "operations":plan_operations, "reference_paths":[]
         }))
     })?;
-    for e in array(&v["project_edges"])? {
+    crate::transition::ordered_rows(array(&v["project_edges"])?, (), |e, ()| {
         edge(e, true)?;
-    }
-    if let Some(table) = v.get("configuration_edges") {
+        Ok(())
+    })?;
+    schema_field(v.get("configuration_edges"), |table| {
         object(table, &["schema", "configurations"], &[])?;
         choice(&table["schema"], &["chrono-filemap-configuration-edges/v1"])?;
         let configurations = array(&table["configurations"])?;
-        if configurations.is_empty() {
-            return Err("configuration edges require nonempty configurations".into());
-        }
+        configured_edges(configurations.len(), true)?;
         unique(&table["configurations"], Some("config"))?;
-        for row in configurations {
+        crate::transition::ordered_rows(configurations, (), |row, ()| {
             object(row, &["config", "edges"], &[])?;
             path(&row["config"])?;
-            if !array(&v["files"])?
-                .iter()
-                .any(|file| file["path"] == row["config"])
-            {
-                return Err("configuration edge policy is not a registered file".into());
-            }
+            crate::inputs::admit_observation(
+                crate::inputs::first_match(array(&v["files"])?, |file| {
+                    file["path"] == row["config"]
+                })
+                .is_some(),
+                || "configuration edge policy is not a registered file".into(),
+            )?;
             let edges = array(&row["edges"])?;
-            if edges.is_empty() {
-                return Err("configuration edges require nonempty edges".into());
-            }
-            for e in edges {
+            configured_edges(edges.len(), false)?;
+            crate::transition::ordered_rows(edges, (), |e, ()| {
                 edge(e, true)?;
-            }
-        }
-    }
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+        Ok(())
+    })?;
     unique(&v["test_costs"], Some("test"))?;
-    for c in array(&v["test_costs"])? {
+    crate::transition::ordered_rows(array(&v["test_costs"])?, (), |c, ()| {
         object(c, &["test", "cost"], &[])?;
         string(&c["cost"])?;
-    }
+        Ok(())
+    })?;
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
@@ -1983,7 +2165,7 @@ pub(crate) fn judge_fields(binding: &Value) -> Result {
     object(binding, &required_judge_fields(), &[]).map(|_| ())
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d1584d675c187845324b923ae905c6e10ea3b16fff686703b48e5cb8b05e2b53 Decode historical profiles and mapping tables under transition_profile, method_change, conversion_pair and migration_mapping and retain ordered validation errors.
+// verus-boundary 30da9a9b686725c95257c7c5c39a6c97c95afc101ede5358f08dbe8a35276d90 Use native version and JSON observations for schema_branch and historical_selector. Check methods, mappings and retirements via ordered_rows.
 pub fn workflow(v: &Value) -> Result {
     let fields = [
         "target_branch",
@@ -1997,123 +2179,196 @@ pub fn workflow(v: &Value) -> Result {
         "retirements",
         "migrations",
     ];
-    if historical_profiles(v["schema_version"].as_u64()) {
-        let mut required = vec!["schema_version", "status", "historical_profiles"];
-        required.extend(fields);
-        object(v, &required, &[])?;
-        choice(&v["status"], &["active", "proposed"])?;
-        unique(&v["historical_profiles"], Some("id"))?;
-        for profile in array(&v["historical_profiles"])? {
-            let mut fields = vec![
-                "id",
-                "script",
-                "test",
-                "mappings",
-                "legacy_records",
-                "ambiguities",
-            ];
-            if transition_profile(
-                v["schema_version"].as_u64(),
-                profile.get("from_versions").is_some(),
-            ) {
-                fields.extend(["from_versions", "to_versions"]);
-                object(profile, &fields, &["method_replacements"])?;
-                for side in ["from_versions", "to_versions"] {
-                    let versions = object(
-                        &profile[side],
-                        &["config", "filemap", "projects", "judges", "workflow"],
-                        &[],
+    schema_branch(
+        historical_profiles(v["schema_version"].as_u64()),
+        || -> Result {
+            let mut required = vec!["schema_version", "status", "historical_profiles"];
+            required.extend(fields);
+            object(v, &required, &[])?;
+            choice(&v["status"], &["active", "proposed"])?;
+            unique(&v["historical_profiles"], Some("id"))?;
+            crate::transition::ordered_rows(
+                array(&v["historical_profiles"])?,
+                (),
+                |profile, ()| {
+                    let fields = vec![
+                        "id",
+                        "script",
+                        "test",
+                        "mappings",
+                        "legacy_records",
+                        "ambiguities",
+                    ];
+                    schema_branch(
+                        transition_profile(
+                            v["schema_version"].as_u64(),
+                            profile.get("from_versions").is_some(),
+                        ),
+                        || -> Result {
+                            let mut fields = fields.clone();
+                            fields.extend(["from_versions", "to_versions"]);
+                            object(profile, &fields, &["method_replacements"])?;
+                            crate::transition::ordered_rows(
+                                &["from_versions", "to_versions"],
+                                (),
+                                |&side, ()| {
+                                    let versions = object(
+                                        &profile[side],
+                                        &["config", "filemap", "projects", "judges", "workflow"],
+                                        &[],
+                                    )?;
+                                    crate::inputs::admit_observation(
+                                        crate::inputs::first_match(
+                                            &versions.values().collect::<Vec<_>>(),
+                                            |v| !valid_version(v.as_u64()),
+                                        )
+                                        .is_none(),
+                                        || {
+                                            "historical schema versions must be positive integers"
+                                                .into()
+                                        },
+                                    )?;
+                                    Ok(())
+                                },
+                            )?;
+                            historical_selector(
+                                profile["from_versions"] == profile["to_versions"],
+                            )?;
+                            Ok(())
+                        },
+                        || -> Result {
+                            let mut fields = fields.clone();
+                            fields.extend(["filemap_version", "profile_path"]);
+                            object(profile, &fields, &["method_replacements"])?;
+                            path(&profile["profile_path"])?;
+                            crate::inputs::admit_observation(
+                                profile["filemap_version"] == 1,
+                                || {
+                                    "only explicitly declared historical FILEMAP v1 profiles are supported".into()
+                                },
+                            )?;
+                            Ok(())
+                        },
                     )?;
-                    if versions.values().any(|v| !valid_version(v.as_u64())) {
-                        return Err("historical schema versions must be positive integers".into());
-                    }
-                }
-                if profile["from_versions"] == profile["to_versions"] {
-                    return Err("historical version selector must describe a transition".into());
-                }
-            } else {
-                fields.extend(["filemap_version", "profile_path"]);
-                object(profile, &fields, &["method_replacements"])?;
-                path(&profile["profile_path"])?;
-                if profile["filemap_version"] != 1 {
-                    return Err(
-                        "only explicitly declared historical FILEMAP v1 profiles are supported"
-                            .into(),
-                    );
-                }
-            }
-            for k in ["script", "test"] {
-                string(&profile[k])?;
-            }
-            for mapping in array(&profile["mappings"])? {
-                object(mapping, &["from", "to"], &[])?;
-                string(&mapping["from"])?;
-                string(&mapping["to"])?;
-            }
-            if let Some(replacements) = profile.get("method_replacements") {
-                let mut seen = BTreeSet::new();
-                for replacement in array(replacements)? {
-                    object(replacement, &["from", "to", "reason"], &[])?;
-                    string(&replacement["reason"])?;
-                    for side in ["from", "to"] {
-                        let method = &replacement[side];
-                        object(
-                            method,
-                            &["owner", "operation", "tool", "argv"],
-                            &["output_contract"],
+                    crate::transition::ordered_rows(&["script", "test"], (), |&k, ()| {
+                        string(&profile[k])?;
+                        Ok(())
+                    })?;
+                    crate::transition::ordered_rows(
+                        array(&profile["mappings"])?,
+                        (),
+                        |mapping, ()| {
+                            object(mapping, &["from", "to"], &[])?;
+                            string(&mapping["from"])?;
+                            string(&mapping["to"])?;
+                            Ok(())
+                        },
+                    )?;
+                    schema_field(profile.get("method_replacements"), |replacements| {
+                        let seen = BTreeSet::new();
+                        crate::transition::ordered_rows(
+                            array(replacements)?,
+                            seen,
+                            |replacement, mut seen| {
+                                object(replacement, &["from", "to", "reason"], &[])?;
+                                string(&replacement["reason"])?;
+                                crate::transition::ordered_rows(
+                                    &["from", "to"],
+                                    (),
+                                    |&side, ()| {
+                                        let method = &replacement[side];
+                                        object(
+                                            method,
+                                            &["owner", "operation", "tool", "argv"],
+                                            &["output_contract"],
+                                        )?;
+                                        crate::transition::ordered_rows(
+                                            &["owner", "operation", "tool"],
+                                            (),
+                                            |&key, ()| {
+                                                string(&method[key])?;
+                                                Ok(())
+                                            },
+                                        )?;
+                                        strings(&method["argv"])?;
+                                        output_contract(&method["output_contract"])?;
+                                        Ok(())
+                                    },
+                                )?;
+                                let operation = string(&replacement["from"]["operation"])?;
+                                if !method_change(
+                                    seen.insert(operation),
+                                    operation,
+                                    replacement["to"]["operation"].as_str(),
+                                    replacement["from"] == replacement["to"],
+                                ) {
+                                    return Err(
+                                        "invalid/duplicate historical method replacement".into()
+                                    );
+                                }
+                                Ok(seen)
+                            },
                         )?;
-                        for key in ["owner", "operation", "tool"] {
-                            string(&method[key])?;
-                        }
-                        strings(&method["argv"])?;
-                        output_contract(&method["output_contract"])?;
-                    }
-                    let operation = string(&replacement["from"]["operation"])?;
-                    if !method_change(
-                        seen.insert(operation),
-                        operation,
-                        replacement["to"]["operation"].as_str(),
-                        replacement["from"] == replacement["to"],
-                    ) {
-                        return Err("invalid/duplicate historical method replacement".into());
-                    }
-                }
-            }
-            for record in array(&profile["legacy_records"])? {
-                object(record, &["collection", "id", "definition", "nodes"], &[])?;
-                choice(&record["collection"], &["scripts"])?;
-                string(&record["id"])?;
-                strings(&record["nodes"])?;
-            }
-            for repair in array(&profile["ambiguities"])? {
-                object(repair, &["node", "definitions", "replacement"], &[])?;
-                string(&repair["node"])?;
-                strings(&repair["definitions"])?;
-                string(&repair["replacement"])?;
-            }
-        }
-    } else {
-        common(v, &fields)?;
-    }
-    for k in ["target_branch", "feature_prefix", "integration_prefix"] {
-        string(&v[k])?;
-    }
+                        Ok(())
+                    })?;
+                    crate::transition::ordered_rows(
+                        array(&profile["legacy_records"])?,
+                        (),
+                        |record, ()| {
+                            object(record, &["collection", "id", "definition", "nodes"], &[])?;
+                            choice(&record["collection"], &["scripts"])?;
+                            string(&record["id"])?;
+                            strings(&record["nodes"])?;
+                            Ok(())
+                        },
+                    )?;
+                    crate::transition::ordered_rows(
+                        array(&profile["ambiguities"])?,
+                        (),
+                        |repair, ()| {
+                            object(repair, &["node", "definitions", "replacement"], &[])?;
+                            string(&repair["node"])?;
+                            strings(&repair["definitions"])?;
+                            string(&repair["replacement"])?;
+                            Ok(())
+                        },
+                    )?;
+                    Ok(())
+                },
+            )?;
+            Ok(())
+        },
+        || -> Result {
+            common(v, &fields)?;
+            Ok(())
+        },
+    )?;
+    crate::transition::ordered_rows(
+        &["target_branch", "feature_prefix", "integration_prefix"],
+        (),
+        |&k, ()| {
+            string(&v[k])?;
+            Ok(())
+        },
+    )?;
     object(
         &v["staleness"],
         &["max_behind_commits", "max_age_hours", "combine"],
         &[],
     )?;
-    for k in ["max_behind_commits", "max_age_hours"] {
+    crate::transition::ordered_rows(&["max_behind_commits", "max_age_hours"], (), |&k, ()| {
         number(&v["staleness"][k])?;
-    }
+        Ok(())
+    })?;
     choice(&v["staleness"]["combine"], &["any-exceeded"])?;
     unique(&v["stability"], Some("id"))?;
-    for s in array(&v["stability"])? {
+    crate::transition::ordered_rows(array(&v["stability"])?, (), |s, ()| {
         object(s, &["id", "paths", "tests", "reason"], &[])?;
         paths(&s["paths"])?;
         strings(&s["tests"])?;
         string(&s["reason"])?;
-    }
+        Ok(())
+    })?;
     boolean(&v["semantic_changes_require_integration"])?;
     object(
         &v["mixed_change"],
@@ -2129,39 +2384,48 @@ pub fn workflow(v: &Value) -> Result {
     strings(&v["integration"]["tests"])?;
     strings(&v["integration"]["bind"])?;
     path(&v["integration"]["evidence"])?;
-    for r in array(&v["retirements"])? {
+    crate::transition::ordered_rows(array(&v["retirements"])?, (), |r, ()| {
         retirement(r)?;
-    }
-    for m in array(&v["migrations"])? {
+        Ok(())
+    })?;
+    crate::transition::ordered_rows(array(&v["migrations"])?, (), |m, ()| {
         object(
             m,
             &["from_version", "to_version", "mappings", "reason"],
             &["script", "test"],
         )?;
-        for k in ["from_version", "to_version"] {
-            if m[k].as_u64().is_none() {
-                return Err("migration version must be integer".into());
-            }
-        }
+        crate::transition::ordered_rows(&["from_version", "to_version"], (), |&k, ()| {
+            crate::inputs::admit_observation(m[k].as_u64().is_some(), || {
+                "migration version must be integer".into()
+            })?;
+            Ok(())
+        })?;
         string(&m["reason"])?;
-        if !conversion_pair(m.get("script").is_some(), m.get("test").is_some()) {
-            return Err("data conversion script and test must be declared together".into());
-        }
-        for k in ["script", "test"] {
-            if let Some(value) = m.get(k) {
+        crate::inputs::admit_observation(
+            conversion_pair(m.get("script").is_some(), m.get("test").is_some()),
+            || "data conversion script and test must be declared together".into(),
+        )?;
+        crate::transition::ordered_rows(&["script", "test"], (), |&k, ()| {
+            schema_field(m.get(k), |value| {
                 string(value)?;
-            }
-        }
-        for pair in array(&m["mappings"])? {
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+        crate::transition::ordered_rows(array(&m["mappings"])?, (), |pair, ()| {
             object(pair, &["from", "to"], &[])?;
-            if !migration_mapping(pair["from"].is_null(), pair["to"].is_null()) {
-                return Err("empty migration mapping".into());
-            }
-            for k in ["from", "to"] {
+            crate::inputs::admit_observation(
+                migration_mapping(pair["from"].is_null(), pair["to"].is_null()),
+                || "empty migration mapping".into(),
+            )?;
+            crate::transition::ordered_rows(&["from", "to"], (), |&k, ()| {
                 optional_target(pair[k].is_null(), pair[k].as_str())?;
-            }
-        }
-    }
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+        Ok(())
+    })?;
     Ok(())
 }
 

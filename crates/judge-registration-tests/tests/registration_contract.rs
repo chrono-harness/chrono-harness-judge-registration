@@ -1163,6 +1163,24 @@ fn retained_input_duplicates_check_each_descriptor_and_refresh_on_each_validatio
     assert!(validate_original(&req).is_ok());
     fs::write(&live, b"corrupt!").unwrap();
     assert!(validate_original(&req).is_ok());
+    let mut faults = req.clone();
+    let files = &mut faults.observations["retained"]["base"]["files"];
+    files["unknown"] = files["data"].clone();
+    files.as_object_mut().unwrap().remove("data");
+    assert_eq!(
+        validate(&faults).unwrap_err(),
+        "base: unregistered retained input unknown"
+    );
+    faults.observations["retained"]["base"]["files"] = json!({});
+    assert_eq!(
+        validate(&faults).unwrap_err(),
+        "base: missing retained input data"
+    );
+    faults.observations["retained"]["base"] = snapshot(&h.base);
+    assert_eq!(
+        validate(&faults).unwrap_err(),
+        "candidate input changed: data"
+    );
     assert!(
         validate(&req)
             .unwrap_err()

@@ -185,12 +185,27 @@ fn installed_input(
     )
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Copy)]
-enum SysrootOrigin<'a> {
-    Compiler(&'a BTreeMap<String, String>),
-    Release(&'a Path),
+verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Copy))]
+enum Origin<C,D> { Compiler(C), Release(D) }
+
+fn resolve_origin<C,D,T,F,G>(source:Origin<C,D>, compiler:F, release:G) -> (out:T)
+    where F:FnOnce(C)->T, G:FnOnce(D)->T,
+    requires forall|c:C| compiler.requires((c,)), forall|d:D| release.requires((d,)),
+    ensures match source {
+        Origin::Compiler(c) => compiler.ensures((c,),out),
+        Origin::Release(d) => release.ensures((d,),out),
+    },
+{
+    match source {
+        Origin::Compiler(c) => compiler(c),
+        Origin::Release(d) => release(d),
+    }
 }
+}
+
+#[cfg(not(verus_keep_ghost))]
+type SysrootOrigin<'a> = Origin<&'a BTreeMap<String, String>, &'a Path>;
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(Default)]
@@ -239,7 +254,7 @@ impl<'a> Sysroots<'a> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 21aa596169e0eaaf3eef239f2f671e1740b1090071b1fe3ed236e20655359235 Read environment variables for rustup_directory and handle native file identity, release paths and compiler probes with their existing receipts.
+// verus-boundary d01ab6e7328c31888d0e10e9d747e142e6d25104550ec69016b524041fe17d04 Supply native path, launcher and command observations to compiler_mode, resolve_origin and probe_compiler before checking target paths and backend stability.
 fn compiler_sysroot(
     root: &Path,
     registry: &Registrations,
@@ -271,15 +286,12 @@ fn compiler_sysroot(
         }
     })?;
     let cfg = registry.config();
-    let declaration = cfg["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["id"] == tool)
-        .ok_or("missing registered compiler")?;
+    let tools = cfg["tools"].as_array().unwrap();
+    let declaration =
+        &tools[first_match(tools, |row| row["id"] == tool).ok_or("missing registered compiler")?];
     let expected_version = declaration["expected_version"].as_str();
     let program = schema::installed_member_program(cfg, tool)?;
-    let compiler_name = |native| if native { "rustc" } else { "Verus" };
+    let compiler_name = |native| compiler_mode(native, || "rustc", || "Verus");
     let (native, probe_version) = compiler_policy(
         program,
         current,
@@ -293,161 +305,181 @@ fn compiler_sysroot(
     })?;
     let compiler = compiler_name(native);
     let check_toolchain = |version: &str, source: &str| -> Result<(), String> {
-        if native {
-            let release = toolchain.strip_suffix(&format!("-{target}")).unwrap_or("");
-            let mut fields = version.split_ascii_whitespace();
-            if !rustc_release(fields.next(), fields.next(), release) {
-                return Err(format!("{source} rustc version differs from {toolchain}"));
-            }
-        } else {
-            let platform_line = format!("  Platform: {}", platform.replace('-', "_"));
-            let toolchain_line = format!("  Toolchain: {toolchain}");
-            let fields: Vec<_> = version
-                .lines()
-                .map(|line| {
-                    (
-                        line,
-                        line.strip_suffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
-                            .unwrap_or(line),
-                    )
+        compiler_mode(
+            native,
+            || {
+                let release = toolchain.strip_suffix(&format!("-{target}")).unwrap_or("");
+                let mut fields = version.split_ascii_whitespace();
+                admit_observation(rustc_release(fields.next(), fields.next(), release), || {
+                    format!("{source} rustc version differs from {toolchain}")
                 })
-                .collect();
-            if !verus_release(&fields, &platform_line, &toolchain_line) {
-                return Err(format!(
-                    "{source} Verus platform or toolchain differs: {platform}, {toolchain}"
-                ));
-            }
-        }
-        Ok(())
+            },
+            || {
+                let platform_line = format!("  Platform: {}", platform.replace('-', "_"));
+                let toolchain_line = format!("  Toolchain: {toolchain}");
+                let fields: Vec<_> = version
+                    .lines()
+                    .map(|line| {
+                        (
+                            line,
+                            line.strip_suffix(
+                                " (overridden by environment variable RUSTUP_TOOLCHAIN)",
+                            )
+                            .unwrap_or(line),
+                        )
+                    })
+                    .collect();
+                admit_observation(
+                    verus_release(&fields, &platform_line, &toolchain_line),
+                    || {
+                        format!(
+                            "{source} Verus platform or toolchain differs: {platform}, {toolchain}"
+                        )
+                    },
+                )
+            },
+        )
     };
-    if let Some(expected) = expected_version {
-        check_toolchain(expected, "registered")?;
-    }
+    check_record((), expected_version, |(), expected| {
+        check_toolchain(expected, "registered")
+    })?;
     let pinned = |name: &str| {
-        cfg["environment"]["inputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["relative_to_tool"] == tool && row["location"] == name)
-            .ok_or_else(|| format!("missing pinned {compiler} tool member: {name}"))
+        let members = cfg["environment"]["inputs"].as_array().unwrap();
+        first_match(members, |row| {
+            row["relative_to_tool"] == tool && row["location"] == name
+        })
+        .map(|i| &members[i])
+        .ok_or_else(|| format!("missing pinned {compiler} tool member: {name}"))
     };
-    let executable = if native { "rustc" } else { "verus" };
+    let executable = compiler_mode(native, || "rustc", || "verus");
     let (launcher, (digest, _)) = installed_input(root, cfg, pinned(executable)?)?
         .ok_or_else(|| format!("missing installed {compiler} launcher"))?;
     let check_backend = || -> Result<Option<String>, String> {
-        if native {
-            return Ok(None);
-        }
-        let backend = launcher.with_file_name("rust_verify");
-        let member = pinned("rust_verify")?;
-        let (actual, _) = observe_file(&backend)?
-            .ok_or_else(|| format!("missing Verus backend: {}", backend.display()))?;
-        if !current {
-            admit_installed_input_digest(schema::string(&member["sha256"])?, &actual)
-                .map_err(|error| format!("{error}: {}", backend.display()))?;
-        }
-        Ok(Some(actual))
+        compiler_mode(
+            native,
+            || Ok(None),
+            || {
+                let backend = launcher.with_file_name("rust_verify");
+                let member = pinned("rust_verify")?;
+                let (actual, _) = observe_file(&backend)?
+                    .ok_or_else(|| format!("missing Verus backend: {}", backend.display()))?;
+                input_stage((), !current, |()| {
+                    admit_installed_input_digest(schema::string(&member["sha256"])?, &actual)
+                        .map_err(|error| format!("{error}: {}", backend.display()))
+                })?;
+                Ok(Some(actual))
+            },
+        )
     };
     let backend_before = check_backend()?;
-    let environment = match origin {
-        SysrootOrigin::Compiler(environment) => environment,
-        SysrootOrigin::Release(directory) => {
-            return release_sysroot(
+    resolve_origin(
+        origin,
+        |environment| {
+            let rustup_home =
+                rustup_directory(environment.get("RUSTUP_HOME").map(PathBuf::from), || {
+                    environment
+                        .get("HOME")
+                        .map(|home| Path::new(home).join(".rustup"))
+                })?;
+            probe_environment(rustup_home.is_absolute(), environment.contains_key("PATH"))?;
+            let home_relative = rustup_home
+                .to_str()
+                .and_then(|home| home.strip_prefix('/'))
+                .ok_or("Rustup home must be UTF-8 and absolute")?;
+            let toolchains = checked_path(Path::new("/"), &format!("{home_relative}/toolchains"))?;
+            let (timeout, limit) = schema::protocol_limits(&cfg["protocol"])?;
+            let (timeout, limit) = probe_limits(timeout, limit);
+            let probe = |args: &[&str]| -> Result<String, String> {
+                let args = args
+                    .iter()
+                    .map(|arg| (*arg).into())
+                    .collect::<Vec<String>>();
+                let record: crate::transition::Process = crate::runner_session::record(
+                    root,
+                    launcher.to_str().ok_or("compiler path is not UTF-8")?,
+                    &args,
+                    environment,
+                    timeout,
+                    limit,
+                    &digest,
+                    &[],
+                )?;
+                probe_status(record.exit_code, record.failure.is_some(), || {
+                    format!(
+                        "{compiler} {args:?} exited {} ({:?}): {}",
+                        record.exit_code, record.failure, record.stderr
+                    )
+                })?;
+                String::from_utf8(record.stdout_bytes).map_err(|e| e.to_string())
+            };
+            let observation = probe_compiler(
+                probe_version,
+                || {
+                    let version = probe(&["--version"])?;
+                    let version = version.trim_end();
+                    observed_release(
+                        version,
+                        expected_version,
+                        || check_toolchain(version, "observed"),
+                        || format!("{compiler} version differs: {version}"),
+                    )
+                },
+                || probe(&["--print", "sysroot", "--print", "target-libdir"]),
+            )?;
+            let lines: Vec<_> = observation.lines().collect();
+            let selected = selected_toolchain(
+                current,
+                toolchain,
+                lines.first().map(|line| {
+                    let path = Path::new(line);
+                    (
+                        path.parent() == Some(toolchains.as_path()),
+                        path.file_name().and_then(|s| s.to_str()),
+                    )
+                }),
+            )?;
+            let sysroot = checked_path(&toolchains, selected)?;
+            check_launcher(
+                native,
+                || Ok(launcher == checked_path(&sysroot, "bin/rustc")?),
+                || format!("rustc launcher differs from the selected toolchain {selected}"),
+            )?;
+            let target_libdir = checked_path(&sysroot, &format!("lib/rustlib/{target}/lib"))?;
+            let matches = |sys: &str, lib: &str| {
+                Path::new(sys).as_os_str() == sysroot.as_os_str()
+                    && Path::new(lib).as_os_str() == target_libdir.as_os_str()
+            };
+            // The published Verus driver prints this pair once per compiler phase.
+            admit_observation(
+                compiler_paths(
+                    native,
+                    lines.len(),
+                    lines
+                        .first()
+                        .zip(lines.get(1))
+                        .is_some_and(|(sys, lib)| matches(sys, lib)),
+                    lines
+                        .get(2)
+                        .zip(lines.get(3))
+                        .is_some_and(|(sys, lib)| matches(sys, lib)),
+                ),
+                || {
+                    format!(
+                        "{compiler} reported a different sysroot or target-libdir: {observation:?}"
+                    )
+                },
+            )?;
+            backend_unchanged(&backend_before, &check_backend()?)?;
+            Ok(sysroot)
+        },
+        |directory| {
+            release_sysroot(
                 current,
                 || directory.to_owned(),
                 || checked_path(directory, toolchain),
-            );
-        }
-    };
-    let rustup_home = rustup_directory(environment.get("RUSTUP_HOME").map(PathBuf::from), || {
-        environment
-            .get("HOME")
-            .map(|home| Path::new(home).join(".rustup"))
-    })?;
-    probe_environment(rustup_home.is_absolute(), environment.contains_key("PATH"))?;
-    let home_relative = rustup_home
-        .to_str()
-        .and_then(|home| home.strip_prefix('/'))
-        .ok_or("Rustup home must be UTF-8 and absolute")?;
-    let toolchains = checked_path(Path::new("/"), &format!("{home_relative}/toolchains"))?;
-    let (timeout, limit) = schema::protocol_limits(&cfg["protocol"])?;
-    let (timeout, limit) = probe_limits(timeout, limit);
-    let probe = |args: &[&str]| -> Result<String, String> {
-        let args = args
-            .iter()
-            .map(|arg| (*arg).into())
-            .collect::<Vec<String>>();
-        let record: crate::transition::Process = crate::runner_session::record(
-            root,
-            launcher.to_str().ok_or("compiler path is not UTF-8")?,
-            &args,
-            environment,
-            timeout,
-            limit,
-            &digest,
-            &[],
-        )?;
-        probe_status(record.exit_code, record.failure.is_some(), || {
-            format!(
-                "{compiler} {args:?} exited {} ({:?}): {}",
-                record.exit_code, record.failure, record.stderr
             )
-        })?;
-        String::from_utf8(record.stdout_bytes).map_err(|e| e.to_string())
-    };
-    if probe_version {
-        let version = probe(&["--version"])?;
-        let version = version.trim_end();
-        observed_release(
-            version,
-            expected_version,
-            || check_toolchain(version, "observed"),
-            || format!("{compiler} version differs: {version}"),
-        )?;
-    }
-    let observation = probe(&["--print", "sysroot", "--print", "target-libdir"])?;
-    let lines: Vec<_> = observation.lines().collect();
-    let selected = selected_toolchain(
-        current,
-        toolchain,
-        lines.first().map(|line| {
-            let path = Path::new(line);
-            (
-                path.parent() == Some(toolchains.as_path()),
-                path.file_name().and_then(|s| s.to_str()),
-            )
-        }),
-    )?;
-    let sysroot = checked_path(&toolchains, selected)?;
-    check_launcher(
-        native,
-        || Ok(launcher == checked_path(&sysroot, "bin/rustc")?),
-        || format!("rustc launcher differs from the selected toolchain {selected}"),
-    )?;
-    let target_libdir = checked_path(&sysroot, &format!("lib/rustlib/{target}/lib"))?;
-    let matches = |sys: &str, lib: &str| {
-        Path::new(sys).as_os_str() == sysroot.as_os_str()
-            && Path::new(lib).as_os_str() == target_libdir.as_os_str()
-    };
-    // The published Verus driver prints this pair once per compiler phase.
-    if !compiler_paths(
-        native,
-        lines.len(),
-        lines
-            .first()
-            .zip(lines.get(1))
-            .is_some_and(|(sys, lib)| matches(sys, lib)),
-        lines
-            .get(2)
-            .zip(lines.get(3))
-            .is_some_and(|(sys, lib)| matches(sys, lib)),
-    ) {
-        return Err(format!(
-            "{compiler} reported a different sysroot or target-libdir: {observation:?}"
-        ));
-    }
-    backend_unchanged(&backend_before, &check_backend()?)?;
-    Ok(sysroot)
+        },
+    )
 }
 
 /// Report the registration policy needed to collect inputs at a fixed endpoint.
@@ -1356,23 +1388,36 @@ pub fn endpoint_required_files(
 /// Produce an endpoint document for transport through a binary64 JCS judge.
 /// Only the typed file length needs a decimal string outside the safe range.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6de0a06cd252f507d46bac20d6135465165c601e88e7cf45ef5cb27ab50a6598 Project native endpoint JSON lengths with text_length and serialize the resulting exact evidence.
-pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, String> {
-    for name in ["base", "candidate"] {
-        let files = endpoints[name]["files"]
-            .as_object_mut()
-            .ok_or("effective input files missing")?;
-        for file in files.values_mut() {
-            if let Some(length) = file.get_mut("length") {
-                let n = length
-                    .as_u64()
-                    .ok_or("invalid effective input file length")?;
-                if text_length(n) {
-                    *length = Value::String(n.to_string());
-                }
-            }
-        }
-    }
+// verus-boundary f6a36a4dba84438961755ff5ce7f30eadfd53c4cb8372ea05c5ecd0f5a0038fa Project native endpoint JSON lengths with text_length and serialize the resulting exact evidence.
+pub fn effective_evidence(schema: &str, endpoints: Value) -> Result<Value, String> {
+    let endpoints = super::transition::ordered_rows(
+        &["base", "candidate"],
+        endpoints,
+        |&name, mut endpoints| {
+            let files = endpoints[name]["files"]
+                .as_object_mut()
+                .ok_or("effective input files missing")?;
+            let keys = files.keys().cloned().collect::<Vec<_>>();
+            super::transition::ordered_rows(&keys, files, |key, files| {
+                check_record(
+                    (),
+                    files.get_mut(key).unwrap().get_mut("length"),
+                    |(), length| {
+                        let n = length
+                            .as_u64()
+                            .ok_or("invalid effective input file length")?;
+                        super::apply_if(length, text_length(n), |length| {
+                            *length = Value::String(n.to_string());
+                            length
+                        });
+                        Ok(())
+                    },
+                )?;
+                Ok(files)
+            })?;
+            Ok(endpoints)
+        },
+    )?;
     let identity = effective_identity(schema, &endpoints, true)?;
     Ok(
         json!({"schema":schema, "identity_schema":EFFECTIVE_IDENTITY, "identity":identity,
@@ -1389,7 +1434,7 @@ pub(crate) fn input_stage<S, F: FnOnce(S) -> Result<S, String>>(state: S, needed
     if needed { run(state) } else { Ok(state) }
 }
 
-fn admit_observation<F: FnOnce() -> String>(valid: bool, error: F) -> (out: Result<(),String>)
+pub(crate) fn admit_observation<F: FnOnce() -> String>(valid: bool, error: F) -> (out: Result<(),String>)
     requires !valid ==> error.requires(()),
     ensures if valid { out == Ok(()) } else { out matches Err(e) && error.ensures((),e) },
 {
@@ -1775,6 +1820,93 @@ fn evidence_step(version: Option<u64>, absent: bool, present: bool, digest: Opti
         live: candidate && live && required, include: required || collection,
         presence: observed.is_some() && explicit,
     }
+}
+
+fn read_source<T,S,D,X,R,F>(source:LiveSource, system:S, sdk:D, xcrun:X, sysroot:R, file:F)
+    -> (out:T)
+    where S:FnOnce()->T, D:FnOnce()->T, X:FnOnce()->T, R:FnOnce()->T, F:FnOnce()->T,
+    requires system.requires(()), sdk.requires(()), xcrun.requires(()),
+        sysroot.requires(()), file.requires(()),
+    ensures match source {
+        LiveSource::System => system.ensures((),out),
+        LiveSource::Sdk => sdk.ensures((),out),
+        LiveSource::Xcrun => xcrun.ensures((),out),
+        LiveSource::Sysroot => sysroot.ensures((),out),
+        LiveSource::File => file.ensures((),out),
+    },
+{
+    match source {
+        LiveSource::System => system(),
+        LiveSource::Sdk => sdk(),
+        LiveSource::Xcrun => xcrun(),
+        LiveSource::Sysroot => sysroot(),
+        LiveSource::File => file(),
+    }
+}
+
+fn publish_record<S, R, W, E>(step:EvidenceStep, state:S, observe:R, write:W, reject:E)
+    -> (out:Result<S,String>)
+    where R:FnOnce()->Result<(),String>, W:FnOnce(S,bool)->S, E:FnOnce()->String,
+    requires observe.requires(()), reject.requires(()),
+        forall|p:bool| #[trigger] write.requires((state,p)),
+    ensures match step {
+        EvidenceStep::Retired => out == Ok(state),
+        EvidenceStep::Reject => out matches Err(e) && reject.ensures((),e),
+        EvidenceStep::Keep{live,include,presence} =>
+            (live && (out matches Err(e) && observe.ensures((),Err(e)))) ||
+            ((!live || observe.ensures((),Ok(()))) &&
+                if include { out matches Ok(s) && write.ensures((state,presence),s) }
+                else { out == Ok(state) }),
+    },
+{
+    match step {
+        EvidenceStep::Retired => Ok(state),
+        EvidenceStep::Reject => Err(reject()),
+        EvidenceStep::Keep{live,include,presence} => {
+            if live { observe()?; }
+            if include { Ok(write(state,presence)) } else { Ok(state) }
+        }
+    }
+}
+
+fn check_record<S,T,F:FnOnce(S,T)->Result<S,String>>(state:S, record:Option<T>, check:F)
+    -> (out:Result<S,String>)
+    requires forall|v:T| record == Some(v) ==> #[trigger] check.requires((state,v)),
+    ensures match record {
+        None => out == Ok(state), Some(v) => check.ensures((state,v),out),
+    },
+{
+    match record { None => Ok(state), Some(v) => check(state,v) }
+}
+
+fn location_label<T,F:FnOnce()->T,G:FnOnce()->T>(sysroot:bool, sdk:bool, located:F, plain:G)
+    -> (out:T)
+    requires located.requires(()), plain.requires(()),
+    ensures if sysroot || sdk { located.ensures((),out) } else { plain.ensures((),out) },
+{
+    if sysroot || sdk { located() } else { plain() }
+}
+
+fn retire_at_base(base:bool, retired:bool) -> (skip:bool)
+    ensures skip == (base && retired),
+{ base && retired }
+
+fn compiler_mode<T,F:FnOnce()->T,G:FnOnce()->T>(native:bool, rustc:F, driver:G)
+    -> (out:T)
+    requires rustc.requires(()), driver.requires(()),
+    ensures if native { rustc.ensures((),out) } else { driver.ensures((),out) },
+{
+    if native { rustc() } else { driver() }
+}
+
+fn probe_compiler<T,V,P>(version:bool, check:V, paths:P) -> (out:Result<T,String>)
+    where V:FnOnce()->Result<(),String>, P:FnOnce()->Result<T,String>,
+    requires check.requires(()), paths.requires(()),
+    ensures (version && (out matches Err(e) && check.ensures((),Err(e)))) ||
+        ((!version || check.ensures((),Ok(()))) && paths.ensures((),out)),
+{
+    if version { check()?; }
+    paths()
 }
 
 enum LiveSource { System, Sdk, Xcrun, Sysroot, File }
@@ -2551,29 +2683,27 @@ pub(crate) fn missing_required_file(present: bool, base: bool, retired: bool) ->
 const EFFECTIVE_IDENTITY: &str = "chrono-effective-input-identity/v2";
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 63501cc7173915bd622ce5988d9b9befc01bc6fec9c54798826e897ffd5a489e Project raw JSON fields and decimal parsing into identity_header, endpoint_files, valid_length and check_identity_text.
+// verus-boundary eccc8b636e9f21ce13fead7307a73b0604635e7e939c95beede55014b5e14be5 Project raw JSON fields and decimal parsing into identity_header, endpoint_files, valid_length and check_identity_text.
 fn check_effective_identity(evidence: &Value) -> Result<(), String> {
     let (schema, exact) = identity_header(
         evidence["schema"].as_str(),
         evidence.get("identity_schema").map(Value::as_str),
     )?;
     let endpoints = &evidence["endpoints"];
-    for name in ["base", "candidate"] {
-        let Some(files) =
-            endpoint_files(exact, endpoints[name].get("files").map(Value::as_object))?
-        else {
-            continue;
-        };
-        for file in files.values() {
-            if let Some(value) = file.get("length") {
-                let decimal = value
-                    .as_str()
-                    .filter(|_| exact)
-                    .and_then(|text| text.parse::<u64>().ok().map(|n| (n, text == n.to_string())));
-                valid_length(exact, value.as_u64(), decimal)?;
-            }
-        }
-    }
+    super::transition::ordered_rows(&["base", "candidate"], (), |&name, ()| {
+        let files = endpoint_files(exact, endpoints[name].get("files").map(Value::as_object))?;
+        check_record((), files, |(), files| {
+            super::transition::ordered_rows(&files.values().collect::<Vec<_>>(), (), |&file, ()| {
+                check_record((), file.get("length"), |(), value| {
+                    let decimal = value.as_str().filter(|_| exact).and_then(|text| {
+                        text.parse::<u64>().ok().map(|n| (n, text == n.to_string()))
+                    });
+                    valid_length(exact, value.as_u64(), decimal)?;
+                    Ok(())
+                })
+            })
+        })
+    })?;
     let calculated = effective_identity(schema, endpoints, exact)?;
     check_identity_text(evidence["identity"].as_str(), &calculated).map_err(str::to_owned)
 }
@@ -2650,7 +2780,7 @@ pub fn validate(req: &Request, old: &Registrations, new: &Registrations) -> Resu
 /// Routes is the selection owner. It checks collection coverage before preparing
 /// the zero-business collection plan, without a registration/filemap cycle.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8562fcc1ee5bf9ab744779e49334a800ba232e77e819e0590f2fe1a1749e5437 Supply ordered required IDs and retained JSON lookups to required_record and validate_pair.
+// verus-boundary 17b92c96f3def4537335293de9dbf88aa398790593e1e1ce2576a2b973f9fb27 Supply ordered required IDs and retained JSON lookups to required_record and validate_pair.
 pub fn validate_collection(
     req: &Request,
     old: &Registrations,
@@ -2658,15 +2788,16 @@ pub fn validate_collection(
     selected: &std::collections::BTreeSet<String>,
 ) -> Result<Value, String> {
     let check = |endpoint: &str| {
-        for id in collection_required_files(endpoint, old, new, selected, None)? {
+        let required = collection_required_files(endpoint, old, new, selected, None)?;
+        super::transition::ordered_rows(&required.iter().collect::<Vec<_>>(), (), |&id, ()| {
             required_record(
                 true,
                 false,
-                req.observations["retained"][endpoint]["files"].get(&id),
+                req.observations["retained"][endpoint]["files"].get(id),
                 || format!("{endpoint}: missing retained input {id}"),
             )?;
-        }
-        Ok(())
+            Ok(())
+        })
     };
     validate_pair(
         || check("base"),
@@ -2705,7 +2836,7 @@ fn validate_inner(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary bc92c402842749c7caba8209db8fa10cbb810cf14ed281a10455f7fb438ffd30 Iterate both registrations and project JSON, file, alias and tool observations into binding, identity, live source and evidence decisions.
+// verus-boundary 08a0854bf8e8c8b424ac2daa2d6be92ed5863d1a9f157a5d4084f694d996ea23 Supply JSON declarations, original bytes, alias and file observations to ordered_rows, check_record, evidence_step, read_source and publish_record. Carry the reader and caches between calls.
 fn validate_endpoints(
     req: &Request,
     old: &Registrations,
@@ -2714,7 +2845,7 @@ fn validate_endpoints(
     live: bool,
     store: &mut RetainedInputs<'_>,
 ) -> Result<Value, String> {
-    if registration_only(
+    let skip = registration_only(
         new.filemap()["schema_version"] == 1,
         old.config()["schema_version"] == 1,
         new.config()["schema_version"] == 1,
@@ -2725,231 +2856,250 @@ fn validate_endpoints(
             .as_array()
             .is_some_and(Vec::is_empty),
         req.observations["retained"].is_null(),
-    ) {
-        // Historical registration-only profiles have no retained-input success claim.
-        return Ok(Value::Null);
-    }
-    let mut endpoints = serde_json::Map::new();
-    let retired = retired_machine_inputs(old, new);
-    for (name, endpoint, r) in [("base", &req.base, old), ("candidate", &req.candidate, new)] {
-        let cfg = r.config();
-        let required = endpoint_required_files(name, old, new, req.scope.as_ref())?;
-        let retained = &req.observations["retained"][name];
-        admit_endpoint_snapshot_version(
-            cfg["schema_version"].as_u64(),
-            r.selection().is_some(),
-            retained["schema"].as_str(),
-        )
-        .map_err(|message| format!("{name}: {message}"))?;
-        if retained.get("schema").is_some() {
-            snapshot_shape(retained)?;
-            check_binding(
-                retained["schema"] == snapshot_schema_for(r),
-                retained["config_path"] == req.config_path,
-                retained["config_digest"] == r.source_config_digest,
-                snapshot_uses_selector(retained["schema"].as_str()),
-                retained["effective_config_path"] == r.effective_config_path(),
-                &retained["selection"] == r.selection().unwrap_or(&Value::Null),
-            )
-            .map_err(|message| format!("{name}: {message}"))?;
-        }
-        let files = cfg["environment"]["inputs"]
-            .as_array()
-            .ok_or("inputs missing")?;
-        let strict_environment = new.filemap()["schema_version"] == 2;
-        if !crate::verified_readiness::endpoint_snapshot_matches(
-            retained.get("schema").is_some(),
-            files.len(),
-            strict_environment,
-            cfg["environment"]["inherit"].as_array().unwrap().len(),
-            retained["commit"].as_str(),
-            &endpoint.commit,
-        ) {
-            return Err(format!(
-                "{name}: retained input snapshot absent or wrong endpoint"
-            ));
-        }
-        let inherited = inherited_source(
-            retained.is_object().then(|| &retained["environment"]),
-            name == "candidate",
-            &req.observations["environment"]["inherited"],
-            &Value::Null,
-        );
-        let effective = environment(cfg, inherited);
-        strict_environment_check(
-            strict_environment,
-            name == "candidate",
-            effective.as_ref(),
-            |e| format!("{name}: {e}"),
-            |env| {
-                validate_candidate_environment(
-                    cfg,
-                    env,
-                    &req.observations["environment"],
-                    matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
+    );
+    input_stage(Value::Null, !skip, |_| {
+        let retired = retired_machine_inputs(old, new);
+        let (endpoints, _) = super::transition::ordered_rows(
+            &[("base", &req.base, old), ("candidate", &req.candidate, new)],
+            (serde_json::Map::new(), store),
+            |&(name, endpoint, r), (mut endpoints, store)| {
+                let cfg = r.config();
+                let required = endpoint_required_files(name, old, new, req.scope.as_ref())?;
+                let retained = &req.observations["retained"][name];
+                admit_endpoint_snapshot_version(
+                    cfg["schema_version"].as_u64(),
+                    r.selection().is_some(),
+                    retained["schema"].as_str(),
                 )
+                .map_err(|message| format!("{name}: {message}"))?;
+                input_stage((), retained.get("schema").is_some(), |()| {
+                    snapshot_shape(retained)?;
+                    check_binding(
+                        retained["schema"] == snapshot_schema_for(r),
+                        retained["config_path"] == req.config_path,
+                        retained["config_digest"] == r.source_config_digest,
+                        snapshot_uses_selector(retained["schema"].as_str()),
+                        retained["effective_config_path"] == r.effective_config_path(),
+                        &retained["selection"] == r.selection().unwrap_or(&Value::Null),
+                    )
+                    .map_err(|message| format!("{name}: {message}"))
+                })?;
+                let files = cfg["environment"]["inputs"]
+                    .as_array()
+                    .ok_or("inputs missing")?;
+                let strict_environment = new.filemap()["schema_version"] == 2;
+                admit_observation(
+                    crate::verified_readiness::endpoint_snapshot_matches(
+                        retained.get("schema").is_some(),
+                        files.len(),
+                        strict_environment,
+                        cfg["environment"]["inherit"].as_array().unwrap().len(),
+                        retained["commit"].as_str(),
+                        &endpoint.commit,
+                    ),
+                    || format!("{name}: retained input snapshot absent or wrong endpoint"),
+                )?;
+                let inherited = inherited_source(
+                    retained.is_object().then(|| &retained["environment"]),
+                    name == "candidate",
+                    &req.observations["environment"]["inherited"],
+                    &Value::Null,
+                );
+                let effective = environment(cfg, inherited);
+                strict_environment_check(
+                    strict_environment,
+                    name == "candidate",
+                    effective.as_ref(),
+                    |e| format!("{name}: {e}"),
+                    |env| {
+                        validate_candidate_environment(
+                            cfg,
+                            env,
+                            &req.observations["environment"],
+                            matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
+                        )
+                    },
+                )?;
+                let keys = retained["files"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|rows| rows.keys())
+                    .collect::<Vec<_>>();
+                super::transition::ordered_rows(&keys, (), |&id, ()| {
+                    admit_observation(first_match(files, |row| row["id"] == *id).is_some(), || {
+                        format!("{name}: unregistered retained input {id}")
+                    })
+                })?;
+                let (evidence, _, _, store) = super::transition::ordered_rows(
+                    files,
+                    (
+                        BTreeMap::new(),
+                        Sysroots::default(),
+                        crate::sdk_alias::SdkLookup::default(),
+                        store,
+                    ),
+                    |input, (evidence, mut sysroots, mut sdk, store)| {
+                        let id = input["id"].as_str().unwrap();
+                        let sysroot = input.get("relative_to_sysroot").is_some();
+                        let sdk_alias = input.get("sdk_alias");
+                        let label = location_label(
+                            sysroot,
+                            sdk_alias.is_some(),
+                            || format!("{id} ({})", input["location"].as_str().unwrap()),
+                            || id.to_owned(),
+                        );
+                        let retired_machine = retire_at_base(name == "base", retired.contains(id));
+                        let record = required_record(
+                            required.contains(id),
+                            retired_machine,
+                            retained["files"].get(id),
+                            || format!("{name}: missing retained input {label}"),
+                        )?;
+                        let evidence = check_record(evidence, record, |evidence, value| {
+                            admit_observation(
+                                value.get("system_alias") == input.get("system_alias"),
+                                || {
+                                    format!(
+                                        "{name}: retained Linux system alias differs from declaration: {label}"
+                                    )
+                                },
+                            )?;
+                            let sdk_matches = alias_matches(
+                                sdk_alias,
+                                value.get("sdk_alias"),
+                                |declared, observed| {
+                                    crate::sdk_alias::SdkAlias::matches_observation(
+                                        declared,
+                                        schema::string(&input["location"])?,
+                                        observed,
+                                        cfg["schema_version"] == 5,
+                                    )
+                                },
+                            )?;
+                            admit_observation(sdk_matches, || {
+                                format!(
+                                    "{name}: retained SDK alias differs from declaration: {label}"
+                                )
+                            })?;
+                            let identity = store
+                                .identity(value, originals)
+                                .map_err(|e| format!("{name}: retained input {label}: {e}"))?;
+                            // Verify the retained original above. A retired machine file is no
+                            // longer an effective input even if this host has the same bytes.
+                            let step = evidence_step(
+                                cfg["schema_version"].as_u64(),
+                                input["presence"] == "absent",
+                                input["presence"] == "present",
+                                input["sha256"].as_str(),
+                                input["length"].as_u64(),
+                                sysroot || input.get("system_alias").is_some(),
+                                &identity,
+                                retired_machine,
+                                name == "candidate",
+                                live,
+                                required.contains(id),
+                                matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
+                            );
+                            publish_record(
+                                step,
+                                evidence,
+                                || {
+                                    let path = Path::new(input["location"].as_str().unwrap());
+                                    let path = req.candidate.root.join(path);
+                                    let source = live_source(
+                                        input.get("system_alias").is_some(),
+                                        sdk_alias.is_some(),
+                                        input.get("xcrun_tool").is_some(),
+                                        sysroot,
+                                    );
+                                    let context =
+                                        |e: String| format!("candidate input {label}: {e}");
+                                    let env = || effective.as_ref().map_err(|e| context(e.clone()));
+                                    let actual = read_source(
+                                        source,
+                                        || {
+                                            crate::system_alias::observe(input)
+                                                .map(Some)
+                                                .map_err(context)
+                                        },
+                                        || {
+                                            sdk.observe(&req.candidate.root, cfg, input, env()?)
+                                                .map(|(_, image)| Some(image))
+                                                .map_err(context)
+                                        },
+                                        || {
+                                            crate::sdk_alias::selected_tool(
+                                                &req.candidate.root,
+                                                cfg,
+                                                input,
+                                                env()?,
+                                            )
+                                            .map(|(_, image)| Some(image))
+                                            .map_err(context)
+                                        },
+                                        || {
+                                            sysroots
+                                                .member(
+                                                    &req.candidate.root,
+                                                    r,
+                                                    input,
+                                                    SysrootOrigin::Compiler(env()?),
+                                                )
+                                                .map(|(_, image)| Some(image))
+                                                .map_err(context)
+                                        },
+                                        || {
+                                            live_file(
+                                                cfg["schema_version"].as_u64(),
+                                                installed_input(&req.candidate.root, cfg, input)?
+                                                    .map(|(_, image)| image),
+                                                || observe_file(&path),
+                                                || file_identity(&path),
+                                            )
+                                            .map_err(context)
+                                        },
+                                    )?;
+                                    admit_observation(same_image(&actual, &identity), || {
+                                        format!("candidate input changed: {label}")
+                                    })
+                                },
+                                |mut evidence, presence| {
+                                    let fact = match &identity {
+                                        None => {
+                                            json!({"presence":"absent","location":input["location"]})
+                                        }
+                                        Some((digest, length)) => {
+                                            json!({"sha256":digest,"length":length,"location":input["location"]})
+                                        }
+                                    };
+                                    let fact = super::apply_if(fact, presence, |mut fact| {
+                                        fact["presence"] = json!("present");
+                                        fact
+                                    });
+                                    evidence.insert(id.to_string(), fact);
+                                    evidence
+                                },
+                                || {
+                                    format!(
+                                        "{name}: retained input digest/presence mismatch: {label}{}",
+                                        if sysroot {
+                                            " (requires matching length)"
+                                        } else {
+                                            ""
+                                        }
+                                    )
+                                },
+                            )
+                        })?;
+                        Ok((evidence, sysroots, sdk, store))
+                    },
+                )?;
+                endpoints.insert(name.into(),json!({"commit":endpoint.commit,"environment":effective.ok(),"inherited":inherited,"files":evidence}));
+                Ok((endpoints, store))
             },
         )?;
-        let mut evidence = BTreeMap::new();
-        let mut sysroots = Sysroots::default();
-        let mut sdk = crate::sdk_alias::SdkLookup::default();
-        if let Some(retained_files) = retained["files"].as_object() {
-            for id in retained_files.keys() {
-                if !files.iter().any(|i| i["id"] == *id) {
-                    return Err(format!("{name}: unregistered retained input {id}"));
-                }
-            }
-        }
-        for input in files {
-            let id = input["id"].as_str().unwrap();
-            let sysroot = input.get("relative_to_sysroot").is_some();
-            let sdk_alias = input.get("sdk_alias");
-            let label = if sysroot || sdk_alias.is_some() {
-                format!("{id} ({})", input["location"].as_str().unwrap())
-            } else {
-                id.to_owned()
-            };
-            let retired_machine = name == "base" && retired.contains(id);
-            let Some(value) = required_record(
-                required.contains(id),
-                retired_machine,
-                retained["files"].get(id),
-                || format!("{name}: missing retained input {label}"),
-            )?
-            else {
-                continue;
-            };
-            if value.get("system_alias") != input.get("system_alias") {
-                return Err(format!(
-                    "{name}: retained Linux system alias differs from declaration: {label}"
-                ));
-            }
-            let sdk_matches =
-                alias_matches(sdk_alias, value.get("sdk_alias"), |declared, observed| {
-                    crate::sdk_alias::SdkAlias::matches_observation(
-                        declared,
-                        schema::string(&input["location"])?,
-                        observed,
-                        cfg["schema_version"] == 5,
-                    )
-                })?;
-            if !sdk_matches {
-                return Err(format!(
-                    "{name}: retained SDK alias differs from declaration: {label}"
-                ));
-            }
-            let identity = store
-                .identity(value, originals)
-                .map_err(|e| format!("{name}: retained input {label}: {e}"))?;
-            // Verify the retained original above. A retired machine file is no
-            // longer an effective input even if this host has the same bytes.
-            let (observe, include, presence) = match evidence_step(
-                cfg["schema_version"].as_u64(),
-                input["presence"] == "absent",
-                input["presence"] == "present",
-                input["sha256"].as_str(),
-                input["length"].as_u64(),
-                sysroot || input.get("system_alias").is_some(),
-                &identity,
-                retired_machine,
-                name == "candidate",
-                live,
-                required.contains(id),
-                matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
-            ) {
-                EvidenceStep::Retired => continue,
-                EvidenceStep::Reject => {
-                    return Err(format!(
-                        "{name}: retained input digest/presence mismatch: {label}{}",
-                        if sysroot {
-                            " (requires matching length)"
-                        } else {
-                            ""
-                        }
-                    ));
-                }
-                EvidenceStep::Keep {
-                    live,
-                    include,
-                    presence,
-                } => (live, include, presence),
-            };
-            if observe {
-                let path = Path::new(input["location"].as_str().unwrap());
-                let path = if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    req.candidate.root.join(path)
-                };
-                let actual = match live_source(
-                    input.get("system_alias").is_some(),
-                    sdk_alias.is_some(),
-                    input.get("xcrun_tool").is_some(),
-                    sysroot,
-                ) {
-                    LiveSource::System => crate::system_alias::observe(input).map(Some),
-                    LiveSource::Sdk => {
-                        let environment = effective
-                            .as_ref()
-                            .map_err(|e| format!("candidate input {label}: {e}"))?;
-                        sdk.observe(&req.candidate.root, cfg, input, environment)
-                            .map(|(_, identity)| Some(identity))
-                    }
-                    LiveSource::Xcrun => {
-                        let environment = effective
-                            .as_ref()
-                            .map_err(|e| format!("candidate input {label}: {e}"))?;
-                        crate::sdk_alias::selected_tool(
-                            &req.candidate.root,
-                            cfg,
-                            input,
-                            environment,
-                        )
-                        .map(|(_, identity)| Some(identity))
-                    }
-                    LiveSource::Sysroot => {
-                        let environment = effective
-                            .as_ref()
-                            .map_err(|e| format!("candidate input {label}: {e}"))?;
-                        sysroots
-                            .member(
-                                &req.candidate.root,
-                                r,
-                                input,
-                                SysrootOrigin::Compiler(environment),
-                            )
-                            .map(|(_, image)| Some(image))
-                    }
-                    LiveSource::File => live_file(
-                        cfg["schema_version"].as_u64(),
-                        installed_input(&req.candidate.root, cfg, input)?.map(|(_, image)| image),
-                        || observe_file(&path),
-                        || file_identity(&path),
-                    ),
-                };
-                if !same_image(
-                    &actual.map_err(|e| format!("candidate input {label}: {e}"))?,
-                    &identity,
-                ) {
-                    return Err(format!("candidate input changed: {label}"));
-                }
-            }
-            let mut fact = match identity {
-                None => json!({"presence":"absent","location":input["location"]}),
-                Some((digest, length)) => {
-                    json!({"sha256":digest,"length":length,"location":input["location"]})
-                }
-            };
-            if presence {
-                fact["presence"] = json!("present");
-            }
-            if include {
-                evidence.insert(id.to_string(), fact);
-            }
-        }
-        endpoints.insert(name.into(),json!({"commit":endpoint.commit,"environment":effective.ok(),"inherited":inherited,"files":evidence}));
-    }
-    effective_evidence(effective_schema(old, new), Value::Object(endpoints))
+        effective_evidence(effective_schema(old, new), Value::Object(endpoints))
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
