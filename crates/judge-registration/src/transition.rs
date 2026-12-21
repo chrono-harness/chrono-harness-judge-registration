@@ -5,6 +5,292 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn version_admission<F: FnOnce() -> Result<(), String>>(
+    exit: i32, failure: bool, required: bool, validate: F,
+) -> (out: Result<(), String>)
+    requires validate.requires(()),
+    ensures if exit != 0 || failure { out matches Err(e) && e@ == "version probe failed"@ }
+        else if required { validate.ensures((), out) } else { out == Ok(()) },
+{
+    if exit != 0 || failure { return Err("version probe failed".to_string()); }
+    if required { validate() } else { Ok(()) }
+}
+
+fn from_manifest<T, F: FnOnce() -> Result<T, String>>(loaded: Option<T>, read: F)
+    -> (out: Result<T, String>)
+    requires read.requires(()),
+    ensures match loaded { Some(value) => out == Ok(value), None => read.ensures((), out) },
+{
+    match loaded { Some(value) => Ok(value), None => read() }
+}
+
+fn manifest_schema(schema: &str) -> (out: Result<(), &'static str>)
+    ensures out == if schema@ == "chrono-full-collection/v1"@ || schema@ == "chrono-ci-collection/v1"@ {
+        Ok(())
+    } else { Err("E_COLLECTION_INPUT: manifest schema") },
+{
+    if schema != "chrono-full-collection/v1" && schema != "chrono-ci-collection/v1" {
+        return Err("E_COLLECTION_INPUT: manifest schema");
+    }
+    Ok(())
+}
+
+fn unit_registration(first: bool, transported: &str, expected: &str) -> (out: Result<(), &'static str>)
+    ensures out == if first && transported@ == expected@ { Ok(()) }
+        else { Err("E_COLLECTION_INPUT: original unit registration") },
+{
+    if !first || transported != expected { return Err("E_COLLECTION_INPUT: original unit registration"); }
+    Ok(())
+}
+
+fn report_digest(actual: &str, expected: &str) -> (out: Result<(), &'static str>)
+    ensures out == if actual@ == expected@ { Ok(()) }
+        else { Err("E_COLLECTION_INPUT: original report digest") },
+{
+    if actual != expected { return Err("E_COLLECTION_INPUT: original report digest"); }
+    Ok(())
+}
+
+fn registration_request(id: Option<&str>) -> (out: Result<(), &'static str>)
+    ensures out == if super::facts::same_text(id, "registration") { Ok(()) }
+        else { Err("E_COLLECTION_INPUT: original registration request") },
+{
+    if !super::facts::matches_text(id, "registration") {
+        return Err("E_COLLECTION_INPUT: original registration request");
+    }
+    Ok(())
+}
+
+fn conversion_binding(
+    base: bool, base_tree: bool, candidate: bool, candidate_tree: bool, registry: bool,
+    context: bool, runner: bool, unit: bool, bindings: bool, directory: bool,
+) -> (out: Result<(), &'static str>)
+    ensures out == if base && base_tree && candidate && candidate_tree && registry &&
+        context && runner && unit && bindings && directory { Ok(()) }
+        else { Err("E_COLLECTION_INPUT: original conversion bootstrap binding") },
+{
+    if !base || !base_tree || !candidate || !candidate_tree || !registry ||
+        !context || !runner || !unit || !bindings || !directory {
+        return Err("E_COLLECTION_INPUT: original conversion bootstrap binding");
+    }
+    Ok(())
+}
+
+fn retain_first<T, F: FnOnce() -> T>(retained: Option<T>, input: bool, output: bool, script: bool, copy: F)
+    -> (out: Result<T, &'static str>)
+    requires copy.requires(()),
+    ensures match retained {
+        None => out.is_ok() && copy.ensures((), out->Ok_0),
+        Some(previous) => out == if input && output && script { Ok(previous) }
+            else { Err("E_COLLECTION_INPUT: conflicting original conversion") },
+    },
+{
+    let Some(previous) = retained else { return Ok(copy()); };
+    if !input || !output || !script {
+        return Err("E_COLLECTION_INPUT: conflicting original conversion");
+    }
+    Ok(previous)
+}
+
+fn collected_conversion<'a, T, F: FnOnce(&'a str) -> Result<Option<T>, String>>(
+    manifest: Option<&'a str>, read: F,
+) -> (out: Result<Option<T>, String>)
+    requires forall|path: &'a str| manifest == Some(path) ==> #[trigger] read.requires((path,)),
+    ensures match manifest { Some(path) => read.ensures((path,), out), None => out == Ok(None) },
+{
+    match manifest { Some(path) => read(path), None => Ok(None) }
+}
+
+fn ci_environment<'a, T>(provided: Option<&'a T>, empty: &'a T) -> (out: (&'a T, bool))
+    ensures out == match provided { Some(env) => (env, true), None => (empty, false) },
+{
+    match provided { Some(env) => (env, true), None => (empty, false) }
+}
+
+fn reused_tool<'a, T, F: FnOnce() -> Result<T, String>>(id: Option<&'a str>, decode: F)
+    -> (out: Result<Option<(&'a str, T)>, String>)
+    requires decode.requires(()),
+    ensures match id {
+        None => out == Ok(None),
+        Some(key) => match out {
+            Ok(Some((name, value))) => name == key && decode.ensures((), Ok(value)),
+            Ok(None) => false,
+            Err(e) => decode.ensures((), Err(e)),
+        },
+    },
+{
+    let Some(key) = id else { return Ok(None); };
+    Ok(Some((key, decode()?)))
+}
+
+fn fragment_kind(kind: &str) -> (out: Option<(&'static str, bool)>)
+    ensures out == if kind@ == "test"@ { Some(("test binding", true)) }
+        else if kind@ == "script"@ { Some(("scripts", false)) }
+        else if kind@ == "project"@ { Some(("projects", false)) } else { None },
+{
+    if kind == "test" { Some(("test binding", true)) }
+    else if kind == "script" { Some(("scripts", false)) }
+    else if kind == "project" { Some(("projects", false)) } else { None }
+}
+
+enum FragmentConflict { Survives, WrongSource }
+
+fn fragment_owner<F: FnOnce() -> bool>(survives: bool, previous: Option<bool>, retained: F)
+    -> (out: Result<(), FragmentConflict>)
+    requires retained.requires(()),
+    ensures if survives { out matches Err(FragmentConflict::Survives) }
+        else { match previous {
+            Some(owns) => if owns { out.is_ok() } else { out matches Err(FragmentConflict::WrongSource) },
+            None => (out.is_ok() && retained.ensures((), true)) ||
+                ((out matches Err(FragmentConflict::WrongSource)) && retained.ensures((), false)),
+        } },
+{
+    if survives { return Err(FragmentConflict::Survives); }
+    let owns = match previous { Some(owned) => owned, None => retained() };
+    if !owns { return Err(FragmentConflict::WrongSource); }
+    Ok(())
+}
+
+fn validator_edge<F: FnOnce(&str) -> Option<usize>>(name: Option<&str>, unknown: usize, lookup: F)
+    -> (out: Option<usize>)
+    requires forall|id: &str| name == Some(id) ==> #[trigger] lookup.requires((id,)),
+    ensures match name {
+        None => out == None::<usize>,
+        Some(id) => out matches Some(index) && (lookup.ensures((id,), Some(index)) ||
+            (lookup.ensures((id,), None) && index == unknown)),
+    },
+{
+    let Some(id) = name else { return None; };
+    match lookup(id) { Some(index) => Some(index), None => Some(unknown) }
+}
+
+fn test_row<'a>(kind: Option<&str>, replacement: Option<&'a str>, include_null: bool)
+    -> (out: Option<Option<&'a str>>)
+    ensures out == if super::facts::same_text(kind, "test") && (include_null || replacement.is_some()) {
+        Some(replacement)
+    } else { None },
+{
+    if !super::facts::matches_text(kind, "test") || (!include_null && replacement.is_none()) {
+        return None;
+    }
+    Some(replacement)
+}
+
+fn target_name(id: &str, qualified: bool) -> (name: String)
+    ensures name@ == if qualified { id@ } else { "test:"@ + id@ },
+{
+    if qualified { return id.to_string(); }
+    let mut name = "test:".to_string();
+    name.push_str(id);
+    name
+}
+
+fn distinct_request(duplicate: bool, requests: bool) -> (out: Result<(), &'static str>)
+    ensures out == if !duplicate { Ok(()) }
+        else if requests { Err("E_REQUIRED_TEST_REMOVED: ambiguous retirement request") }
+        else { Err("E_REQUIRED_TEST_REMOVED: ambiguous replacement") },
+{
+    if !duplicate { return Ok(()); }
+    if requests { Err("E_REQUIRED_TEST_REMOVED: ambiguous retirement request") }
+    else { Err("E_REQUIRED_TEST_REMOVED: ambiguous replacement") }
+}
+
+fn only_row<T>(rows: &[T]) -> (out: Option<&T>)
+    ensures if rows.len() == 1 { out == Some(&rows@[0]) } else { out == None::<&T> },
+{
+    if rows.len() != 1 { return None; }
+    Some(&rows[0])
+}
+
+fn repaired<F: FnOnce() -> bool>(same_definitions: bool, unique: bool, node: &str, to: &str, mapped: F)
+    -> (ok: bool)
+    requires mapped.requires(()),
+    ensures if !same_definitions || !unique { !ok }
+        else if node@ == to@ { ok } else { mapped.ensures((), ok) },
+{
+    same_definitions && unique && (node == to || mapped())
+}
+
+fn removed_test<T>(old: Option<T>, test: bool, survives: bool) -> (out: Option<T>)
+    ensures out == if test && !survives { old } else { None },
+{
+    if !test || survives { return None; }
+    old
+}
+
+fn require_retirement<F: FnOnce() -> String>(valid: bool, error: F) -> (out: Result<(), String>)
+    requires error.requires(()),
+    ensures if valid { out == Ok(()) } else { out.is_err() && error.ensures((), out->Err_0) },
+{
+    if valid { Ok(()) } else { Err(error()) }
+}
+
+fn defining_owner<'a>(project: Option<&'a str>, script: Option<&'a str>)
+    -> (out: Option<(&'static str, &'static str, &'static str, &'a str)>)
+    ensures out == match project {
+        Some(id) => Some(("projects", "project", "test_project", id)),
+        None => match script { Some(id) => Some(("scripts", "script", "test_script", id)), None => None },
+    },
+{
+    if let Some(id) = project { return Some(("projects", "project", "test_project", id)); }
+    if let Some(id) = script { return Some(("scripts", "script", "test_script", id)); }
+    None
+}
+
+enum OwnerError { Missing, Mismatch }
+
+fn owner_identity<'a>(owner: Option<&'a str>, id: Option<&str>, defining: &str)
+    -> (out: Result<&'a str, OwnerError>)
+    ensures match owner {
+        None => out matches Err(OwnerError::Missing),
+        Some(value) => if super::facts::same_text(id, defining) { out == Ok(value) }
+            else { out matches Err(OwnerError::Mismatch) },
+    },
+{
+    let Some(value) = owner else { return Err(OwnerError::Missing); };
+    if !super::facts::matches_text(id, defining) { return Err(OwnerError::Mismatch); }
+    Ok(value)
+}
+
+fn joint_pair<S: FnOnce() -> bool, D: FnOnce() -> Result<bool, String>>(
+    originals: usize, survives: S, declaration: D,
+) -> (out: Result<bool, String>)
+    requires survives.requires(()), declaration.requires(()),
+    ensures if originals != 1 { out == Ok(false) }
+        else { (survives.ensures((), true) && out == Ok(false)) ||
+            (survives.ensures((), false) && declaration.ensures((), out)) },
+{
+    if originals != 1 || survives() { return Ok(false); }
+    declaration()
+}
+
+#[verifier::prophetic]
+spec fn definition_ok<F: Fn(usize) -> Result<(), String>>(check: F, i: usize) -> bool {
+    exists|result: Result<(), String>| #[trigger] check.ensures((i,), result) && result.is_ok()
+}
+
+fn check_definitions<F: Fn(usize) -> Result<(), String>>(count: usize, check: F)
+    -> (out: Result<(), String>)
+    requires forall|i: usize| i < count ==> #[trigger] check.requires((i,)),
+    ensures match out {
+        Ok(()) => forall|i: usize| i < count ==> #[trigger] definition_ok(check, i),
+        Err(e) => exists|i: usize| i < count && #[trigger] check.ensures((i,), Err(e)) &&
+            forall|j: usize| j < i ==> #[trigger] definition_ok(check, j),
+    },
+{
+    for i in 0..count
+        invariant
+            forall|j: usize| j < count ==> #[trigger] check.requires((j,)),
+            forall|j: usize| j < i ==> #[trigger] definition_ok(check, j),
+    {
+        let result = check(i);
+        assert(check.ensures((i,), result));
+        if let Err(e) = result { return Err(e); }
+        assert(definition_ok(check, i));
+    }
+    Ok(())
+}
+
 fn consistent_priors<F: Fn(usize) -> bool>(count: usize, agrees: F) -> (ok: bool)
     requires forall|i: usize| i < count ==> #[trigger] agrees.requires((i,)),
     ensures if ok { forall|i: usize| i < count ==> #[trigger] agrees.ensures((i,), true) }
@@ -369,6 +655,7 @@ pub struct Tool {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d4e81850a3ff4b21a00ef75a03271ef555607d132a9a56f8d290fb9a316029a4 Supply the native probe status and declared version query to version_admission and attach the original tool observation on error.
 fn migration_version(declaration: &Value, operation: &str, tool: &Tool) -> Result<(), String> {
     let probe = &tool.version;
     let reject = |reason: &str| {
@@ -377,14 +664,19 @@ fn migration_version(declaration: &Value, operation: &str, tool: &Tool) -> Resul
             value!({"tool_id":declaration["id"],"tool":tool})
         )
     };
-    if probe.exit_code != 0 || probe.failure.is_some() {
-        return Err(reject("version probe failed"));
-    }
-    if let Some(requirements) = declaration.get("version_requirements") {
-        crate::schema::validate_tool_version(requirements, &[operation], &probe.stdout)
-            .map_err(|reason| reject(&reason))?;
-    }
-    Ok(())
+    version_admission(
+        probe.exit_code,
+        probe.failure.is_some(),
+        declaration.get("version_requirements").is_some(),
+        || {
+            crate::schema::validate_tool_version(
+                &declaration["version_requirements"],
+                &[operation],
+                &probe.stdout,
+            )
+        },
+    )
+    .map_err(|reason| reject(&reason))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -957,22 +1249,27 @@ pub fn interpret(
     crate::historical_git::complete_read(result, reader.finish(), |_| None::<()>).0
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8dc8feaebfdbd47fff7031232de1517966c33440979e441b3d05ac7f57a446f2 Extract the collection manifest path from the wire scope and open the retained stream through collected_conversion.
 fn retained_conversion(
     req: &Request,
     r: &Registrations,
     reports: Option<&crate::collection::FullManifest>,
 ) -> Result<Option<Value>, String> {
-    let Some(crate::wire::Scope::Collect { manifest }) = &req.scope else {
-        return Ok(None);
+    let manifest = match &req.scope {
+        Some(crate::wire::Scope::Collect { manifest }) => Some(manifest.as_str()),
+        _ => None,
     };
-    crate::runner_session::Stream::with(
-        "retained-artifacts-v1",
-        Some(&req.candidate.root),
-        |originals| read_retained_conversion(req, r, reports, manifest, originals),
-    )
+    collected_conversion(manifest, |manifest| {
+        crate::runner_session::Stream::with(
+            "retained-artifacts-v1",
+            Some(&req.candidate.root),
+            |originals| read_retained_conversion(req, r, reports, manifest, originals),
+        )
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0824545a4a871572b376e2a72ebf0e2175435473e8f1cab9b2c622b96c54b4e3 Send the original schedule and candidate bindings to the runner and take the request after registration_request checks its judge.
 pub fn replay_conversion_request(
     report: &Value,
     candidate: &Registrations,
@@ -986,13 +1283,12 @@ pub fn replay_conversion_request(
         "records":report["judges"],
         "judge":"registration"
     }))?;
-    if evidence["request"]["judge_id"] != "registration" {
-        return Err("E_COLLECTION_INPUT: original registration request".into());
-    }
+    registration_request(evidence["request"]["judge_id"].as_str())?;
     Ok(evidence["request"].take())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e1cb4d49a236d8ba18f956fbdf219ac44a798dd5f40750b1f768025b878a70b6 Bind stream reads, JSON equality and digest observations to manifest_schema, unit_registration, report_digest, conversion_binding and retain_first.
 fn read_retained_conversion(
     req: &Request,
     r: &Registrations,
@@ -1001,22 +1297,14 @@ fn read_retained_conversion(
     originals: &mut crate::runner_session::Stream,
 ) -> Result<Option<Value>, String> {
     let limits = &r.config()["execution_units"]["collection_limits"];
-    let manifest = match reports {
-        Some(reports) => reports.clone(),
-        None => {
-            let text: String = originals.exchange(&value!({
-                "operation":"read-bounded-text", "path":manifest_path,
-                "limit":limits["manifest_bytes"].as_u64().ok_or("manifest bound")?
-            }))?;
-            crate::wire::decode(text.as_bytes())?
-        }
-    };
-    if !matches!(
-        manifest.schema.as_str(),
-        "chrono-full-collection/v1" | "chrono-ci-collection/v1"
-    ) {
-        return Err("E_COLLECTION_INPUT: manifest schema".into());
-    }
+    let manifest = from_manifest(reports.cloned(), || {
+        let text: String = originals.exchange(&value!({
+            "operation":"read-bounded-text", "path":manifest_path,
+            "limit":limits["manifest_bytes"].as_u64().ok_or("manifest bound")?
+        }))?;
+        crate::wire::decode(text.as_bytes())
+    })?;
+    manifest_schema(&manifest.schema)?;
     let mut seen = BTreeSet::new();
     let mut retained = None;
     for input in manifest.reports {
@@ -1027,16 +1315,12 @@ fn read_retained_conversion(
             "operation":"resolve-original", "original":{"path":source, "sha256":input.sha256},
             "transport":input.artifacts,
         }))?;
-        if !seen.insert(input.unit.clone()) || transported != input.path {
-            return Err("E_COLLECTION_INPUT: original unit registration".into());
-        }
+        unit_registration(seen.insert(input.unit.clone()), &transported, &input.path)?;
         let text: String = originals.exchange(&value!({
             "operation":"read-bounded-text", "path":input.path,
             "limit":limits["report_bytes"].as_u64().ok_or("report bound")?
         }))?;
-        if sha256(text.as_bytes()) != input.sha256 {
-            return Err("E_COLLECTION_INPUT: original report digest".into());
-        }
+        report_digest(&sha256(text.as_bytes()), &input.sha256)?;
         let report = json(text.as_bytes())?;
         let record = report["judges"]
             .as_array()
@@ -1049,41 +1333,32 @@ fn read_retained_conversion(
             let original: Request =
                 serde_json::from_value(replay_conversion_request(&report, r, wire::evidence)?)
                     .map_err(|e| e.to_string())?;
-            if original.base.commit != req.base.commit
-                || original.base.tree != req.base.tree
-                || original.candidate.commit != req.candidate.commit
-                || original.candidate.tree != req.candidate.tree
-                || original.registries.digest != req.registries.digest
-                || original.context.sha256 != req.context.sha256
-                || !wire::is_digest(&original.runner.sha256)
-                || original.scope
-                    != Some(crate::wire::Scope::Unit {
-                        unit: input.unit.clone(),
-                    })
-                || original.observations["registry_bindings"]
-                    != req.observations["registry_bindings"]
-                || c["process"]["cwd"] != serde_json::to_value(&original.candidate.root).unwrap()
-            {
-                return Err("E_COLLECTION_INPUT: original conversion bootstrap binding".into());
-            }
-            // Different roots carry different process coordinates. The conversion's declared input/output must agree.
-            if let Some(previous) = &retained {
-                let previous: &Value = previous;
-                if previous["input"] != c["input"]
-                    || previous["output"] != c["output"]
-                    || previous["script_sha256"] != c["script_sha256"]
-                {
-                    return Err("E_COLLECTION_INPUT: conflicting original conversion".into());
-                }
-            }
-            if retained.is_none() {
-                retained = Some(c.clone());
-            }
+            conversion_binding(
+                original.base.commit == req.base.commit,
+                original.base.tree == req.base.tree,
+                original.candidate.commit == req.candidate.commit,
+                original.candidate.tree == req.candidate.tree,
+                original.registries.digest == req.registries.digest,
+                original.context.sha256 == req.context.sha256,
+                wire::is_digest(&original.runner.sha256),
+                matches!(&original.scope, Some(crate::wire::Scope::Unit { unit }) if unit == &input.unit),
+                original.observations["registry_bindings"] == req.observations["registry_bindings"],
+                c["process"]["cwd"] == serde_json::to_value(&original.candidate.root).unwrap(),
+            )?;
+            // Coordinates can differ across roots. Keep the first conversion when its declared data agree.
+            let same = |field: &str| {
+                retained
+                    .as_ref()
+                    .is_none_or(|previous: &Value| previous[field] == c[field])
+            };
+            let (input, output, script) = (same("input"), same("output"), same("script_sha256"));
+            retained = Some(retain_first(retained, input, output, script, || c.clone())?);
         }
     }
     Ok(Some(retained.unwrap_or(Value::Null)))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary aac0528cff4b5b3713b6e313130006c72277eda0dfad74d21c07c6b2be2e2b4c Pass the actual CI environment and matching conversion permission selected by ci_environment to the interpreter.
 pub(crate) fn interpret_ci_documents<'a>(
     reader: impl Fn() -> Result<&'a InstalledGit<'a>, String>,
     root: &Path,
@@ -1094,6 +1369,8 @@ pub(crate) fn interpret_ci_documents<'a>(
     candidate: Values,
     environment: Option<&BTreeMap<String, String>>,
 ) -> Result<(Registrations, Registrations, Value), String> {
+    let empty = BTreeMap::new();
+    let (environment, allow_conversion) = ci_environment(environment, &empty);
     interpret_mode(
         reader,
         root,
@@ -1102,10 +1379,10 @@ pub(crate) fn interpret_ci_documents<'a>(
         config,
         raw,
         candidate,
-        environment.unwrap_or(&BTreeMap::new()),
+        environment,
         None,
         None,
-        environment.is_some(),
+        allow_conversion,
         EndpointSelections::default(),
     )
 }
@@ -1497,39 +1774,32 @@ fn interpret_mode<'a>(
     Ok((old, new, view))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ec35300cecb715a75adf32ac48c78b061bd646e1295915f80c0ddc2c3369d21d Decode a native Tool record only for the ID selected by reused_tool and index the result by that original ID.
 pub fn reused_tools(view: &Value) -> Result<BTreeMap<String, Tool>, String> {
     let mut out = BTreeMap::new();
     let c = &view["conversion"];
-    if let Some(id) = c["tool_id"].as_str() {
-        out.insert(
-            id.into(),
-            serde_json::from_value(c["tool"].clone()).map_err(|e| e.to_string())?,
-        );
+    if let Some((id, tool)) = reused_tool(c["tool_id"].as_str(), || {
+        serde_json::from_value(c["tool"].clone()).map_err(|e| e.to_string())
+    })? {
+        out.insert(id.into(), tool);
     }
     Ok(out)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 96762fbf61b8419addc3abca842293f2d17f38ee269a9e2b3bba98246b48560a Map test_row replacements through target_name and supply ordered map insertion conflicts to distinct_request.
 pub fn replacements(r: &Registrations) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for row in r.workflow()["retirements"].as_array().unwrap() {
-        if row["kind"] != "test" {
-            continue;
-        }
-        if let Some(to) = row["replacement"].as_str() {
+        if let Some(Some(to)) = test_row(row["kind"].as_str(), row["replacement"].as_str(), false) {
             let from = format!("test:{}", row["id"].as_str().unwrap());
-            let to = if to.starts_with("test:") {
-                to.to_string()
-            } else {
-                format!("test:{to}")
-            };
-            if out.insert(from, to).is_some() {
-                return Err("E_REQUIRED_TEST_REMOVED: ambiguous replacement".into());
-            }
+            let to = target_name(to, to.starts_with("test:"));
+            distinct_request(out.insert(from, to).is_some(), false)?;
         }
     }
     Ok(out)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f2f325090e929730430e9c8160cb897bf36907fb786ad93dfcf514a89d4db1c2 Obtain repair rows, definition sets and replacement lookups for only_row and repaired.
 pub fn ambiguity_repaired(r: &Registrations, node: &str, definitions: &[String]) -> bool {
     let repairs: Vec<_> = r.workflow()["historical_profiles"]
         .as_array()
@@ -1538,10 +1808,9 @@ pub fn ambiguity_repaired(r: &Registrations, node: &str, definitions: &[String])
         .flat_map(|p| p["ambiguities"].as_array().into_iter().flatten())
         .filter(|p| p["node"] == node)
         .collect();
-    if repairs.len() != 1 {
+    let Some(&repair) = only_row(&repairs) else {
         return false;
-    }
-    let repair = repairs[0];
+    };
     let declared: BTreeSet<_> = repair["definitions"]
         .as_array()
         .unwrap()
@@ -1552,37 +1821,36 @@ pub fn ambiguity_repaired(r: &Registrations, node: &str, definitions: &[String])
     let Some(to) = repair["replacement"].as_str() else {
         return false;
     };
-    declared == actual
-        && r.node_data().get(to).is_some_and(|n| n.unique().is_some())
-        && (to == node
-            || replacements(r)
+    repaired(
+        declared == actual,
+        r.node_data().get(to).is_some_and(|n| n.unique().is_some()),
+        node,
+        to,
+        || {
+            replacements(r)
                 .ok()
-                .is_some_and(|m| m.get(node).is_some_and(|v| v == to)))
+                .is_some_and(|m| m.get(node).is_some_and(|v| v == to))
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
 /// Explicit requests only: null is a requested retirement, never its approval.
+// verus-boundary d82f7e07319496920870e21d8ced6d7cc635b4b600a4df005bea4dddc55307a1 Project explicit and null test_row declarations through target_name and report duplicate insertions through distinct_request.
 pub fn retirement_requests(r: &Registrations) -> Result<BTreeMap<String, Option<String>>, String> {
     let mut out = BTreeMap::new();
     for row in r.workflow()["retirements"].as_array().unwrap() {
-        if row["kind"] != "test" {
+        let Some(target) = test_row(row["kind"].as_str(), row["replacement"].as_str(), true) else {
             continue;
-        }
+        };
         let from = format!("test:{}", row["id"].as_str().unwrap());
-        let to = row["replacement"].as_str().map(|s| {
-            if s.starts_with("test:") {
-                s.into()
-            } else {
-                format!("test:{s}")
-            }
-        });
-        if out.insert(from, to).is_some() {
-            return Err("E_REQUIRED_TEST_REMOVED: ambiguous retirement request".into());
-        }
+        let to = target.map(|s| target_name(s, s.starts_with("test:")));
+        distinct_request(out.insert(from, to).is_some(), true)?;
     }
     Ok(out)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f9f0c243dd58a4b7b7041230bf716a825fc266a890a706dcfeeeee79b5ae3743 Filter native workflow rows by kind and identity and require only_row before returning the declaration.
 pub fn retirement_declaration<'a>(
     r: &'a Registrations,
     kind: &str,
@@ -1594,15 +1862,15 @@ pub fn retirement_declaration<'a>(
         .iter()
         .filter(|row| row["kind"] == kind && row["id"] == id)
         .collect();
-    if rows.len() != 1 {
-        return Err(format!("E_RETIREMENT: missing/ambiguous {kind}:{id}"));
-    }
-    Ok(rows[0])
+    only_row(&rows)
+        .copied()
+        .ok_or_else(|| format!("E_RETIREMENT: missing/ambiguous {kind}:{id}"))
 }
 
 #[cfg(not(verus_keep_ghost))]
 /// Validate the registration structure of a removed test, never its execution.
 /// Callers must retain its old costs and require a replacement's actual success.
+// verus-boundary 7418a5d0343e0907396b47a059a211b8691cd97b136d3d174fc1126209c1f59b Supply node and producer maps to removed_test, decide_retirement, check_definitions, owner_identity and joint_pair, formatting native identifiers in errors.
 pub fn validate_test_retirement(
     a: &Registrations,
     b: &Registrations,
@@ -1611,79 +1879,54 @@ pub fn validate_test_retirement(
     validate_fragment_retirements(a, b)?;
     let old = a.node_data();
     let new = b.node_data();
-    let defs = old
-        .get(node)
-        .filter(|_| node.starts_with("test:") && !new.contains_key(node))
-        .ok_or_else(|| format!("E_RETIREMENT: test is not a removed baseline identity: {node}"))?;
+    let defs = removed_test(
+        old.get(node),
+        node.starts_with("test:"),
+        new.contains_key(node),
+    )
+    .ok_or_else(|| format!("E_RETIREMENT: test is not a removed baseline identity: {node}"))?;
     let requests = retirement_requests(b)?;
     let request = requests
         .get(node)
         .ok_or_else(|| format!("E_REQUIRED_TEST_REMOVED: {node}"))?;
     decide_retirement(
         request.as_ref(),
-        |to| {
-            if new.get(to).is_some_and(|n| n.unique().is_some()) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "E_REQUIRED_TEST_REMOVED: replacement missing/ambiguous: {node} -> {to}"
-                ))
-            }
-        },
-        || {
-            for definition in &defs.definitions {
+        |to| require_retirement(new.get(to).is_some_and(|n| n.unique().is_some()), || {
+            format!("E_REQUIRED_TEST_REMOVED: replacement missing/ambiguous: {node} -> {to}")
+        }),
+        || check_definitions(defs.definitions.len(), |index| {
+                let definition = &defs.definitions[index];
                 let d = &definition.value;
                 // Group aliases are opaque; the retained definition identifies the owner.
-                let (collection, kind, pair, defining_id) =
-                    if let Some(id) = definition.identity.strip_prefix("project:") {
-                        ("projects", "project", "test_project", id)
-                    } else if let Some(id) = definition.identity.strip_prefix("script:") {
-                        ("scripts", "script", "test_script", id)
-                    } else {
-                        return Err(format!(
-                            "E_RETIREMENT: retired test has invalid defining owner: {node}"
-                        ));
-                    };
-                let owner = d["tests_for"]
-                    .as_str()
-                    .ok_or("E_RETIREMENT: retired test has no producer")?;
-                if d["id"].as_str() != Some(defining_id) {
-                    return Err(format!(
-                        "E_RETIREMENT: defining owner identity/value mismatch: {node}"
-                    ));
-                }
+                let (collection, kind, pair, defining_id) = defining_owner(
+                    definition.identity.strip_prefix("project:"), definition.identity.strip_prefix("script:"))
+                    .ok_or_else(|| format!("E_RETIREMENT: retired test has invalid defining owner: {node}"))?;
+                let owner = owner_identity(d["tests_for"].as_str(), d["id"].as_str(), defining_id)
+                    .map_err(|error| match error {
+                        OwnerError::Missing => "E_RETIREMENT: retired test has no producer".to_string(),
+                        OwnerError::Mismatch => format!("E_RETIREMENT: defining owner identity/value mismatch: {node}"),
+                    })?;
                 let originals: Vec<_> = a.projects()[collection]
                     .as_array()
                     .unwrap()
                     .iter()
                     .filter(|p| p["id"] == owner && p[pair] == defining_id)
                     .collect();
-                if originals.len() != 1
-                    || b.projects()[collection]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|p| p["id"] == owner || p["id"] == defining_id)
-                    || !retirement_declaration(b, kind, owner).map_err(|_| {
-                        format!(
-                            "E_REQUIRED_TEST_REMOVED: missing/ambiguous {kind}:{owner} for {node}"
-                        )
-                    })?["replacement"]
-                        .is_null()
-                {
-                    return Err(format!(
-                        "E_REQUIRED_TEST_REMOVED: joint producer/test removal required: {node}"
-                    ));
-                }
-            }
-            Ok(())
-        },
+                let joint = joint_pair(originals.len(),
+                    || b.projects()[collection].as_array().unwrap().iter()
+                        .any(|p| p["id"] == owner || p["id"] == defining_id),
+                    || Ok(retirement_declaration(b, kind, owner).map_err(|_| {
+                        format!("E_REQUIRED_TEST_REMOVED: missing/ambiguous {kind}:{owner} for {node}")
+                    })?["replacement"].is_null()))?;
+                require_retirement(joint, || format!("E_REQUIRED_TEST_REMOVED: joint producer/test removal required: {node}"))
+        }),
     )
     .map(|decision| decision.cloned())
 }
 #[cfg(not(verus_keep_ghost))]
 /// A declared later validator must consume this judge before a pending obligation
 /// can leave planning/execution. The validator, not this graph query, approves it.
+// verus-boundary 63446d8853e887e4ecf82ddf51612723f3610287409065047987f1be6ee492c8 Index the native judge rows and parent names for validator_edge and the separately verified validator_reaches traversal.
 pub fn downstream_validator(r: &Registrations, id: &str) -> bool {
     let judges = r.judges()["judges"].as_array().unwrap();
     let Some(validator) = r.judges()["migration_validator"].as_str() else {
@@ -1706,9 +1949,7 @@ pub fn downstream_validator(r: &Registrations, id: &str) -> bool {
                 .unwrap()
                 .iter()
                 .map(|parent| {
-                    parent
-                        .as_str()
-                        .map(|name| *indices.get(name).unwrap_or(&unknown))
+                    validator_edge(parent.as_str(), unknown, |name| indices.get(name).copied())
                 })
                 .collect()
         })
@@ -1720,40 +1961,34 @@ pub fn downstream_validator(r: &Registrations, id: &str) -> bool {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4bfc4f8fafeafd3f3389c8bedc28e6949be3a32cd4bcf2d1cf2577e989170d34 Read fixed origin pointers and declaration equality and report fragment_kind and fragment_owner conflicts at the original source.
 pub(crate) fn validate_fragment_retirements(
     old: &Registrations,
     current: &Registrations,
 ) -> Result<(), String> {
     for ((kind, id), declaration) in &current.fragment_retirements {
         let (source, _) = declaration;
-        let key = match kind.as_str() {
-            "test" => ("test binding".to_owned(), format!("test:{id}")),
-            "script" => ("scripts".to_owned(), id.clone()),
-            "project" => ("projects".to_owned(), id.clone()),
-            _ => return Err(format!("invalid fragment retirement {kind}:{id}")),
-        };
-        if current.fragment_definitions.contains_key(&key) {
-            return Err(format!("E_RETIREMENT: {kind}:{id} survives in candidate"));
-        }
-        match old.fragment_definitions.get(&key) {
-            Some(origin)
-                if origin
-                    .rsplit_once("#/")
-                    .is_some_and(|(path, _)| path == source) =>
-            {
-                ()
+        let (section, test) = fragment_kind(kind)
+            .ok_or_else(|| format!("invalid fragment retirement {kind}:{id}"))?;
+        let key = (section.to_owned(), target_name(id, !test));
+        let previous = old.fragment_definitions.get(&key).map(|origin| {
+            origin
+                .rsplit_once("#/")
+                .is_some_and(|(path, _)| path == source)
+        });
+        fragment_owner(
+            current.fragment_definitions.contains_key(&key),
+            previous,
+            || old.fragment_retirements.get(&(kind.clone(), id.clone())) == Some(declaration),
+        )
+        .map_err(|error| match error {
+            FragmentConflict::Survives => {
+                format!("E_RETIREMENT: {kind}:{id} survives in candidate")
             }
-            None if old.fragment_retirements.get(&(kind.clone(), id.clone()))
-                == Some(declaration) =>
-            {
-                ()
+            FragmentConflict::WrongSource => {
+                format!("E_RETIREMENT: {source} did not own {kind}:{id} in the fixed base")
             }
-            _ => {
-                return Err(format!(
-                    "E_RETIREMENT: {source} did not own {kind}:{id} in the fixed base"
-                ));
-            }
-        }
+        })?;
     }
     Ok(())
 }

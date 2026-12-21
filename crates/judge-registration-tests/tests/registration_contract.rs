@@ -5200,6 +5200,55 @@ fn current_judge_reports_missing_fields_in_order_before_unknown_fields() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn retirement_requests_keep_nulls_without_inventing_replacements() {
+    use chrono_judge_registration::{
+        replacements, retirement_declaration, retirement_requests, validate_test_retirement,
+    };
+    let mut docs = support::values();
+    docs.get_mut(support::WORKFLOW).unwrap()["retirements"] = json!([
+        {"kind":"test","id":"a","replacement":"test:t","reason":"qualified"},
+        {"kind":"test","id":"b","replacement":"t","reason":"local"},
+        {"kind":"test","id":"c","replacement":null,"reason":"pair removed"},
+        {"kind":"project","id":"a","replacement":"p","reason":"project moved"}
+    ]);
+    let regs = support::load(&docs);
+    let requests = retirement_requests(&regs).unwrap();
+    let mapped = replacements(&regs).unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(mapped.len(), 2);
+    for id in ["test:a", "test:b"] {
+        assert_eq!(requests[id].as_deref(), Some("test:t"));
+        assert_eq!(mapped[id], "test:t");
+    }
+    assert_eq!(requests["test:c"], None);
+    assert_eq!(
+        retirement_declaration(&regs, "project", "a").unwrap()["replacement"],
+        "p"
+    );
+    assert_eq!(
+        retirement_declaration(&regs, "test", "missing").unwrap_err(),
+        "E_RETIREMENT: missing/ambiguous test:missing"
+    );
+    for node in ["project:p", "test:t", "test:absent"] {
+        assert_eq!(
+            validate_test_retirement(&regs, &regs, node).unwrap_err(),
+            format!("E_RETIREMENT: test is not a removed baseline identity: {node}")
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn conversion_tool_decode_requires_a_named_record() {
+    use chrono_judge_registration::reused_tools;
+    let mut view = json!({"conversion":{"tool":{"malformed":true}}});
+    assert!(reused_tools(&view).unwrap().is_empty());
+    view["conversion"]["tool_id"] = json!("decoder");
+    assert!(reused_tools(&view).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn conversion_replays_original_schedule_and_propagates_process_mismatches() {
     use chrono_judge_registration::{Registrations, replay_conversion_request};
     let docs = current_documents();
@@ -5262,7 +5311,10 @@ fn conversion_replays_original_schedule_and_propagates_process_mismatches() {
         );
     }
     for reply in [json!({}), json!({"request":{"judge_id":"other"}})] {
-        assert!(replay_conversion_request(&report, &candidate, |_| Ok(reply)).is_err());
+        assert_eq!(
+            replay_conversion_request(&report, &candidate, |_| Ok(reply)).unwrap_err(),
+            "E_COLLECTION_INPUT: original registration request"
+        );
     }
 }
 
