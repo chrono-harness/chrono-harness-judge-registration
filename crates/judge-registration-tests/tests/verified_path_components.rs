@@ -837,6 +837,37 @@ fn collection_queries_require_both_the_checkout_and_the_collection_scope() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn git_reader_checks_the_requested_endpoint_and_only_returns_a_finished_observation() {
+    use registration::historical_git::*;
+    expect(session_bound(None, true).is_ok());
+    expect(session_bound(Some(true), false).is_err());
+    expect(endpoint_for(false, "a", "a", Some("a")).is_err());
+    expect(endpoint_for(true, "a", "a", Some("a")).unwrap() == "candidate");
+    expect(endpoint_for(true, "b", "a", Some("b")).unwrap() == "base");
+    expect(endpoint_for(true, "b", "a", None).is_err());
+    let forbidden = || -> (out: Result<u8, String>) requires false, { Ok(0) };
+    expect(checkout("base", forbidden).is_err());
+    let value = 8u8;
+    expect(original_selection(false, Some(&value)).is_none());
+    expect(original_selection(true, Some(&value)).is_some());
+    expect(same_snapshot(true, "a", "a", true).is_ok());
+    expect(same_snapshot(true, "a", "b", true).is_err());
+    expect(same_snapshot(false, "a", "a", true).is_err());
+    expect(same_snapshot(true, "a", "a", false).is_err());
+    expect(observation(true, 7u8).is_none());
+    expect(observation(false, 7u8) == Some(7u8));
+    let unused = || -> (out: Result<(), u8>) requires false, { Ok(()) };
+    let failed = || -> (out: Result<(), u8>) ensures out == Err::<(), u8>(9), { Err(9) };
+    let done = || -> (out: Result<(), u8>) ensures out == Ok::<(), u8>(()), { Ok(()) };
+    let exchange_error = finished(Err::<u8,u8>(7), unused);
+    let close_error = finished(Ok::<u8,u8>(8), failed);
+    let receipt = finished(Ok::<u8,u8>(8), done);
+    assert(exchange_error == Err::<u8,u8>(7));
+    assert(close_error == Err::<u8,u8>(9));
+    assert(receipt == Ok::<u8,u8>(8));
+}
+
+#[cfg(verus_keep_ghost)]
 fn read_completion_retains_the_original_action_and_only_publishes_a_completed_observation() {
     use registration::historical_git::complete_read;
     let publish = |receipt: u8| -> (out: Option<u8>) ensures out == Some(receipt), { Some(receipt) };
