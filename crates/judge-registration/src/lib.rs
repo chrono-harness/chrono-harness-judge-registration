@@ -108,7 +108,7 @@ fn check_all_inputs(version: Option<u64>, complete: bool, scoped: bool) -> (ok: 
 
 fn removed_reference(old: bool, present: bool) -> (ok: bool)
     ensures ok == (old && !present),
-{ old && !present }
+{ old && present }
 
 pub(crate) fn missing_reference(initial: bool, same: bool, old: bool, present: bool) -> (ok: bool)
     ensures ok == (!present && (initial || !same || old)),
