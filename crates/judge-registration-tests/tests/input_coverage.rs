@@ -1,5 +1,33 @@
 use super::*;
 
+#[cfg(verus_keep_ghost)]
+verus! {
+fn coverage_requires_distinct_bindings_with_actual_inputs() {
+    use super::super::registration::input_coverage::{binding_inputs, consumer_valid, requires_all_bindings};
+    use super::super::expect;
+    let fresh = || -> (r:bool) ensures r, { true };
+    let duplicate = || -> (r:bool) ensures !r, { false };
+    let skip = || -> (r:Result<usize,u8>) requires false, { Ok(1) };
+    let denied = || -> (r:u8) ensures r == 2, { 2 };
+    let empty = || -> (r:u8) ensures r == 3, { 3 };
+    let zero = || -> (r:Result<usize,u8>) ensures r == Ok::<usize,u8>(0), { Ok(0) };
+    let one = || -> (r:Result<usize,u8>) ensures r == Ok::<usize,u8>(1), { Ok(1) };
+    let broken = || -> (r:Result<usize,u8>) ensures r == Err::<usize,u8>(4), { Err(4) };
+    expect(matches!(binding_inputs(false, fresh, skip, denied, empty), Err(2)));
+    expect(matches!(binding_inputs(true, duplicate, skip, denied, empty), Err(2)));
+    expect(matches!(binding_inputs(true, fresh, zero, denied, empty), Err(3)));
+    expect(binding_inputs(true, fresh, one, denied, empty).is_ok());
+    expect(matches!(binding_inputs(true, fresh, broken, denied, empty), Err(4)));
+    expect(requires_all_bindings("declared-complete", false));
+    expect(requires_all_bindings("draft", true));
+    expect(!requires_all_bindings("draft", false));
+    expect(!consumer_valid(None));
+    expect(!consumer_valid(Some(false)));
+    expect(consumer_valid(Some(true)));
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn coverage() -> Value {
     json!({"schema":"chrono-input-coverage/v1",
     "required":[{"consumer":"judge:registration","domains":["git-facts","remote-response"]}],
@@ -12,6 +40,7 @@ fn coverage() -> Value {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn optional_coverage_adopts_without_rewriting_legacy_v3_and_preserves_claim_boundary() {
     let mut h = BoundHost::new();
     let (exit, legacy) = h.run();
@@ -38,6 +67,7 @@ fn optional_coverage_adopts_without_rewriting_legacy_v3_and_preserves_claim_boun
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn incomplete_domain_accounting_cannot_claim_declared_complete() {
     for case in [
         "missing-row",
@@ -108,6 +138,7 @@ fn incomplete_domain_accounting_cannot_claim_declared_complete() {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn unresolved_draft_is_readable_but_not_activated_and_legacy_schemas_reject_coverage() {
     let mut h = BoundHost::new();
     h.host.edit(CONFIG, |config| {
@@ -131,6 +162,7 @@ fn unresolved_draft_is_readable_but_not_activated_and_legacy_schemas_reject_cove
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn coverage_never_admits_unknown_consumers_or_invents_absence() {
     for case in ["unknown-consumer", "file-consumer", "false-absence"] {
         let mut h = BoundHost::new();
@@ -168,6 +200,7 @@ fn coverage_never_admits_unknown_consumers_or_invents_absence() {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn absent_domain_uses_retained_file_absence_and_detects_new_bytes() {
     let mut h = BoundHost::new();
     let absent = fs::canonicalize(h.host.root())

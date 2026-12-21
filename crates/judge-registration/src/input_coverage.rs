@@ -13,6 +13,41 @@ pub(crate) fn admit_row<F>(required: bool, insert: F) -> (admitted: bool)
 {
     if required { insert() } else { false }
 }
+
+pub(crate) fn requires_all_bindings(status: &str, scoped: bool) -> (all: bool)
+    ensures all == (status@ == "declared-complete"@ || scoped),
+{
+    scoped || status == "declared-complete"
+}
+
+pub(crate) fn consumer_valid(executable: Option<bool>) -> (ok: bool)
+    ensures ok == (executable == Some(true)),
+{
+    matches!(executable, Some(true))
+}
+
+pub(crate) fn binding_inputs<E, F, I, D, M>(
+    same_consumer: bool, insert: F, inputs: I, duplicate: D, empty: M,
+) -> (out: Result<(), E>)
+    where F: FnOnce() -> bool, I: FnOnce() -> Result<usize, E>,
+        D: FnOnce() -> E, M: FnOnce() -> E,
+    requires
+        same_consumer ==> insert.requires(()),
+        same_consumer && insert.ensures((),true) ==> inputs.requires(()),
+        (!same_consumer || insert.ensures((),false)) ==> duplicate.requires(()),
+        same_consumer && insert.ensures((),true) && inputs.ensures((),Ok(0usize)) ==> empty.requires(()),
+    ensures match out {
+        Ok(()) => same_consumer && insert.ensures((),true)
+            && exists|n:usize| #[trigger] inputs.ensures((),Ok(n)) && n > 0,
+        Err(e) => ((!same_consumer || insert.ensures((),false)) && duplicate.ensures((),e))
+            || (same_consumer && insert.ensures((),true)
+                && (inputs.ensures((),Err(e)) || (inputs.ensures((),Ok(0usize)) && empty.ensures((),e)))),
+    },
+{
+    if !admit_row(same_consumer, insert) { return Err(duplicate()); }
+    if inputs()? == 0 { return Err(empty()); }
+    Ok(())
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -87,12 +122,13 @@ pub(crate) fn shape(coverage: &Value, closure: &Value) -> Result<(), String> {
             let binding = bindings
                 .get(id)
                 .ok_or_else(|| format!("unknown coverage binding {id}"))?;
-            if binding["consumer"] != consumer || !row_ids.insert(id) {
-                return Err(format!("wrong consumer or duplicate coverage binding {id}"));
-            }
-            if schema::array(&binding["inputs"])?.is_empty() {
-                return Err(format!("coverage binding {id} has no inputs"));
-            }
+            binding_inputs(
+                binding["consumer"] == consumer,
+                || row_ids.insert(id),
+                || Ok(schema::array(&binding["inputs"])?.len()),
+                || format!("wrong consumer or duplicate coverage binding {id}"),
+                || format!("coverage binding {id} has no inputs"),
+            )?;
             covered.insert(id);
         }
     }
@@ -102,7 +138,7 @@ pub(crate) fn shape(coverage: &Value, closure: &Value) -> Result<(), String> {
             required.difference(&seen).collect::<Vec<_>>()
         ));
     }
-    if closure["status"] == "declared-complete" || closure.get("scope").is_some() {
+    if requires_all_bindings(closure_status, closure.get("scope").is_some()) {
         for id in bindings.keys() {
             if !covered.contains(id) {
                 return Err(format!(
@@ -124,10 +160,7 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
     let nodes = registrations.node_data();
     for (index, scope) in coverage["required"].as_array().unwrap().iter().enumerate() {
         let consumer = scope["consumer"].as_str().unwrap();
-        if !nodes
-            .get(consumer)
-            .is_some_and(|node| node.kind.input_consumer())
-        {
+        if !consumer_valid(nodes.get(consumer).map(|node| node.kind.input_consumer())) {
             issue(
                 response,
                 "E_REFERENCE",
