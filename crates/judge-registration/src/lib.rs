@@ -157,6 +157,10 @@ pub fn unique_active_edges<T: ConfigurationEntry>(shared: &[T], active: &[T]) ->
     true
 }
 
+fn selection_required(base: bool, candidate: bool) -> (required: bool)
+    ensures required == (base || candidate),
+{ base || candidate }
+
 pub fn registry_selection_matches(
     required: bool,
     base_entry: bool,
@@ -589,13 +593,16 @@ pub fn judge(req: &Request) -> Response {
     r
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7131ba1c21dc27ddb3bb6a52c3941306a3fb6f97be8ffa0ab9b48a1d9a24085c Read both native selector options and JSON path equalities for selection_required and registry_selection_matches.
 pub(crate) fn endpoint_bindings_match(
     binding: &Value,
     base_snapshot: &facts::RegistrySnapshot,
     candidate_snapshot: &facts::RegistrySnapshot,
 ) -> bool {
-    let selector_required =
-        base_snapshot.selection.is_some() || candidate_snapshot.selection.is_some();
+    let selector_required = selection_required(
+        base_snapshot.selection.is_some(),
+        candidate_snapshot.selection.is_some(),
+    );
     registry_selection_matches(
         selector_required,
         binding["base"]["entry_path"] == base_snapshot.entry_path,

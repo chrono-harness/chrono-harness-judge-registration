@@ -620,6 +620,10 @@ fn collection_entry_uses_its_own_observations_and_preserves_unit_environment() {
     assert!(validate_candidate_environment(&config, &retained, &entry, false).is_err());
 
     entry["effective"]["PATH"] = json!("/changed");
+    assert_eq!(
+        validate_candidate_environment(&config, &retained, &entry, false).unwrap_err(),
+        "entry effective environment differs from its inherited observation"
+    );
     assert!(validate_candidate_environment(&config, &retained, &entry, true).is_err());
     entry["inherited"].as_object_mut().unwrap().remove("JOB");
     let error = validate_candidate_environment(&config, &retained, &entry, true).unwrap_err();
@@ -5555,6 +5559,28 @@ fn input_profile_keeps_credentials_out_of_snapshots_and_validates_optional_units
         serde_json::json!({"credential_environment":["TOKEN"],"has_execution_units":null})
     );
     assert!(query(&config, true).is_err());
+    let environment = |observed| chrono_judge_registration::inputs::environment(&config, &observed);
+    let empty = environment(json!({"PATH":"", "TOKEN":null})).unwrap();
+    assert_eq!(empty["PATH"], "");
+    assert!(!empty.contains_key("TOKEN"));
+    for invalid in [
+        json!({"PATH":null}),
+        json!({"PATH":null, "TOKEN":""}),
+        json!({"PATH":"", "TOKEN":false}),
+    ] {
+        assert_eq!(
+            environment(invalid).unwrap_err(),
+            "acquisition credentials cannot be retained as business environment inputs"
+        );
+    }
+    assert_eq!(
+        environment(json!({"PATH":false, "TOKEN":""})).unwrap_err(),
+        "environment must distinguish absent/null and string (including empty)"
+    );
+    assert_eq!(
+        environment(json!({"EXTRA":null})).unwrap_err(),
+        "unregistered retained environment variable EXTRA"
+    );
     let mut missing = config.clone();
     missing.as_object_mut().unwrap().remove("execution_units");
     assert_eq!(query(&missing, true).unwrap()["has_execution_units"], false);

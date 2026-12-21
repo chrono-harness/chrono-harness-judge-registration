@@ -25,6 +25,16 @@ fn schedule_mode<E>(mode: &Mode<E>) -> (out: (bool, Option<&E>))
     }
 }
 
+fn query_reader<T>(binding: Option<T>, full: bool, execute: bool) -> (chosen: TransitionReader<T>)
+    ensures chosen == match binding {
+        Some(source) => TransitionReader::Observed(source),
+        None if full || execute => TransitionReader::Configured,
+        None => TransitionReader::History,
+    },
+{
+    transition_reader(binding, full || execute)
+}
+
 fn open_reader<B, T, O, H, C>(mode: &TransitionReader<B>, observed: O, history: H, configured: C)
     -> (out: T)
     where O: FnOnce(&B) -> T, H: FnOnce() -> T, C: FnOnce() -> T,
@@ -187,6 +197,7 @@ struct Binding {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 48056fea476eb22447218abe6394a0782e56eb9434f5db86eb30c81dac5cfaa4 Traverse sorted test names, pass the matching JSON cost rows to old_cost after retirement validation, and serialize definitions.
 fn retirements(
     old: &Registrations,
     new: &Registrations,
@@ -223,6 +234,7 @@ fn retirements(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1ecf46d8a32e626eb3671edeb818ab6571804b951c82ec9c369d542338d2f7f7 Bind Git and registry I/O to schedule_mode, query_reader, open_reader, before_execution, plan_transition and complete_transition.
 pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
     let Query {
         config,
@@ -237,7 +249,7 @@ pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
     facts::full_oid(&candidate)?;
     let installed = std::cell::OnceCell::new();
     let (full, environment) = schedule_mode(&mode);
-    let reader_mode = transition_reader(git.as_ref(), full || environment.is_some());
+    let reader_mode = query_reader(git.as_ref(), full, environment.is_some());
     let get_reader = || {
         installed
             .get_or_init(|| {
