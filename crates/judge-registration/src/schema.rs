@@ -184,6 +184,30 @@ fn sysroot_program(path: &str) -> (ok: bool)
     ensures ok == (path@ == ".chrono-harness/bin/verus"@ || path@ == ".chrono-harness/bin/rustc"@),
 { path == ".chrono-harness/bin/verus" || path == ".chrono-harness/bin/rustc" }
 
+fn closure_fields<'a>(version: Option<u64>, fields: &'a [&'a str]) -> (out: &'a [&'a str])
+    ensures if version matches Some(v) && 3 <= v <= 5 { out == fields } else { out.len() == 0 },
+{
+    if matches!(version, Some(3..=5)) { fields } else { &[] }
+}
+
+fn closure_sections<T, V, E>(scope: Option<Option<&str>>, version: Option<u64>, incomplete: bool,
+    bindings: bool, object: bool, coverage: Option<T>, validate: V, invalid: E)
+    -> (out: std::result::Result<(), String>)
+    where V: FnOnce(T) -> std::result::Result<(), String>, E: FnOnce() -> String,
+    requires forall|c: T| #[trigger] validate.requires((c,)), invalid.requires(()),
+    ensures if scope.is_some() && !((scope matches Some(Some(s)) && s@ == "selected-tests"@)
+        && (version == Some(4) || version == Some(5)) && incomplete && bindings && object) {
+        out matches Err(e) && invalid.ensures((), e)
+    } else {
+        match coverage { None => out == Ok(()), Some(c) => validate.ensures((c,), out) }
+    },
+{
+    if let Some(name) = scope {
+        if !closure_scope(version, name, incomplete, bindings, object) { return Err(invalid()); }
+    }
+    match coverage { Some(c) => validate(c), None => Ok(()) }
+}
+
 fn closure_bindings(version: Option<u64>, complete: bool, present: bool) -> (ok: bool)
     ensures ok == (((version matches Some(v) && 3 <= v <= 5) && complete) ==> present),
 { !matches!(version, Some(3..=5)) || !complete || present }
@@ -1422,14 +1446,10 @@ pub fn config(v: &Value) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2c9edbf04f0752fe687eb233d1ef957549a7c12b82c126ff92034c3e3122dcfa Project coverage, bindings and scope from JSON into closure_bindings and closure_scope before checking the coverage shape.
+// verus-boundary 85fc0a2a9f1468ce9a97e8dac77bc62eb79d6d9e7c09287a031624203d91f244 Decode binding records and provide optional fields and coverage shape validation to closure_fields, closure_bindings and closure_sections.
 pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
-    let closure_optional = if matches!(version, Some(3..=5)) {
-        vec!["bindings", "coverage", "scope"]
-    } else {
-        vec![]
-    };
-    object(closure, &["status", "unresolved"], &closure_optional)?;
+    let optional = closure_fields(version, &["bindings", "coverage", "scope"]);
+    object(closure, &["status", "unresolved"], optional)?;
     choice(&closure["status"], &["incomplete", "declared-complete"])?;
     strings(&closure["unresolved"])?;
     if !closure_bindings(
@@ -1449,21 +1469,19 @@ pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
             nonempty_strings(&binding["inputs"])?;
         }
     }
-    if let Some(scope) = closure.get("scope") {
-        if !closure_scope(
-            version,
-            scope.as_str(),
-            closure["status"] == "incomplete",
-            closure["bindings"].is_array(),
-            closure["coverage"].is_object(),
-        ) {
-            return Err("selected-tests requires a v4 incomplete closure with bindings and explicit coverage".into());
-        }
-    }
-    if let Some(coverage) = closure.get("coverage") {
-        crate::input_coverage::shape(coverage, closure)?;
-    }
-    Ok(())
+    closure_sections(
+        closure.get("scope").map(Value::as_str),
+        version,
+        closure["status"] == "incomplete",
+        closure["bindings"].is_array(),
+        closure["coverage"].is_object(),
+        closure.get("coverage"),
+        |coverage| crate::input_coverage::shape(coverage, closure),
+        || {
+            "selected-tests requires a v4 incomplete closure with bindings and explicit coverage"
+                .into()
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

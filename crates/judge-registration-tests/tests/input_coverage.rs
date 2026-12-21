@@ -41,6 +41,74 @@ fn coverage() -> Value {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn scoped_selectors_stop_at_the_first_error_and_forward_fixed_inputs() {
+    let mut h = BoundHost::new();
+    h.host.edit(".chrono-harness/judges.json", |doc| {
+        for name in ["filemap", "routes"] {
+            let mut judge = doc["judges"][0].clone();
+            judge["id"] = json!(name);
+            judge["executable"] = json!(".chrono-harness/bin/chrono-harness");
+            doc["judges"].as_array_mut().unwrap().push(judge);
+        }
+    });
+    h.host.edit(CONFIG, |cfg| {
+        let mut c = coverage();
+        for consumer in [
+            "judge:filemap".to_owned(), "judge:routes".to_owned(),
+            format!("operation:{}", cfg["canonical_check"]["operation"].as_str().unwrap()),
+            format!("operation:{}", cfg["canonical_check"]["inputs"]["local"]["operation"].as_str().unwrap()),
+            format!("operation:{}", cfg["canonical_check"]["inputs"]["ci"]["operation"].as_str().unwrap()),
+        ] {
+            c["required"].as_array_mut().unwrap().push(json!({"consumer":consumer,"domains":["runtime"]}));
+            c["rows"].as_array_mut().unwrap().push(json!({"consumer":consumer,"domain":"runtime","state":"not-applicable","bindings":[],"reason":"fixture"}));
+        }
+        cfg["input_closure"]["status"] = json!("incomplete");
+        cfg["input_closure"]["scope"] = json!("selected-tests");
+        cfg["input_closure"]["coverage"] = c;
+    });
+    let state = h.host.root().join(".chrono-harness/state");
+    let routes = state.join("routes-request.json");
+    let mut impact = json!({"tests":["test:chosen"],"retired_tests":[],"findings":[
+        {"level":"warning"},{"level":"error","message":"first failure"},{"level":"error","message":"later failure"}
+    ]});
+    write(&state, "endpoint-impact.json", &impact);
+    let (exit, report) = h.run();
+    let findings = report["findings"].to_string();
+    assert_ne!(exit, 0);
+    assert!(
+        findings.contains("first failure") && !findings.contains("later failure"),
+        "{findings}"
+    );
+    assert!(!routes.exists());
+    impact["findings"] = json!([{"level":"warning"}]);
+    write(&state, "endpoint-impact.json", &impact);
+    let (exit, report) = h.run();
+    assert_eq!(exit, 0, "{}", report["findings"]);
+    let endpoint: Value =
+        serde_json::from_slice(&fs::read(state.join("endpoint-request.json")).unwrap()).unwrap();
+    assert_eq!(
+        endpoint,
+        json!({"config":CONFIG,"base":h.host.base,"candidate":h.host.candidate})
+    );
+    let received: Value = serde_json::from_slice(&fs::read(routes).unwrap()).unwrap();
+    assert_eq!(received["tests"], impact["tests"]);
+    assert_eq!(received["retired_tests"], impact["retired_tests"]);
+    assert_eq!(
+        received["base"][CONFIG]["input_closure"]["status"],
+        "declared-complete"
+    );
+    assert_eq!(
+        received["candidate"][CONFIG]["input_closure"]["scope"],
+        "selected-tests"
+    );
+    assert_eq!(
+        report["outputs"]["input_selection"]["selected_tests"],
+        impact["tests"]
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn optional_coverage_adopts_without_rewriting_legacy_v3_and_preserves_claim_boundary() {
     let mut h = BoundHost::new();
     let (exit, legacy) = h.run();

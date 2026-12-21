@@ -6944,6 +6944,16 @@ fn project_input_coverage_belongs_to_its_fixed_endpoint_and_own_plan() {
         error.contains("missing coverage rows") && error.contains("runtime"),
         "{error}"
     );
+    let mut ordered = query.clone();
+    let bindings = &mut ordered["documents"][fragment]["test_input_closure"]["bindings"];
+    for id in ["z-last", "a-first"] {
+        let mut binding = host["bindings"][0].clone();
+        binding["id"] = json!(id);
+        bindings.as_array_mut().unwrap().push(binding);
+    }
+    let error = read(&ordered).unwrap_err();
+    assert!(error.contains("coverage omits binding a-first"), "{error}");
+
     let mut omitted = query.clone();
     let runtime = &mut omitted["documents"][fragment]["test_input_closure"]["coverage"]["rows"][0];
     runtime["state"] = json!("not-applicable");
@@ -6972,7 +6982,16 @@ fn project_input_coverage_belongs_to_its_fixed_endpoint_and_own_plan() {
         .as_array_mut()
         .unwrap()
         .push(host["coverage"]["required"][0].clone());
-    assert!(read(&query).unwrap_err().contains("test:lab"));
+    let duplicate = read(&query).unwrap_err();
+    assert!(
+        duplicate.contains("duplicate consumer test:lab"),
+        "{duplicate}"
+    );
+    query["documents"][profile]["input_closure"]["bindings"] = host["bindings"].clone();
+    let collision = read(&query).unwrap_err();
+    assert!(collision.contains(&format!(
+        "duplicate id lab-runtime: {profile}#/input_closure/bindings/0 and {fragment}#/test_input_closure/bindings/0"
+    )), "{collision}");
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -7064,6 +7083,33 @@ fn retired_domains_remain_unknown_and_other_selected_domains_still_block() {
     let new = support::load(&candidate);
     let retired = BTreeSet::from(["test:t".to_owned()]);
     let selected = BTreeSet::new();
+    for (omitted, first) in [
+        (vec!["judge:registration", "judge:filemap"], "judge:filemap"),
+        (
+            vec!["operation:prepare.local", "operation:prepare.ci"],
+            "operation:prepare.ci",
+        ),
+        (vec!["operation:validate.delta"], "operation:validate.delta"),
+    ] {
+        let mut missing = base.clone();
+        let coverage = &mut missing.get_mut(support::CONFIG).unwrap()["input_closure"]["coverage"];
+        for key in ["required", "rows"] {
+            coverage[key]
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| !omitted.contains(&row["consumer"].as_str().unwrap()));
+        }
+        assert_eq!(
+            chrono_judge_registration::historical_obligations(
+                &support::load(&missing),
+                &new,
+                &selected,
+                &retired
+            )
+            .unwrap_err(),
+            format!("base: missing selected-tests coverage for {first}")
+        );
+    }
     let mut wrong_reasons = base.clone();
     wrong_reasons.get_mut(support::CONFIG).unwrap()["input_closure"]["unresolved"] =
         json!(["other"]);

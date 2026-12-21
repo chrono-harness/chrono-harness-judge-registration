@@ -592,6 +592,28 @@ fn main() -> ExitCode {
             }
         }
         [op] if op == "record-command-v1" => record_classification(),
+        [op] if op == "endpoint-tests" => {
+            let query: Value = serde_json::from_reader(std::io::stdin()).unwrap();
+            assert_eq!(query["config"], ".chrono-harness/config.json");
+            assert_ne!(query["base"], query["candidate"]);
+            let state = Path::new(".chrono-harness/state");
+            std::fs::write(state.join("endpoint-request.json"), query.to_string()).unwrap();
+            let impact = std::fs::read_to_string(state.join("endpoint-impact.json")).unwrap();
+            println!("{impact}");
+            Ok(())
+        }
+        [op] if op == "global-selection" => {
+            let query: Value = serde_json::from_reader(std::io::stdin()).unwrap();
+            assert_eq!(query["config"], ".chrono-harness/config.json");
+            assert!(query["base"].is_object() && query["candidate"].is_object());
+            std::fs::write(
+                ".chrono-harness/state/routes-request.json",
+                query.to_string(),
+            )
+            .unwrap();
+            println!("{}", query["tests"]);
+            Ok(())
+        }
         [op] if op == "check-unit-assignments-v1" => {
             let query: Value = serde_json::from_reader(std::io::stdin()).unwrap();
             assert_eq!(query["plans"], json!({}));
