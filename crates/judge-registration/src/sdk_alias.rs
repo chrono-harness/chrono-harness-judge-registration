@@ -44,6 +44,14 @@ fn sdk_platform(platform:&str,selected:Option<&str>) -> (ok:bool)
     ensures ok==(selected matches Some(s) && s@==platform@),
 { selected==Some(platform) }
 
+/// The first component names the logical root only for current relative declarations.
+fn sdk_member<'a>(current:bool, declared:&str, first:&str, suffix:&'a str)
+    -> (member:Option<&'a str>)
+    ensures member == if current && declared@ == first@ {Some(suffix)} else {None},
+{
+    if current && declared == first {Some(suffix)} else {None}
+}
+
 fn walk_input(valid:bool,root:bool,within:bool) -> (ok:bool)
     ensures ok==(valid && !root && within),
 { valid && !root && within }
@@ -273,7 +281,10 @@ mod native {
         }
 
         // verus-boundary 4211a3db9d56eb8b0c91b4b9287e8d71c95b42f1471c8fa5a2d62b3ae23b039b Expand OS paths against the selected parent under select_root and require_sdk.
-        fn at_root(self, location: &str, selected: &str) -> Result<(Self, String), String> {
+        fn at_root(self, location: &str, selected: &str, current: bool) -> Result<(Self, String), String> {
+            super::require_sdk((), absolute(selected) && selected.ends_with(".sdk"), || {
+                format!("invalid selected SDK: {selected}")
+            })?;
             let is_absolute = self.sdk_root.starts_with('/');
             let (alias, location) = super::select_root(
                 (self, location.to_owned()),
@@ -282,7 +293,15 @@ mod native {
                     let parent = Path::new(selected)
                         .parent()
                         .ok_or("missing selected SDK parent")?;
-                    let expand = |path: &str| parent.join(path).to_string_lossy().into_owned();
+                    let declared = alias.sdk_root.clone();
+                    let expand = |path: &str| {
+                        let (first, suffix) = path.split_once('/').unwrap_or((path, ""));
+                        match super::sdk_member(current, &declared, first, suffix) {
+                            Some("") => selected.to_owned(),
+                            Some(member) => format!("{selected}/{member}"),
+                            None => parent.join(path).to_string_lossy().into_owned(),
+                        }
+                    };
                     alias.sdk_root = expand(&alias.sdk_root);
                     alias.resolved = expand(&alias.resolved);
                     for link in &mut alias.links {
@@ -305,10 +324,12 @@ mod native {
             declared: &Value,
             location: &str,
             observed: &Value,
+            current: bool,
         ) -> Result<bool, String> {
             let selected = Self::observation(observed)?;
-            let (expected, _) =
-                Self::declaration(declared, location)?.at_root(location, &selected.sdk_root)?;
+            let (expected, actual_location) =
+                Self::declaration(declared, location)?.at_root(location, &selected.sdk_root, current)?;
+            expected.walk(&actual_location, |_, _, _| Ok(()))?;
             Ok(serde_json::json!(expected) == *observed)
         }
 
@@ -447,7 +468,7 @@ mod native {
                 alias.bind_platform(Some(&platform))?;
                 super::cached_sdk(&mut self.0, || selected_sdk(root, config, environment))?;
                 let selected = self.0.as_deref().unwrap();
-                let (alias, location) = alias.at_root(location, selected)?;
+                let (alias, location) = alias.at_root(location, selected, config["schema_version"] == 5)?;
                 let path = alias.resolve(&location)?;
                 let (digest, length) = inputs::observe_file(&path)?
                     .ok_or_else(|| format!("missing SDK input: {}", path.display()))?;

@@ -2651,6 +2651,7 @@ fn validate_endpoints(
                         declared,
                         schema::string(&input["location"])?,
                         observed,
+                        cfg["schema_version"] == 5,
                     )
                 })?;
             if !sdk_matches {
