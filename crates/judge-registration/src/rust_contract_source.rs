@@ -114,6 +114,46 @@ fn attachment(gap: bool, kind: &str, docs: bool, marker: bool) -> (out: Attachme
     if kind == "function_item" { Attachment::Function } else { Attachment::Stop }
 }
 
+#[verifier::prophetic]
+spec fn attached_step<T,F: Fn(Option<&T>, &T) -> Attachment>(
+    rows: &[T], step: F, i: int, kind: Attachment,
+) -> bool {
+    step.ensures((if i == 0 { None } else { Some(&rows[i-1]) }, &rows[i]), kind)
+}
+
+fn attachment_target<'a,T,F: Fn(Option<&T>, &T) -> Attachment>(rows: &'a [T], step: F)
+    -> (out: Result<&'a T, &'static str>)
+    requires forall|prev:Option<&T>, next:&T| #[trigger] step.requires((prev,next)),
+    ensures
+        (out == Err("boundary annotation must immediately precede a production function") &&
+            forall|i:int| 0 <= i < rows.len() ==> #[trigger] attached_step(rows,step,i,Attachment::Continue))
+        || exists|i:int, k:Attachment| 0 <= i < rows.len() && #[trigger] attached_step(rows,step,i,k)
+            && (forall|j:int| 0 <= j < i ==> #[trigger] attached_step(rows,step,j,Attachment::Continue))
+            && match k {
+                Attachment::Stop => out == Err("boundary annotation must immediately precede a production function"),
+                Attachment::Duplicate => out == Err("duplicate boundary annotation"),
+                Attachment::Function => out == Ok(&rows[i]),
+                Attachment::Continue => false,
+            },
+{
+    for i in 0..rows.len()
+        invariant
+            forall|prev:Option<&T>, next:&T| #[trigger] step.requires((prev,next)),
+            forall|j:int| 0 <= j < i ==> #[trigger] attached_step(rows,step,j,Attachment::Continue),
+    {
+        let previous = if i == 0 { None } else { Some(&rows[i-1]) };
+        let action = step(previous, &rows[i]);
+        assert(attached_step(rows,step,i as int,action));
+        match action {
+            Attachment::Continue => (),
+            Attachment::Stop => return Err("boundary annotation must immediately precede a production function"),
+            Attachment::Duplicate => return Err("duplicate boundary annotation"),
+            Attachment::Function => return Ok(&rows[i]),
+        }
+    }
+    Err("boundary annotation must immediately precede a production function")
+}
+
 fn inherited_exclusion(parent: bool, local: bool) -> (excluded: bool)
     ensures excluded == (parent || local),
 {
@@ -128,11 +168,15 @@ fn parsed_tree<T>(tree: Option<T>) -> (out: Result<T, &'static str>)
     tree.ok_or("Rust parser stopped before producing a tree")
 }
 
-fn data_kind(kind: &str) -> (ok: bool)
-    ensures ok == !(kind@ == "function_item"@ || kind@ == "function_signature_item"@
+spec fn data_allowed(kind: &str) -> bool {
+    !(kind@ == "function_item"@ || kind@ == "function_signature_item"@
         || kind@ == "closure_expression"@ || kind@ == "macro_invocation"@
         || kind@ == "macro_definition"@ || kind@ == "mod_item"@
-        || kind@ == "attribute_item"@ || kind@ == "inner_attribute_item"@),
+        || kind@ == "attribute_item"@ || kind@ == "inner_attribute_item"@)
+}
+
+fn data_kind(kind: &str) -> (ok: bool)
+    ensures ok == data_allowed(kind),
 {
     kind != "function_item" && kind != "function_signature_item" && kind != "closure_expression"
         && kind != "macro_invocation" && kind != "macro_definition" && kind != "mod_item"
@@ -146,14 +190,55 @@ fn initialized_static<F: FnOnce() -> bool>(kind: &str, initialized: bool, data: 
     kind == "static_item" && initialized && data()
 }
 
-fn complete_list<F: FnOnce() -> bool>(error: bool, any: bool, all: F) -> (ok: bool)
-    requires all.requires(()),
-    ensures if !error && any { all.ensures((), ok) } else { !ok },
+fn thread_items<'a, B: FnOnce() -> Option<&'a str>>(path: Option<&str>, body: B)
+    -> (out: Option<&'a str>)
+    requires body.requires(()),
+    ensures if path matches Some(p) && p@ == "::std::thread_local"@ {
+        body.ensures((), out)
+    } else { out.is_none() },
 {
-    !error && any && all()
+    if path != Some("::std::thread_local") { return None; }
+    body()
 }
 
-enum NameEdit { Capitalize, Blank, Preserve }
+fn thread_data<T, P, V>(items: Option<&str>, parse_items: P, verify: V) -> (ok: bool)
+    where P: FnOnce(&str) -> Result<T, String>, V: FnOnce(T) -> bool,
+    requires forall|text:&str| #[trigger] parse_items.requires((text,)),
+        forall|tree:T| #[trigger] verify.requires((tree,)),
+    ensures match items {
+        None => !ok,
+        Some(s) => (!ok && exists|e:String| #[trigger] parse_items.ensures((s,), Err(e))) ||
+            exists|t:T| #[trigger] parse_items.ensures((s,), Ok(t)) && verify.ensures((t,), ok),
+    },
+{
+    let Some(text) = items else { return false; };
+    let Ok(tree) = parse_items(text) else { return false; };
+    assert(parse_items.ensures((text,), Ok(tree)));
+    verify(tree)
+}
+
+fn data_children<F: Fn(u32) -> Option<bool>>(kind: &str, count: u32, child: F) -> (ok: bool)
+    requires forall|i:u32| i < count ==> #[trigger] child.requires((i,)),
+    ensures if ok {
+        data_allowed(kind) && forall|i:u32| i < count ==>
+            #[trigger] child.ensures((i,), None) || child.ensures((i,), Some(true))
+    } else { !data_allowed(kind) || exists|i:u32| i < count && #[trigger] child.ensures((i,), Some(false)) },
+{
+    if !data_kind(kind) { return false; }
+    selected_list(false, false, count, child)
+}
+
+enum NameEdit { Capitalize, Blank, Preserve, Descend }
+
+fn grammar_edit<F: FnOnce() -> NameEdit>(kind: &str, identifier: F) -> (edit: NameEdit)
+    requires identifier.requires(()),
+    ensures if kind@ == "identifier"@ { identifier.ensures((), edit) }
+        else { edit == if kind@ == "token_tree"@ { NameEdit::Descend } else { NameEdit::Preserve } },
+{
+    if kind == "identifier" { identifier() }
+    else if kind == "token_tree" { NameEdit::Descend }
+    else { NameEdit::Preserve }
+}
 
 fn grammar_name(name: &str, next: Option<&str>, borrowed: bool, pipe: bool, group: bool)
     -> (edit: NameEdit)
@@ -190,12 +275,42 @@ fn delimited(first: Option<u8>, last: Option<u8>, closed: bool) -> (ok: bool)
         | (Some(b'['), Some(b']')))
 }
 
-fn reparse<T, F: FnOnce() -> Result<T, String>>(tree: T, before: &str, after: &str, retry: F)
-    -> (out: Result<T, String>)
-    requires retry.requires(()),
-    ensures if before@ == after@ { out == Ok(tree) } else { retry.ensures((), out) },
+fn block_input<F: FnOnce() -> String, E: FnOnce() -> String>(valid: bool, make: F, error: E)
+    -> (out: Result<String, String>)
+    requires make.requires(()), error.requires(()),
+    ensures if valid { out matches Ok(block) && make.ensures((), block) }
+        else { out matches Err(e) && error.ensures((), e) },
 {
-    if before == after { Ok(tree) } else { retry() }
+    if valid { Ok(make()) } else { Err(error()) }
+}
+
+// Retry only after a syntax error and only with a changed grammar buffer.
+fn reparse<T, G, P>(tree: T, failed: bool, original: &str, edit: G, parse_again: P)
+    -> (out: Result<T, String>)
+    where G: FnOnce() -> String, P: FnOnce(String) -> Result<T, String>,
+    requires edit.requires(()), forall|s:String| #[trigger] parse_again.requires((s,)),
+    ensures if !failed { out == Ok(tree) }
+        else { exists|s:String| #[trigger] edit.ensures((), s) &&
+            if s@ == original@ { out == Ok(tree) } else { parse_again.ensures((s,), out) } },
+{
+    if !failed { return Ok(tree); }
+    let input = edit();
+    assert(edit.ensures((), input));
+    if original == input.as_str() { Ok(tree) } else { parse_again(input) }
+}
+
+fn block_result<T, B, M>(tree: T, checked: Result<(), String>, has_items: B, missing: M)
+    -> (out: Result<T, String>)
+    where B: FnOnce(&T) -> bool, M: FnOnce() -> String,
+    requires has_items.requires((&tree,)), missing.requires(()),
+    ensures match checked {
+        Err(e) => out == Err(e),
+        Ok(()) => (has_items.ensures((&tree,), true) && out == Ok(tree))
+            || (has_items.ensures((&tree,), false) && (out matches Err(e) && missing.ensures((), e))),
+    },
+{
+    checked?;
+    if has_items(&tree) { Ok(tree) } else { Err(missing()) }
 }
 
 fn verus_child(invocation: bool, name: &str, kind: &str) -> (yes: bool)
@@ -391,6 +506,33 @@ fn rust_errors<F, C>(error: bool, missing: bool, report: F, count: u32, child: C
     Ok(())
 }
 
+fn selected_list<C: Fn(u32) -> Option<bool>>(failed: bool, required: bool, count: u32, child: C) -> (ok: bool)
+    requires forall|i:u32| i < count ==> #[trigger] child.requires((i,)),
+    ensures if failed { !ok } else if ok {
+        (!required || exists|i:u32| i < count && #[trigger] child.ensures((i,), Some(true))) &&
+        forall|j:u32| j < count ==> #[trigger] child.ensures((j,), None) || child.ensures((j,), Some(true))
+    } else {
+        (required && forall|j:u32| j < count ==> #[trigger] child.ensures((j,), None)) ||
+        exists|i:u32| i < count && #[trigger] child.ensures((i,), Some(false))
+    },
+{
+    if failed { return false; }
+    let mut seen = false;
+    for i in 0..count
+        invariant
+            !failed,
+            forall|j:u32| j < count ==> #[trigger] child.requires((j,)),
+            forall|j:u32| j < i ==> #[trigger] child.ensures((j,), None) || child.ensures((j,), Some(true)),
+            seen ==> exists|j:u32| j < i && #[trigger] child.ensures((j,), Some(true)),
+            !seen ==> forall|j:u32| j < i ==> #[trigger] child.ensures((j,), None),
+    {
+        let result = child(i);
+        assert(child.ensures((i,), result));
+        match result { Some(false) => return false, Some(true) => seen = true, None => () }
+    }
+    !required || seen
+}
+
 fn attribute_errors<F, C>(kind: &str, configured: F, count: u32, child: C) -> (ok: bool)
     where F: FnOnce() -> bool, C: Fn(u32) -> Option<bool>,
     requires configured.requires(()), forall|i:u32| i < count ==> #[trigger] child.requires((i,)),
@@ -404,20 +546,13 @@ fn attribute_errors<F, C>(kind: &str, configured: F, count: u32, child: C) -> (o
         },
 {
     if kind == "attribute" { return configured(); }
-    let mut seen = false;
-    for i in 0..count
-        invariant
-            kind@ != "attribute"@,
-            forall|j:u32| j < count ==> #[trigger] child.requires((j,)),
-            forall|j:u32| j < i ==> #[trigger] child.ensures((j,), None) || child.ensures((j,), Some(true)),
-            seen ==> exists|j:u32| j < i && #[trigger] child.ensures((j,), Some(true)),
-            !seen ==> forall|j:u32| j < i ==> #[trigger] child.ensures((j,), None),
-    {
-        let result = child(i);
-        assert(child.ensures((i,), result));
-        match result { Some(false) => return false, Some(true) => seen = true, None => () }
-    }
-    seen
+    selected_list(false, true, count, child)
+}
+
+fn named_kind<T>(node: T, named: bool, kind: &str, expected: &str) -> (out: Option<T>)
+    ensures out == if named && kind@ == expected@ { Some(node) } else { None },
+{
+    if named && kind == expected { Some(node) } else { None }
 }
 
 enum Scope { Named, Impl, Other }
@@ -762,79 +897,85 @@ mod native {
 
     // A bare thread_local! may resolve to a macro that generates items.
     // Only admit standard declarations whose entire body parses as data.
-    // verus-boundary 3e25ae2f0c07bdc58d5866d07a6f508d0dadfe389d18011ff0c7c3ab2541c9f4 Parse the standard macro body through Tree-sitter and supply its declarations to complete_list and initialized_static.
+    // verus-boundary 084a28bb14411b6f99a87c2e37c480c3cbeebeb1e4292f65a1394c46037d7864 Read macro paths, token spans and parser children for thread_items, thread_data and selected_list.
     fn standard_thread_locals(node: Node<'_>, source: &str) -> bool {
-        if !node
-            .child_by_field_name("macro")
-            .is_some_and(|path| spelling(path, source) == "::std::thread_local")
-        {
-            return false;
-        }
-        let Some(body) = named(node).find(|n| n.kind() == "token_tree") else {
-            return false;
-        };
-        let text = spelling(body, source);
-        let Some(items) = text.get(1..text.len().saturating_sub(1)) else {
-            return false;
-        };
-        let Ok(tree) = parse(tree_sitter_rust::LANGUAGE.into(), items) else {
-            return false;
-        };
-        // verus-boundary 86b570cb308a0fd9cdb2c4ee1a01c5f2b204c6ddcb9fea0f186bd7173accb81c Visit native named child nodes recursively under the data_kind restriction.
+        // verus-boundary 1ed386a67d611fa8c95f56eb9007d1b3e6e7fd5ec11c885a65c694a93dfdf900 Read named child nodes recursively for data_children.
         fn data(node: Node<'_>) -> bool {
-            super::data_kind(node.kind()) && named(node).all(data)
-        }
-        let root = tree.root_node();
-        let mut declarations = named(root).filter(|n| !comment(*n)).peekable();
-        super::complete_list(root.has_error(), declarations.peek().is_some(), || {
-            declarations.all(|n| {
-                super::initialized_static(
-                    n.kind(),
-                    n.child_by_field_name("value").is_some(),
-                    || data(n),
-                )
+            super::data_children(node.kind(), node.child_count(), |i| {
+                node.child(i).filter(|n| n.is_named()).map(data)
             })
-        })
+        }
+        let items = super::thread_items(
+            node.child_by_field_name("macro")
+                .map(|n| spelling(n, source)),
+            || {
+                let body = super::first_selected(node.child_count(), |i| {
+                    let n = node.child(i)?;
+                    super::named_kind(n, n.is_named(), n.kind(), "token_tree")
+                })?;
+                let text = spelling(body, source);
+                text.get(1..text.len().saturating_sub(1))
+            },
+        );
+        super::thread_data(
+            items,
+            |text| parse(tree_sitter_rust::LANGUAGE.into(), text),
+            |tree| {
+                let root = tree.root_node();
+                super::selected_list(root.has_error(), true, root.child_count(), |i| {
+                    let n = root.child(i).filter(|n| n.is_named() && !comment(*n))?;
+                    Some(super::initialized_static(
+                        n.kind(),
+                        n.child_by_field_name("value").is_some(),
+                        || data(n),
+                    ))
+                })
+            },
+        )
     }
 
     // On a failed parse, distinguish Rust names from Verus syntax in the
     // grammar input only. Keep original byte offsets for names and digests.
-    // verus-boundary 2e9f26b2ca5c4a5cb8b248cddac8e7e8a05fe2f04e346f0aec3084de33d66a11 Extract adjacent non-comment tokens and apply grammar_name edits to a separate grammar buffer.
+    // verus-boundary f799f647af8fa7260d66e48c437a06623a1e8bd9ee28a240d5dc97683aab6cc4 Read non-comment siblings and apply grammar_edit and grammar_name in a separate grammar buffer.
     fn disambiguate_names(node: Node<'_>, source: &str, base: usize, text: &mut String) {
-        if node.kind() == "identifier" {
+        let edit = super::grammar_edit(node.kind(), || {
             let mut rest = std::iter::successors(node.next_sibling(), Node::next_sibling)
                 .filter(|n| !comment(*n))
                 .map(|n| spelling(n, source));
             let next = rest.next();
-            let start = "verus!".len() + (node.start_byte() - base);
             let name = spelling(node, source);
             let borrowed = name == "raw"
                 && std::iter::successors(node.prev_sibling(), Node::prev_sibling)
                     .find(|n| !comment(*n))
                     .is_some_and(|n| spelling(n, source) == "&");
             let group = name == "broadcast" && rest.next().is_some_and(|s| s.starts_with('{'));
-            match super::grammar_name(
+            super::grammar_name(
                 name,
                 next,
                 borrowed,
                 next.is_some_and(|s| s.starts_with('|')),
                 group,
-            ) {
-                super::NameEdit::Capitalize => text[start..start + 1].make_ascii_uppercase(),
-                // Keep grouped imports at the original offsets in the grammar input.
-                super::NameEdit::Blank => {
-                    text.replace_range(start..start + "broadcast".len(), "         ")
-                }
-                super::NameEdit::Preserve => (),
+            )
+        });
+        match edit {
+            super::NameEdit::Capitalize => {
+                let start = "verus!".len() + (node.start_byte() - base);
+                text[start..start + 1].make_ascii_uppercase()
             }
-        } else if node.kind() == "token_tree" {
-            for child in named(node) {
-                disambiguate_names(child, source, base, text);
+            super::NameEdit::Blank => {
+                let start = "verus!".len() + (node.start_byte() - base);
+                text.replace_range(start..start + "broadcast".len(), "         ")
+            }
+            super::NameEdit::Preserve => (),
+            super::NameEdit::Descend => {
+                for child in named(node) {
+                    disambiguate_names(child, source, base, text);
+                }
             }
         }
     }
 
-    // verus-boundary 49f0014bf8d14f041d014e72f66a813ae0b444955437bef110ee899912f4ba05 Observe parser delimiters and parse errors for delimited and reparse while preserving original source offsets.
+    // verus-boundary adab62d31eee2480eb9fa888f111718e109eb6d8a0ac8629b0bc22e1792a872b Supply source delimiters, Tree-sitter observations and original coordinates to block_input, reparse and block_result.
     fn parse_verus_body(
         body: Node<'_>,
         source: &str,
@@ -842,36 +983,51 @@ mod native {
         offset: usize,
     ) -> Result<(String, Tree), String> {
         let text = spelling(body, source);
-        if !super::delimited(
+        let valid = super::delimited(
             text.as_bytes().first().copied(),
             text.as_bytes().last().copied(),
             body.child_count()
                 .checked_sub(1)
                 .and_then(|i| body.child(i))
                 .is_some_and(|end| !end.is_missing()),
-        ) {
-            return Err(format!(
-                "{path}:{}: could not parse production Rust/Verus syntax",
-                offset + 1
-            ));
-        }
-        let inner = &text[1..text.len() - 1];
-        let block = format!("verus!{{{inner}}}");
-        let mut tree = parse(tree_sitter_verus::LANGUAGE.into(), &block)?;
-        if tree.root_node().has_error() {
-            let mut grammar_input = block.clone();
-            disambiguate_names(body, source, body.start_byte(), &mut grammar_input);
-            tree = super::reparse(tree, &block, &grammar_input, || {
-                parse(tree_sitter_verus::LANGUAGE.into(), &grammar_input)
-            })?;
-        }
-        verify_parse(tree.root_node(), path, offset)?;
-        if !named(tree.root_node()).any(|node| node.kind() == "verus_block") {
-            return Err(format!(
-                "{path}:{}: could not parse verus! items",
-                offset + 1
-            ));
-        }
+        );
+        let block = super::block_input(
+            valid,
+            || format!("verus!{{{}}}", &text[1..text.len() - 1]),
+            || {
+                format!(
+                    "{path}:{}: could not parse production Rust/Verus syntax",
+                    offset + 1
+                )
+            },
+        )?;
+        let tree = parse(tree_sitter_verus::LANGUAGE.into(), &block)?;
+        let failed = tree.root_node().has_error();
+        let tree = super::reparse(
+            tree,
+            failed,
+            &block,
+            || {
+                let mut grammar_input = block.clone();
+                disambiguate_names(body, source, body.start_byte(), &mut grammar_input);
+                grammar_input
+            },
+            |input| parse(tree_sitter_verus::LANGUAGE.into(), &input),
+        )?;
+        let checked = verify_parse(tree.root_node(), path, offset);
+        let tree = super::block_result(
+            tree,
+            checked,
+            |t| {
+                let root = t.root_node();
+                super::first_selected(root.child_count(), |i| {
+                    let n = root.child(i)?;
+                    super::named_kind(n, n.is_named(), n.kind(), "verus_block")
+                })
+                .is_some()
+            },
+            || format!("{path}:{}: could not parse verus! items", offset + 1),
+        )?;
         Ok((block, tree))
     }
 
@@ -936,7 +1092,7 @@ mod native {
         )
     }
 
-    // verus-boundary dfa2b0d2ebe9d6ed9a7137cefe5705bfec35a9127cab055bddbbd1daef0631aa Read comment fields, source coordinates and Tree-sitter node IDs for annotation and attachment.
+    // verus-boundary ab972058f56a6d98310a44f7fdc51c346d40cd82aaed72347c19b09e6c5fa080 Supply parsed annotations, Tree-sitter line spans, marker observations and IDs to attachment_target.
     fn boundaries<'s>(
         items: &[Node<'_>],
         source: &'s str,
@@ -950,7 +1106,7 @@ mod native {
             .enumerate()
             .filter(|(_, n)| marker(*n, source))
         {
-            let mut row = node.start_position().row;
+            let row = node.start_position().row;
             let location = format!("{path}:{}", offset + row + 1);
             let parsed = spelling(node, source)
                 .trim_end_matches('\r')
@@ -966,29 +1122,20 @@ mod native {
                 .is_empty();
             let hash = super::annotation(parsed, own_line)
                 .map_err(|reason| format!("{location}: {reason}"))?;
-            let mut target = None;
-            for next in &items[i + 1..] {
-                match super::attachment(
-                    next.start_position().row > row + 1,
+            let target = super::attachment_target(&items[i + 1..], |previous, next| {
+                let last = previous.map_or(row, |n| {
+                    let end = n.end_position();
+                    end.row.saturating_sub(usize::from(end.column == 0))
+                });
+                super::attachment(
+                    next.start_position().row > last + 1,
                     next.kind(),
                     named(*next).any(|n| n.kind() == "outer_doc_comment_marker"),
                     marker(*next, source),
-                ) {
-                    super::Attachment::Stop => break,
-                    super::Attachment::Continue => {
-                        let end = next.end_position();
-                        row = end.row.saturating_sub(usize::from(end.column == 0));
-                    }
-                    super::Attachment::Duplicate => {
-                        return Err(format!("{location}: duplicate boundary annotation"));
-                    }
-                    super::Attachment::Function => {
-                        target = Some(next.id());
-                        break;
-                    }
-                }
-            }
-            attached.insert(target.ok_or_else(||format!("{location}: boundary annotation must immediately precede a production function"))?,hash);
+                )
+            })
+            .map_err(|reason| format!("{location}: {reason}"))?;
+            attached.insert(target.id(), hash);
         }
         Ok(attached)
     }

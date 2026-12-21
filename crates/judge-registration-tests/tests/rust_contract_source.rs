@@ -443,6 +443,29 @@ pub fn second(x: bool) -> (matches: bool) ensures matches == x, {
     }
 
     #[test]
+    fn boundary_attachment_stops_at_the_first_decisive_sibling() {
+        let docs = format!("{MARK}\n/// first\n/// second\n");
+        assert_eq!(check(&format!("{docs}{RULE}"), false), Ok(()));
+        for (middle, reason) in [
+            (MARK, "duplicate boundary annotation"),
+            (
+                "",
+                "boundary annotation must immediately precede a production function",
+            ),
+            (
+                "const C: u8 = 0;",
+                "boundary annotation must immediately precede a production function",
+            ),
+        ] {
+            let source = format!("{docs}{middle}\n{RULE}");
+            assert_eq!(
+                check(&source, false).unwrap_err(),
+                format!("{PATH}:1: {reason}")
+            );
+        }
+    }
+
+    #[test]
     fn reports_methods_and_nested_functions_and_skips_test_modules() {
         let source = "trait T {fn declared(); fn f() {}} impl T for A { fn f(){ fn inner(){} } } #[cfg(test)] mod tests { fn test(){} } mod other { #![cfg(test)] fn test(){} }";
         let errors = check(source, true).unwrap_err();
@@ -472,6 +495,9 @@ pub fn second(x: bool) -> (matches: bool) ensures matches == x, {
         );
         for opaque in [
             "::std::thread_local! {}".to_string(),
+            "::std::thread_local! { /* no declarations */ }".to_string(),
+            source.replace("static NAMES", "const NAMES"),
+            source.replace("Vec::new()", "{ let f = || Vec::new(); f() }"),
             "::std::thread_local! { static VALUE: u8; }".to_string(),
             source.replace("new(0)", "new({ mod hidden; 0 })"),
             source.replace("new(0)", "new((|| 0)())"),
