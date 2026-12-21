@@ -280,7 +280,7 @@ mod native {
             Ok(super::observed_root(alias, absolute)?)
         }
 
-        // verus-boundary 1077f3a3dba0d5e6b1cdaa4b8aedd64fc92ea935f8450463ef59ed575f57df55 Supply OS path components to sdk_member and expand relative SDK paths under select_root.
+        // verus-boundary 0b6c7c11e4a13740718dc1028b826af1a5338bdfb64b011dc3c16d4351603f7d Supply OS path components to sdk_member and expand relative SDK paths under select_root.
         fn at_root(
             self,
             location: &str,
@@ -324,7 +324,7 @@ mod native {
             Ok((alias, location))
         }
 
-        // verus-boundary 7faab33f02965da5ef30ab4f9a5ec200eb87e2283266e47d9a7b9a9f55ef1855 Rebase the checked declaration and compare its serialized JSON with the supplied observation.
+        // verus-boundary 567f402638320e7f44821242a557add40e99ddb38d2a49f250b2cd578c5c4709 Rebase the checked declaration and compare its serialized JSON with the supplied observation.
         pub(crate) fn matches_observation(
             declared: &Value,
             location: &str,
