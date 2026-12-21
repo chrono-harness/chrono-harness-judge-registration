@@ -109,6 +109,114 @@ fn migration_run<C, T, R: FnOnce(C) -> Result<T, String>, L: FnOnce() -> Result<
     match original { Some(c) => replay(c), None => live() }
 }
 
+enum Conversion<T, L> { Original(T), Acquire(L) }
+
+fn acquire_source<T, L, V, B, A>(source: Option<Conversion<T,L>>, borrow: B, acquire: A)
+    -> (out: Result<Option<V>,String>)
+    where B: FnOnce(T) -> V, A: FnOnce(L) -> Result<Option<V>,String>,
+    requires
+        forall|t:T| source == Some(Conversion::Original(t)) ==> #[trigger] borrow.requires((t,)),
+        forall|l:L| source == Some(Conversion::Acquire(l)) ==> #[trigger] acquire.requires((l,)),
+    ensures match source {
+        None => out == Ok(None),
+        Some(Conversion::Original(t)) => out matches Ok(Some(v)) && borrow.ensures((t,), v),
+        Some(Conversion::Acquire(l)) => acquire.ensures((l,), out),
+    },
+{
+    match source {
+        None => Ok(None),
+        Some(Conversion::Original(t)) => Ok(Some(borrow(t))),
+        Some(Conversion::Acquire(l)) => acquire(l),
+    }
+}
+
+fn checked_receipts<T, F: Fn(&T) -> Result<(), String>>(version: &T, process: &T, check: F)
+    -> (out: Result<(), String>)
+    requires check.requires((version,)), check.requires((process,)),
+    ensures (out.is_err() && check.ensures((version,), out))
+        || (check.ensures((version,), Ok(())) && check.ensures((process,), out)),
+{
+    check(version)?;
+    check(process)
+}
+
+fn original_output<'a, T, C: FnOnce(&'a T) -> T, F: FnOnce() -> T>(
+    retained: Option<&'a T>, copy: C, build: F,
+) -> (out: T)
+    requires forall|t:&'a T| retained == Some(t) ==> #[trigger] copy.requires((t,)),
+        retained.is_none() ==> build.requires(()),
+    ensures match retained {
+        Some(t) => copy.ensures((t,), out),
+        None => build.ensures((), out),
+    },
+{
+    match retained { Some(t) => copy(t), None => build() }
+}
+
+fn profile_step<T, M, L>(action: ProfileAction, direct: M, legacy: L)
+    -> (out: Result<(bool, Option<T>), String>)
+    where M: FnOnce() -> T, L: FnOnce() -> Result<Option<T>, String>,
+    requires action is Match ==> direct.requires(()), action is Read ==> legacy.requires(()),
+    ensures match action {
+        ProfileAction::Skip => out == Ok((false, None)),
+        ProfileAction::Match => out matches Ok((false, Some(t))) && direct.ensures((), t),
+        ProfileAction::Read => match out {
+            Ok((required, row)) => required && legacy.ensures((), Ok(row)),
+            Err(e) => legacy.ensures((), Err(e)),
+        },
+    },
+{
+    match action {
+        ProfileAction::Skip => Ok((false, None)),
+        ProfileAction::Match => Ok((false, Some(direct()))),
+        ProfileAction::Read => Ok((true, legacy()?)),
+    }
+}
+
+fn selected_profile<T>(mut matching: Vec<T>, legacy: bool, allowed: bool)
+    -> (out: Result<Option<T>, &'static str>)
+    ensures if matching.len() == 0 && !legacy { out == Ok(None) }
+        else if matching.len() != 1 { out == Err("E_MIGRATION_PROFILE: missing/ambiguous historical profile") }
+        else if !allowed { out == Err("E_SCHEDULING_CONVERSION: historical registries require a decoder; scheduling cannot acquire its interpreter or execute conversion") }
+        else { out == Ok(Some(matching@[0])) },
+{
+    match profile_choice(matching.len(), legacy, allowed) {
+        Err(e) => Err(e),
+        Ok(false) => Ok(None),
+        Ok(true) => Ok(matching.pop()),
+    }
+}
+
+fn validator_search<'a, F: FnOnce(&'a str) -> bool>(validator: Option<&'a str>, search: F)
+    -> (out: bool)
+    requires forall|v:&'a str| validator == Some(v) ==> #[trigger] search.requires((v,)),
+    ensures match validator { None => !out, Some(v) => search.ensures((v,), out) },
+{
+    match validator { Some(v) => search(v), None => false }
+}
+
+// A missing target gets a synthetic index. The same validator name must see it too.
+fn validator_indices<'a, F, G>(id: &'a str, validator: &'a str, missing: usize, lookup: F, start: G)
+    -> (out: (usize, Option<usize>))
+    where F: FnOnce(&'a str) -> Option<usize>, G: FnOnce(&'a str) -> Option<usize>,
+    requires lookup.requires((id,)), start.requires((validator,)),
+    ensures (lookup.ensures((id,), Some(out.0)) || (lookup.ensures((id,), None) && out.0 == missing)),
+        if id@ == validator@ { out.1 == Some(out.0) } else { start.ensures((validator,), out.1) },
+{
+    let target = match lookup(id) { Some(i) => i, None => missing };
+    let origin = if id == validator { Some(target) } else { start(validator) };
+    (target, origin)
+}
+
+fn insert_judge<'a, F: FnOnce(&'a str, usize)>(
+    name: Option<&'a str>, index: usize, insert: F,
+)
+    requires forall|v:&'a str| name == Some(v) ==> #[trigger] insert.requires((v, index)),
+    ensures forall|v:&'a str| name == Some(v) ==> #[trigger] insert.ensures((v, index), ()),
+{
+    if let Some(v) = name { insert(v, index); }
+}
+
 fn declared_tool(absolute: bool, path: bool, present: bool) -> (ok: bool)
     ensures ok == (absolute && path && present),
 {
@@ -371,40 +479,40 @@ fn snapshot_route<V, S, T, F, C, L, N>(
     }
 }
 
-// Each successful report supplies the state consumed by the next report.
-fn ordered_reports<'a, A, S, F>(reports: &'a [A], initial: S, step: F)
+// Each successful row supplies the state consumed by the next row.
+fn ordered_rows<'a, A, S, F>(rows: &'a [A], initial: S, step: F)
     -> (out: Result<S, String>)
     where F: Fn(&'a A, S) -> Result<S, String>,
     requires forall|a:&'a A,s:S| #[trigger] step.requires((a,s)),
     ensures exists|states:Seq<S>| states.len() > 0 && states[0] == initial
-        && states.len() <= reports.len() + 1
+        && states.len() <= rows.len() + 1
         && (forall|i:int| 0 <= i < states.len()-1 ==> #[trigger] step.ensures(
-            (&reports@[i], states[i]), Ok(states[i+1])))
+            (&rows@[i], states[i]), Ok(states[i+1])))
         && match out {
-            Ok(value) => states.len() == reports.len()+1 && states.last() == value,
-            Err(e) => states.len() <= reports.len()
-                && step.ensures((&reports@[states.len()-1], states.last()), Err(e)),
+            Ok(value) => states.len() == rows.len()+1 && states.last() == value,
+            Err(e) => states.len() <= rows.len()
+                && step.ensures((&rows@[states.len()-1], states.last()), Err(e)),
         },
 {
     let mut state = initial;
     let ghost mut states = seq![initial];
-    for i in 0..reports.len()
+    for i in 0..rows.len()
         invariant
             forall|a:&'a A,s:S| #[trigger] step.requires((a,s)),
             states.len() == i+1, states[0] == initial, states.last() == state,
             forall|j:int| 0 <= j < i ==> #[trigger] step.ensures(
-                (&reports@[j], states[j]), Ok(states[j+1])),
+                (&rows@[j], states[j]), Ok(states[j+1])),
     {
-        match step(&reports[i], state) {
+        match step(&rows[i], state) {
             Err(e) => {
-                assert(states.len() <= reports.len());
+                assert(states.len() <= rows.len());
                 return Err(e);
             },
             Ok(next) => {
                 proof {
                     assert forall|j:int| 0 <= j <= i implies #[trigger] step.ensures(
-                        (&reports@[j], states.push(next)[j]), Ok(states.push(next)[j+1])) by {
-                        if j < i { assert(step.ensures((&reports@[j], states[j]), Ok(states[j+1]))); }
+                        (&rows@[j], states.push(next)[j]), Ok(states.push(next)[j+1])) by {
+                        if j < i { assert(step.ensures((&rows@[j], states[j]), Ok(states[j+1]))); }
                     }
                     states = states.push(next);
                 }
@@ -412,18 +520,18 @@ fn ordered_reports<'a, A, S, F>(reports: &'a [A], initial: S, step: F)
             }
         }
     }
-    assert(states.len() == reports.len()+1);
+    assert(states.len() == rows.len()+1);
     Ok(state)
 }
 
-fn first_registration<'a, T, F: Fn(&'a T) -> bool>(rows: &'a [T], matches_id: F)
+fn first_named<'a, T, F: Fn(&'a T) -> bool>(rows: &'a [T], missing: &'static str, matches_id: F)
     -> (out: Result<&'a T, &'static str>)
     requires forall|t:&'a T| #[trigger] matches_id.requires((t,)),
     ensures match out {
         Ok(t) => exists|i:int| 0 <= i < rows.len() && *t == rows@[i]
             && #[trigger] matches_id.ensures((&rows@[i],), true)
             && forall|j:int| 0 <= j < i ==> matches_id.ensures((&#[trigger] rows@[j],), false),
-        Err(e) => e@ == "original registration"@
+        Err(e) => e@ == missing@
             && forall|i:int| 0 <= i < rows.len() ==> matches_id.ensures((&#[trigger] rows@[i],), false),
     },
 {
@@ -434,7 +542,7 @@ fn first_registration<'a, T, F: Fn(&'a T) -> bool>(rows: &'a [T], matches_id: F)
     {
         if matches_id(&rows[i]) { return Ok(&rows[i]); }
     }
-    Err("original registration")
+    Err(missing)
 }
 
 fn conversion_record<T, F: FnOnce(Option<T>) -> Result<T, String>>(
@@ -1198,10 +1306,8 @@ fn migration_version(declaration: &Value, operation: &str, tool: &Tool) -> Resul
 }
 
 #[cfg(not(verus_keep_ghost))]
-enum Conversion<'a> {
-    Original(&'a Value),
-    Acquire(&'a dyn Fn(&Registrations, &Value) -> Result<Option<Value>, String>),
-}
+type NativeConversion<'a> =
+    Conversion<&'a Value, &'a dyn Fn(&Registrations, &Value) -> Result<Option<Value>, String>>;
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 2328a757822a371689c7203cd00ede5891edf3062aebcf068c37e71abb2d66f6 Supply the native default endpoint selections to config_binding_selected.
 fn config_binding(base: &Values, candidate: &Values, entry: &str) -> Result<Value, String> {
@@ -1816,7 +1922,7 @@ pub fn replay_conversion_request(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cddb30b3defe8287a0805df8e92af340181fc285732bb20840f21cec42e96858 Bind stream reads, unit set, digest and JSON fields to ordered_reports, first_registration, conversion_record, original_unit and retain_first.
+// verus-boundary ed62e705fb8f18db0f8a693d23fed5b469ddcdc9189620f369ebcb866bdccd32 Bind stream reads, unit set, digest and JSON fields to ordered_rows, first_named, conversion_record, original_unit and retain_first.
 fn read_retained_conversion(
     req: &Request,
     r: &Registrations,
@@ -1833,7 +1939,7 @@ fn read_retained_conversion(
         crate::wire::decode(text.as_bytes())
     })?;
     manifest_schema(&manifest.schema)?;
-    let (_, _, retained) = ordered_reports(
+    let (_, _, retained) = ordered_rows(
         &manifest.reports,
         (originals, BTreeSet::new(), None),
         |input, (originals, mut seen, retained)| {
@@ -1852,7 +1958,7 @@ fn read_retained_conversion(
             report_digest(&sha256(text.as_bytes()), &input.sha256)?;
             let report = json(text.as_bytes())?;
             let rows = report["judges"].as_array().ok_or("original judges")?;
-            let record = first_registration(rows, |j| j["id"] == "registration")?;
+            let record = first_named(rows, "original registration", |j| j["id"] == "registration")?;
             let c = &record["response"]["outputs"]["registration_view"]["conversion"];
             let retained = conversion_record(c.is_null(), retained, |retained| {
                 let original: Request =
@@ -1917,7 +2023,7 @@ pub(crate) fn interpret_ci_documents<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9d4d167c62351f2981e68228fcb30fdc2dfb67a3a8f8f8979d95b77638faebe3 Supply native registry, Git, runner, JSON and file observations to profile_choice, migration_run, replay_input, replay_tool, replay_process, live_process and the verified historical mapping checks.
+// verus-boundary f4fe87b0d075e5b442be06c9ed37c079904fc5fe442b17d1aa761a980ca6f77a Bind JSON, Git, tool and runner observations to ordered_rows, profile_step, selected_profile, first_named, checked_receipts and original_output.
 fn interpret_mode<'a>(
     get_reader: impl Fn() -> Result<&'a InstalledGit<'a>, String>,
     root: &Path,
@@ -1928,7 +2034,7 @@ fn interpret_mode<'a>(
     candidate: Values,
     env: &BTreeMap<String, String>,
     consumer: Option<&str>,
-    retained: Option<Conversion<'_>>,
+    retained: Option<NativeConversion<'_>>,
     allow_conversion: bool,
     selections: EndpointSelections<'_>,
 ) -> Result<(Registrations, Registrations, Value), String> {
@@ -1966,35 +2072,44 @@ fn interpret_mode<'a>(
     };
     let from = versions(&raw, selections.base)?;
     let to = versions(&candidate, selections.candidate)?;
-    let mut matching = vec![];
-    let mut legacy_required = false;
-    for profile in new.workflow()["historical_profiles"]
+    let profiles = new.workflow()["historical_profiles"]
         .as_array()
-        .into_iter()
-        .flatten()
-    {
-        match profile_action(
-            profile.get("from_versions").is_some(),
-            profile["from_versions"] == from,
-            profile["to_versions"] == to,
-            profile["filemap_version"] == raw[filemap]["schema_version"],
-        ) {
-            ProfileAction::Skip => continue,
-            ProfileAction::Match => matching.push((profile, Value::Null, Value::Null, Value::Null)),
-            ProfileAction::Read => {
-                legacy_required = true;
-                let path = profile["profile_path"].as_str().unwrap();
-                let original = get_reader()?.blob(root, base, path);
-                if let Some(bytes) = profile_blob(original, |e| e.starts_with("E_GIT_FACTS:"))? {
-                    let value = json(&bytes)?;
-                    if let Some(value) = legacy_match(value["schema"] == profile["id"], value) {
-                        matching.push((profile, value!(path), value!(bytes), value));
-                    }
-                }
-            }
-        }
-    }
-    if !profile_choice(matching.len(), legacy_required, allow_conversion)? {
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let (matching, legacy_required) = ordered_rows(
+        profiles,
+        (Vec::new(), false),
+        |profile, (mut matching, legacy)| {
+            let action = profile_action(
+                profile.get("from_versions").is_some(),
+                profile["from_versions"] == from,
+                profile["to_versions"] == to,
+                profile["filemap_version"] == raw[filemap]["schema_version"],
+            );
+            let (required, matched) = profile_step(
+                action,
+                || (profile, Value::Null, Value::Null, Value::Null),
+                || {
+                    let path = profile["profile_path"].as_str().unwrap();
+                    let original = get_reader()?.blob(root, base, path);
+                    let bytes = profile_blob(original, |e| e.starts_with("E_GIT_FACTS:"))?;
+                    bytes
+                        .map(|bytes| {
+                            let value = json(&bytes)?;
+                            Ok(legacy_match(value["schema"] == profile["id"], value)
+                                .map(|value| (profile, value!(path), value!(bytes), value)))
+                        })
+                        .transpose()
+                        .map(Option::flatten)
+                },
+            )?;
+            matching.extend(matched);
+            Ok((matching, legacy || required))
+        },
+    )?;
+    let Some((profile, path, profile_bytes, profile_value)) =
+        selected_profile(matching, legacy_required, allow_conversion)?
+    else {
         let old = Registrations::load_selected(&raw, config, selections.base, || {
             get_reader()?.tree_modes("base")
         })
@@ -2002,27 +2117,18 @@ fn interpret_mode<'a>(
         old.validate_reservation_delta(&new, || get_reader()?.query(value!({"op":"delta"})))?;
         validate_fragment_retirements(&old, &new)?;
         return Ok((old, new, view));
-    }
-    let (profile, path, profile_bytes, profile_value) = matching.remove(0);
-    let acquired;
-    let retained = match retained {
-        Some(Conversion::Original(value)) => Some(value),
-        Some(Conversion::Acquire(load)) => {
-            acquired = load(&new, profile)?;
-            acquired.as_ref()
-        }
-        None => None,
     };
-    let retained = conversion_source(retained, |value| value.is_null())?;
+    let acquired = acquire_source(retained, std::borrow::Cow::Borrowed, |load| {
+        load(&new, profile).map(|v| v.map(std::borrow::Cow::Owned))
+    })?;
+    let retained = conversion_source(acquired.as_deref(), |value| value.is_null())?;
     let scripts = new.projects()["scripts"].as_array().unwrap();
-    let script = scripts
-        .iter()
-        .find(|s| s["id"] == profile["script"])
-        .ok_or("missing registered migration script")?;
-    let test = scripts
-        .iter()
-        .find(|s| s["id"] == profile["test"])
-        .ok_or("missing dedicated migration test")?;
+    let script = first_named(scripts, "missing registered migration script", |s| {
+        s["id"] == profile["script"]
+    })?;
+    let test = first_named(scripts, "missing dedicated migration test", |s| {
+        s["id"] == profile["test"]
+    })?;
     migration_pair(
         script["test_script"] == test["id"],
         test["tests_for"] == script["id"],
@@ -2033,12 +2139,11 @@ fn interpret_mode<'a>(
     let all = execution::methods(new.projects())?;
     let methods = all.get(op).ok_or("migration method missing")?;
     let method = only_row(methods).ok_or("E_ROUTE_AMBIGUOUS: migration")?;
-    let t = new.config()["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"] == method.tool)
-        .ok_or("migration tool missing")?;
+    let t = first_named(
+        new.config()["tools"].as_array().unwrap(),
+        "migration tool missing",
+        |t| t["id"] == method.tool,
+    )?;
     new.require_versions(false)?;
     let argv: Vec<String> =
         serde_json::from_value(t["version_argv"].clone()).map_err(|e| e.to_string())?;
@@ -2069,9 +2174,9 @@ fn interpret_mode<'a>(
                 serde_json::from_value(c["tool"].clone()).map_err(|e| e.to_string())?;
             let receipt: Process =
                 serde_json::from_value(c["process"].clone()).map_err(|e| e.to_string())?;
-            for process in [&tool.version, &receipt] {
-                wire::evidence::<()>(value!({"operation":"check-process","process":process}))?;
-            }
+            checked_receipts(&tool.version, &receipt, |process| {
+                wire::evidence::<()>(value!({"operation":"check-process","process":process}))
+            })?;
             let mut version_argv =
                 vec![tool.path.to_str().ok_or("migration tool path")?.to_owned()];
             version_argv.extend(argv.clone());
@@ -2183,11 +2288,11 @@ fn interpret_mode<'a>(
     mapping_output(output["mappings"] == profile["mappings"])?;
     view["base"] = output["values"].clone();
     view["historical"] = output["historical"].clone();
-    view["conversion"] = if let Some(c) = retained {
-        c.clone()
-    } else {
-        value!({"input":input,"input_digest":receipt.stdin_sha256,"output":output,"output_digest":receipt.stdout_sha256,"profile_path":path,"script":script_path,"script_sha256":sha256(&script_bytes),"tool_id":method.tool,"tool":tool,"process":receipt,"certification":"unresolved: workflow producer required"})
-    };
+    view["conversion"] = original_output(
+        retained,
+        Value::clone,
+        || value!({"input":input,"input_digest":receipt.stdin_sha256,"output":output,"output_digest":receipt.stdout_sha256,"profile_path":path,"script":script_path,"script_sha256":sha256(&script_bytes),"tool_id":method.tool,"tool":tool,"process":receipt,"certification":"unresolved: workflow producer required"}),
+    );
     let (old, _) = load_selected_view(&view, config, selections, get_reader)?;
     // Every explicitly removed malformed definition must survive as its original bytes/value.
     for record in profile["legacy_records"].as_array().unwrap() {
@@ -2442,38 +2547,43 @@ pub fn validate_test_retirement(
 #[cfg(not(verus_keep_ghost))]
 /// A declared later validator must consume this judge before a pending obligation
 /// can leave planning/execution. The validator, not this graph query, approves it.
-// verus-boundary 63446d8853e887e4ecf82ddf51612723f3610287409065047987f1be6ee492c8 Index the native judge rows and parent names for validator_edge and the separately verified validator_reaches traversal.
+// verus-boundary b2acdf0da81b9a4fed9d6a747bbd123127fd3b76c6e67f337be1195a99ec6d55 Supply native judge names and graph rows to validator_search, insert_judge, validator_indices, validator_edge and validator_reaches.
 pub fn downstream_validator(r: &Registrations, id: &str) -> bool {
     let judges = r.judges()["judges"].as_array().unwrap();
-    let Some(validator) = r.judges()["migration_validator"].as_str() else {
-        return false;
-    };
-    let mut indices = BTreeMap::new();
-    for (index, judge) in judges.iter().enumerate() {
-        if let Some(name) = judge["id"].as_str() {
-            indices.entry(name).or_insert(index);
+    validator_search(r.judges()["migration_validator"].as_str(), |validator| {
+        let mut indices = BTreeMap::new();
+        for (index, judge) in judges.iter().enumerate() {
+            insert_judge(judge["id"].as_str(), index, |name, position| {
+                indices.entry(name).or_insert(position);
+            });
         }
-    }
-    let target = *indices.entry(id).or_insert(judges.len());
-    let start = indices.get(validator).copied();
-    let unknown = judges.len() + 1;
-    let graph: Vec<Vec<_>> = judges
-        .iter()
-        .map(|judge| {
-            judge["after"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|parent| {
-                    validator_edge(parent.as_str(), unknown, |name| indices.get(name).copied())
-                })
-                .collect()
-        })
-        .collect();
-    // Every registered row is expanded at most once. Only the initial entry
-    // and the dependencies in those rows can ever be popped.
-    let steps = 1 + graph.iter().map(Vec::len).sum::<usize>();
-    crate::verified_readiness::validator_reaches(&graph, start, Some(target), steps)
+        let (target, start) = validator_indices(
+            id,
+            validator,
+            judges.len(),
+            |name| indices.get(name).copied(),
+            |name| indices.get(name).copied(),
+        );
+        indices.entry(id).or_insert(target);
+        let unknown = judges.len() + 1;
+        let graph: Vec<Vec<_>> = judges
+            .iter()
+            .map(|judge| {
+                judge["after"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|parent| {
+                        validator_edge(parent.as_str(), unknown, |name| indices.get(name).copied())
+                    })
+                    .collect()
+            })
+            .collect();
+        // Every registered row is expanded at most once. Only the initial entry
+        // and the dependencies in those rows can ever be popped.
+        let steps = 1 + graph.iter().map(Vec::len).sum::<usize>();
+        crate::verified_readiness::validator_reaches(&graph, start, Some(target), steps)
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]

@@ -441,6 +441,42 @@ fn evidence_session() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|r| r["path"].clone())
                     .collect::<Vec<_>>()
             )),
+            "retained-judges" => {
+                let request = &query["request"];
+                let records = query["records"]
+                    .as_array()
+                    .ok_or("expected original records")?;
+                let bindings = query["bindings"]
+                    .as_array()
+                    .ok_or("expected candidate bindings")?;
+                if query["judge"] != "registration"
+                    || !bindings.iter().any(|b| b["id"] == "registration")
+                    || records.len() != 1
+                    || records[0]["id"] != "registration"
+                    || records[0]["response"]["request_id"] != request["request_id"]
+                {
+                    return Err("fixture original schedule mismatch".into());
+                }
+                let mut original = request.clone();
+                let id = original
+                    .as_object_mut()
+                    .ok_or("request object")?
+                    .remove("request_id")
+                    .ok_or("request id")?;
+                if wire::digest(&original)? != id {
+                    return Err("fixture original identity mismatch".into());
+                }
+                Ok(json!({"request":request}))
+            }
+            "check-process" => {
+                let p = &query["process"];
+                let bytes: Vec<u8> =
+                    serde_json::from_value(p["stdout_bytes"].clone()).map_err(|e| e.to_string())?;
+                if p["stdout_sha256"] != wire::sha256(&bytes) {
+                    return Err(format!("fixture process stdout mismatch {}", p["argv"]));
+                }
+                Ok(Value::Null)
+            }
             "observe-record" => {
                 let record = &query["record"];
                 let process = &record["process"];
@@ -498,9 +534,11 @@ fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (0, None, String::new()),
         Err(e) => return Err(e.into()),
     };
+    let mut invocation = vec![header["program"].clone()];
+    invocation.extend_from_slice(header["args"].as_array().ok_or("command arguments")?);
     let process = json!({
         "exit_code":receipt.0, "failure":receipt.1, "executable":header["program"], "sha256":header["expected_sha256"],
-        "cwd":std::env::current_dir()?, "argv":header["args"], "environment":header["env"],
+        "cwd":std::env::current_dir()?, "argv":invocation, "environment":header["env"],
         "stdin_sha256":wire::sha256(&payload), "stdout_bytes":plan,
         "stdout_sha256":wire::sha256(&plan), "stdout":std::str::from_utf8(&plan)?, "stderr":receipt.2
     });
