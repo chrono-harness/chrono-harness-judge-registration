@@ -1739,21 +1739,54 @@ fn selected_view_shares_equal_documents_and_rechecks_each_fixed_endpoint() {
         &fs::read(root.join(".chrono-harness/state/fixture-facts.json")).unwrap(),
     )
     .unwrap();
-    let replay = |view: &Value| {
-        let mut prior = response.clone();
-        prior["outputs"]["registration_view"] = view.clone();
+    let replay_all = |views: &[&Value]| {
         let mut req = request.clone();
-        req["prior_results"] = json!([prior]);
+        req["prior_results"] = Value::Array(
+            views
+                .iter()
+                .map(|view| {
+                    let mut prior = response.clone();
+                    prior["outputs"]["registration_view"] = (*view).clone();
+                    prior
+                })
+                .collect(),
+        );
         req.as_object_mut().unwrap().remove("request_id");
         req["request_id"] = json!(chrono_judge_registration::wire::digest(&req).unwrap());
         let body = json!({"request":req,"replay":true,"originals":[facts["before"]["originals"],facts["after"]["originals"]]});
         chrono_judge_registration::workflow_views::query(root, body.to_string().as_bytes())
     };
+    let replay = |view: &Value| replay_all(&[view]);
     assert_eq!(replay(emitted).unwrap()["replayed"], true);
+    assert_eq!(replay_all(&[emitted, emitted]).unwrap()["replayed"], true);
+    let mut unbound = emitted.clone();
+    unbound["binding"]["registry"] = json!("f".repeat(64));
+    unbound["candidate"] = Value::Null;
+    assert_eq!(
+        replay(&unbound).unwrap()["error"],
+        "registration view binding mismatch"
+    );
+    let mut bad_candidate = emitted.clone();
+    bad_candidate["candidate"][projects] = Value::Null;
+    bad_candidate["base_from_candidate"] = json!(["missing"]);
+    assert_eq!(
+        replay(&bad_candidate).unwrap()["error"],
+        "registration view selection binding mismatch"
+    );
     let mut full = emitted.clone();
     full.as_object_mut().unwrap().remove("base_from_candidate");
     full["base"] = facts["before"]["values"].clone();
     assert_eq!(replay(&full).unwrap()["replayed"], true);
+    assert_eq!(
+        replay_all(&[emitted, &full]).unwrap()["error"],
+        "registration view binding mismatch"
+    );
+    let mut conversion = full.clone();
+    conversion["conversion"] = json!({"input":{"original":full["base"],"original_bytes":{}}});
+    assert_eq!(
+        replay(&conversion).unwrap()["error"],
+        "registration view original endpoint mismatch"
+    );
     let mut reference = full.clone();
     reference["schema"] = json!("chrono-registration-view/v3");
     reference.as_object_mut().unwrap().remove("base");
@@ -1773,6 +1806,16 @@ fn selected_view_shares_equal_documents_and_rechecks_each_fixed_endpoint() {
     let mut forged = reference.clone();
     forged["candidate"][projects]["owners"] = json!(["wrong-owner"]);
     assert!(replay(&forged).unwrap().get("error").is_some());
+    assert_eq!(
+        replay(&forged).unwrap()["error"],
+        "fixed registration view differs from its original endpoints"
+    );
+    let mut extra = reference.clone();
+    extra["candidate"][workflow] = emitted["candidate"][workflow].clone();
+    assert_eq!(
+        replay(&extra).unwrap()["error"],
+        "fixed registration view differs from its original endpoints"
+    );
     let mut omitted = reference.clone();
     omitted["candidate"]
         .as_object_mut()
