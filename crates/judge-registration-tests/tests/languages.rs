@@ -249,15 +249,16 @@ fn scoped_ci_receives_only_requested_retirements_with_the_old_cost_and_definitio
     ]);
     let base = "a".repeat(40);
     let head = "b".repeat(40);
-    let run = |retired: &[&str]| {
+    let schedule = |old: &support::Values, retired: &[&str], mode: &str| {
         let input = json!({"config":support::CONFIG,"base":base,"candidate":head,"git":null,
-            "mode":"schedule","documents":[old,candidate],"retired":retired});
+            "mode":mode,"documents":[old,candidate],"retired":retired});
         chrono_judge_registration::ci_transition::query(
             std::path::Path::new("."),
             input.to_string().as_bytes(),
         )
         .unwrap()
     };
+    let run = |retired: &[&str]| schedule(&old, retired, "schedule");
     let none = run(&[]);
     assert_eq!(
         none["result"]["Ok"]["tools"],
@@ -282,6 +283,37 @@ fn scoped_ci_receives_only_requested_retirements_with_the_old_cost_and_definitio
         old[support::FM]["cost_models"][cost["cost"].as_str().unwrap()]
     );
     assert!(!row["context"]["definitions"].as_array().unwrap().is_empty());
+    assert_eq!(
+        schedule(&old, &["test:t"], "full-schedule")["result"]["Err"],
+        "full scheduling determines retirements after registration"
+    );
+    let mut altered = old.clone();
+    altered.get_mut(support::FM).unwrap()["test_costs"] = json!([]);
+    assert_eq!(
+        schedule(&altered, &["test:t"], "schedule")["result"]["Err"],
+        "E_RETIREMENT: old test cost missing/ambiguous: test:t"
+    );
+    assert_eq!(
+        schedule(&altered, &[], "schedule")["result"]["Ok"]["retirements"],
+        json!({})
+    );
+    altered.get_mut(support::FM).unwrap()["test_costs"] = json!([cost, cost]);
+    for selected in [&["test:t"][..], &[]] {
+        assert_eq!(
+            schedule(&altered, selected, "schedule")["result"]["Err"],
+            "base: filemap: duplicate ID t"
+        );
+    }
+    for (key, error) in [
+        (Value::Null, "base: filemap: expected nonempty string"),
+        (json!("absent-model"), "old cost model missing"),
+    ] {
+        altered.get_mut(support::FM).unwrap()["test_costs"] = json!([{"test":"t","cost":key}]);
+        assert_eq!(
+            schedule(&altered, &["test:t"], "schedule")["result"]["Err"],
+            error
+        );
+    }
     assert!(
         run(&["test:unknown"])["result"]["Err"]
             .as_str()

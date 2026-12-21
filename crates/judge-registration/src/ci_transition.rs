@@ -7,6 +7,109 @@ use vstd::prelude::*;
 verus! {
 pub enum TransitionReader<T> { Observed(T), History, Configured }
 
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+enum Mode<E> { Schedule, FullSchedule, Execute { environment: E } }
+
+fn schedule_mode<E>(mode: &Mode<E>) -> (out: (bool, Option<&E>))
+    ensures match mode {
+        Mode::Schedule => out == (false, None::<&E>),
+        Mode::FullSchedule => out == (true, None::<&E>),
+        Mode::Execute { environment } => out == (false, Some(environment)),
+    },
+{
+    match mode {
+        Mode::Execute { environment } => (false, Some(environment)),
+        Mode::FullSchedule => (true, None),
+        Mode::Schedule => (false, None),
+    }
+}
+
+fn open_reader<B, T, O, H, C>(mode: &TransitionReader<B>, observed: O, history: H, configured: C)
+    -> (out: T)
+    where O: FnOnce(&B) -> T, H: FnOnce() -> T, C: FnOnce() -> T,
+    requires match mode {
+        TransitionReader::Observed(binding) => observed.requires((binding,)),
+        TransitionReader::History => history.requires(()),
+        TransitionReader::Configured => configured.requires(()),
+    },
+    ensures match mode {
+        TransitionReader::Observed(binding) => observed.ensures((binding,), out),
+        TransitionReader::History => history.ensures((), out),
+        TransitionReader::Configured => configured.ensures((), out),
+    },
+{
+    match mode {
+        TransitionReader::Observed(binding) => observed(binding),
+        TransitionReader::History => history(),
+        TransitionReader::Configured => configured(),
+    }
+}
+
+fn before_execution<B, T, E, F>(execute: bool, mode: &TransitionReader<B>, open: F)
+    -> (out: Result<(), E>)
+    where F: FnOnce() -> Result<T, E>,
+    requires execute && (mode is Configured) ==> open.requires(()),
+    ensures if execute && (mode is Configured) { match out {
+        Ok(()) => exists|t:T| #[trigger] open.ensures((), Ok(t)),
+        Err(e) => open.ensures((), Err(e)),
+    } } else { out == Ok::<(),E>(()) },
+{
+    if execute && matches!(mode, TransitionReader::Configured) {
+        open()?;
+    }
+    Ok(())
+}
+
+fn old_cost<T, R, M, A, L, F>(
+    first: Option<T>, another: bool, reference: A, lookup: L, missing: F,
+) -> (out: Result<(R,M),String>)
+    where A: FnOnce(T) -> Option<R>, L: FnOnce(&R) -> Option<M>, F: FnOnce() -> String,
+    requires
+        another || first.is_none() ==> missing.requires(()),
+        forall|t:T| first == Some(t) && !another ==> #[trigger] reference.requires((t,)),
+        forall|r:R| #[trigger] lookup.requires((&r,)),
+    ensures if another || first.is_none() { out matches Err(e) && missing.ensures((),e) }
+        else { match out {
+            Ok((r,m)) => reference.ensures((first.unwrap(),),Some(r)) && lookup.ensures((&r,),Some(m)),
+            Err(e) =>
+                (reference.ensures((first.unwrap(),),None) && e@ == "old cost reference missing"@)
+                || (exists|r:R| #[trigger] reference.ensures((first.unwrap(),),Some(r))
+                    && lookup.ensures((&r,),None) && e@ == "old cost model missing"@),
+        } },
+{
+    let row = match first {
+        Some(row) if !another => row,
+        _ => return Err(missing()),
+    };
+    let key = match reference(row) {
+        Some(key) => key,
+        None => return Err("old cost reference missing".to_string()),
+    };
+    match lookup(&key) {
+        Some(model) => Ok((key, model)),
+        None => Err("old cost model missing".to_string()),
+    }
+}
+
+fn plan_transition<T, P, S>(full: bool, retired: usize, planning: P, scoped: S)
+    -> (out: Result<T, String>)
+    where P: FnOnce() -> T, S: FnOnce() -> Result<T, String>,
+    requires
+        full && retired == 0 ==> planning.requires(()),
+        !full ==> scoped.requires(()),
+    ensures if !full { scoped.ensures((), out) }
+        else if retired > 0 {
+            out matches Err(e) && e@ == "full scheduling determines retirements after registration"@
+        } else { out matches Ok(t) && planning.ensures((),t) },
+{
+    match full_planning(full, retired) {
+        Err(message) => Err(message.to_string()),
+        Ok(true) => Ok(planning()),
+        Ok(false) => scoped(),
+    }
+}
+
 pub fn transition_reader<T>(binding: Option<T>, execute: bool) -> (chosen: TransitionReader<T>)
     ensures chosen == match binding {
         Some(original) => TransitionReader::Observed(original),
@@ -71,19 +174,8 @@ struct Query {
     candidate: String,
     documents: [BTreeMap<String, Value>; 2],
     retired: BTreeSet<String>,
-    mode: Mode,
+    mode: Mode<BTreeMap<String, String>>,
     git: Option<Binding>,
-}
-
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Mode {
-    Schedule,
-    FullSchedule,
-    Execute {
-        environment: BTreeMap<String, String>,
-    },
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -108,14 +200,13 @@ fn retirements(
             .ok_or("E_RETIREMENT: old test costs missing")?
             .iter()
             .filter(|row| row["test"].as_str() == test.strip_prefix("test:"));
-        let row = costs
-            .next()
-            .filter(|_| costs.next().is_none())
-            .ok_or_else(|| format!("E_RETIREMENT: old test cost missing/ambiguous: {test}"))?;
-        let reference = row["cost"].as_str().ok_or("old cost reference missing")?;
-        let model = old.filemap()["cost_models"]
-            .get(reference)
-            .ok_or("old cost model missing")?;
+        let (reference, model) = old_cost(
+            costs.next(),
+            costs.next().is_some(),
+            |row| row["cost"].as_str(),
+            |reference| old.filemap()["cost_models"].get(*reference),
+            || format!("E_RETIREMENT: old test cost missing/ambiguous: {test}"),
+        )?;
         let definitions: Vec<_> = old.node_data()[test]
             .definitions
             .iter()
@@ -145,34 +236,37 @@ pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
     facts::full_oid(&base)?;
     facts::full_oid(&candidate)?;
     let installed = std::cell::OnceCell::new();
-    let reader_mode = transition_reader(
-        git.as_ref(),
-        matches!(mode, Mode::Execute { .. } | Mode::FullSchedule),
-    );
+    let (full, environment) = schedule_mode(&mode);
+    let reader_mode = transition_reader(git.as_ref(), full || environment.is_some());
     let get_reader = || {
-        installed.get_or_init(|| match &reader_mode {
-            TransitionReader::Observed(binding) => InstalledGit::observed(root, Some(&base), &candidate, &binding.config,
-                &json!({"git_facts":binding.git_facts,"environment":binding.git_facts["environment"]})),
-            TransitionReader::History =>
-                InstalledGit::history(root,&base,&candidate),
-            TransitionReader::Configured => {
-                let reader = InstalledGit::configured(root, &base, &candidate, &config)?;
-                reader.query::<()>(json!({"op":"verify-config","candidate":candidate}))?;
-                Ok(reader)
-            }
-        }).as_ref().map_err(Clone::clone)
+        installed
+            .get_or_init(|| {
+                open_reader(
+                    &reader_mode,
+                    |binding| {
+                        let facts = &binding.git_facts;
+                        InstalledGit::observed(
+                            root,
+                            Some(&base),
+                            &candidate,
+                            &binding.config,
+                            &json!({"git_facts":facts,"environment":facts["environment"]}),
+                        )
+                    },
+                    || InstalledGit::history(root, &base, &candidate),
+                    || {
+                        let reader = InstalledGit::configured(root, &base, &candidate, &config)?;
+                        reader.query::<()>(json!({"op":"verify-config","candidate":candidate}))?;
+                        Ok(reader)
+                    },
+                )
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     };
     let result = (|| -> Result<Value, String> {
-        let environment = match &mode {
-            Mode::Schedule | Mode::FullSchedule => None,
-            Mode::Execute { environment } => Some(environment),
-        };
         // A legacy execution has no caller-bound reader to check its configuration.
-        if matches!(mode, Mode::Execute { .. })
-            && matches!(reader_mode, TransitionReader::Configured)
-        {
-            get_reader()?;
-        }
+        before_execution(environment.is_some(), &reader_mode, get_reader)?;
         let (old, new, view) = transition::interpret_ci_documents(
             get_reader,
             root,
@@ -183,12 +277,18 @@ pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
             new,
             environment,
         )?;
-        if full_planning(matches!(mode, Mode::FullSchedule), retired.len())? {
-            return Ok(planning(&old, &new));
-        }
-        Ok(
-            json!({"tools":new.config()["tools"],"reused":transition::reused_tools(&view)?,
-            "conversion":view["conversion"],"retirements":retirements(&old,&new,&retired)?}),
+        plan_transition(
+            full,
+            retired.len(),
+            || planning(&old, &new),
+            || {
+                Ok(json!({
+                    "tools":new.config()["tools"],
+                    "reused":transition::reused_tools(&view)?,
+                    "conversion":view["conversion"],
+                    "retirements":retirements(&old,&new,&retired)?,
+                }))
+            },
         )
     })();
     let receipt = installed
@@ -201,6 +301,7 @@ pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 221cfa022106094eb116365a626ae77448b1b766643cceb9dcb1d5f96ebe6ad9 Serialize both endpoint views and the candidate test operations with Serde. The native full-transition test checks the two fixed endpoints.
 pub(crate) fn planning(old: &Registrations, new: &Registrations) -> Value {
     json!({"previous":crate::route_views::endpoint(old),
         "candidate":crate::route_views::endpoint(new),"test_operations":new.test_operations()})
