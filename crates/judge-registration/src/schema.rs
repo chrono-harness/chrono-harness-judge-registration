@@ -507,13 +507,13 @@ fn named_action<F>(name: &str, validate: F) -> (out: std::result::Result<(), Str
     validate()
 }
 
-fn check_action<A,C>(fields: std::result::Result<(), String>, operation: Option<&str>,
+fn check_action<T,A,C>(fields: std::result::Result<T, String>, operation: Option<&str>,
     tool: Option<&str>, arguments: A, contract: C) -> (out: std::result::Result<(), String>)
     where A: FnOnce() -> std::result::Result<(), String>, C: FnOnce() -> std::result::Result<(), String>,
     requires arguments.requires(()), contract.requires(()),
     ensures match fields {
         Err(e) => out == Err::<(),String>(e),
-        Ok(()) => if (operation matches Some(s) && s@.len() > 0) && (tool matches Some(s) && s@.len() > 0) {
+        Ok(_) => if (operation matches Some(s) && s@.len() > 0) && (tool matches Some(s) && s@.len() > 0) {
             (out.is_err() && arguments.ensures((), out)) ||
                 (arguments.ensures((), Ok(())) && contract.ensures((), out))
         } else { out matches Err(e) && e@ == "expected nonempty string"@ },
