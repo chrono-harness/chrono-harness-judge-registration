@@ -5,6 +5,425 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn local_requirement(parts: Option<(&str, &str)>, owner: &str, strict: bool) -> (ok: bool)
+    ensures ok == (parts matches Some((product, name)) && product@ == owner@ &&
+        bytes(name).len() > 0 && (forall|i: int| 0 <= i < bytes(name).len() ==>
+            id_byte(#[trigger] bytes(name)[i]) && (strict && bytes(name)[i] == 45 ==>
+                0 < i && i + 1 < bytes(name).len() && bytes(name)[i - 1] != 45))),
+{
+    match parts {
+        Some((product, name)) => product == owner && criterion_id(name.as_bytes(), strict),
+        None => false,
+    }
+}
+
+fn rule_records<T>(state: Option<&str>, rules: Option<T>) -> (out: std::result::Result<T, &'static str>)
+    ensures out == if !(state matches Some(s) && s@ == "current"@) { Err("guide is not current") }
+        else { match rules { None => Err("missing rules"), Some(rows) => Ok(rows) } },
+{
+    if state != Some("current") { return Err("guide is not current"); }
+    rules.ok_or("missing rules")
+}
+
+fn retirement_match(kind: Option<&str>, id: Option<&str>, expected: &str, key: &str) -> (same: bool)
+    ensures same == ((kind matches Some(k) && k@ == expected@) && (id matches Some(i) && i@ == key@)),
+{ kind == Some(expected) && id == Some(key) }
+
+enum RoleError { Stale, Unsupported }
+
+fn binding_role(listed: Option<bool>, kind: &str) -> (out: std::result::Result<&'static str, RoleError>)
+    ensures match listed {
+        Some(false) => out == Err::<&str,RoleError>(RoleError::Stale),
+        _ => match out {
+            Ok(r) => (kind@ == "source"@ && r@ == "implements"@)
+                || (kind@ == "proof"@ && r@ == "checks"@)
+                || (kind@ == "test"@ && r@ == "checks"@)
+                || (kind@ == "document"@ && r@ == "references"@)
+                || (kind@ == "rule"@ && r@ == "consumes"@)
+                || (kind@ == "host"@ && r@ == "consumes"@),
+            Err(e) => e == RoleError::Unsupported && kind@ != "source"@ && kind@ != "proof"@ && kind@ != "test"@
+                && kind@ != "document"@ && kind@ != "rule"@ && kind@ != "host"@,
+        },
+    },
+{
+    if listed == Some(false) { return Err(RoleError::Stale); }
+    binding_relation(kind).ok_or(RoleError::Unsupported)
+}
+
+fn effective_config<T, F>(standalone: bool, composed: Option<T>, apply: F)
+    -> (out: std::result::Result<T, String>) where F: FnOnce() -> std::result::Result<T, String>,
+    requires standalone ==> apply.requires(()),
+    ensures if standalone { apply.ensures((), out) } else { match composed {
+        Some(value) => out == Ok::<T, String>(value),
+        None => out matches Err(e) && e@ == "missing effective config"@,
+    } },
+{
+    if standalone { return apply(); }
+    composed.ok_or("missing effective config".to_string())
+}
+
+fn finish_filemap<V, T, E, R, C, F>(view: V, tree: Option<T>, expand: R, concrete: C, freeze: F)
+    -> (out: std::result::Result<V, E>)
+    where R: FnOnce(V, T) -> std::result::Result<V, E>, C: FnOnce(&V) -> std::result::Result<(), E>, F: FnOnce(&V) -> std::result::Result<(), E>,
+    requires
+        forall|t:T| tree == Some(t) ==> #[trigger] expand.requires((view, t)),
+        tree.is_none() ==> concrete.requires((&view,)),
+        forall|v:&V| #[trigger] freeze.requires((v,)),
+    ensures match tree {
+        Some(t) => match out {
+            Ok(value) => expand.ensures((view, t), Ok(value)) && freeze.ensures((&value,), Ok(())),
+            Err(e) => expand.ensures((view, t), Err(e)) ||
+                exists|v:V| #[trigger] expand.ensures((view, t), Ok(v)) && freeze.ensures((&v,), Err(e)),
+        },
+        None => match out {
+            Ok(v) => v == view && concrete.ensures((&view,), Ok(())) && freeze.ensures((&view,), Ok(())),
+            Err(e) => concrete.ensures((&view,), Err(e)) ||
+                (concrete.ensures((&view,), Ok(())) && freeze.ensures((&view,), Err(e))),
+        },
+    },
+{
+    let value = match tree {
+        Some(t) => {
+            let value = expand(view, t)?;
+            assert(expand.ensures((view,t), Ok(value)));
+            value
+        },
+        None => { concrete(&view)?; view },
+    };
+    freeze(&value)?;
+    Ok(value)
+}
+
+fn operation_node<'a, F: FnOnce(&'a str) -> bool>(name: Option<&'a str>, referenced: F)
+    -> (out: Option<&'a str>)
+    requires forall|s: &'a str| name == Some(s) ==> #[trigger] referenced.requires((s,)),
+    ensures match name {
+        Some(s) => (out == Some(s) && referenced.ensures((s,), true))
+            || (out.is_none() && referenced.ensures((s,), false)),
+        None => out.is_none(),
+    },
+{
+    let s = name?;
+    if referenced(s) { Some(s) } else { None }
+}
+
+fn bound_owner<T, F: Fn(&T) -> bool>(bindings: &[T], matches: F) -> (found: bool)
+    requires forall|b: &T| #[trigger] matches.requires((b,)),
+    ensures if found {
+        exists|i:int| 0 <= i < bindings.len() && matches.ensures((&#[trigger] bindings@[i],), true)
+    } else {
+        forall|i:int| 0 <= i < bindings.len() ==> matches.ensures((&#[trigger] bindings@[i],), false)
+    },
+{
+    for i in 0..bindings.len()
+        invariant
+            forall|b: &T| #[trigger] matches.requires((b,)),
+            forall|j:int| 0 <= j < i ==> matches.ensures((&#[trigger] bindings@[j],), false),
+    {
+        if matches(&bindings[i]) { return true; }
+    }
+    false
+}
+
+fn historical_test(id: &[u8]) -> (yes: bool)
+    ensures yes == (id.len() >= 5 && id@[0] == 116 && id@[1] == 101 && id@[2] == 115
+        && id@[3] == 116 && id@[4] == 58),
+{
+    id.len() >= 5 && id[0] == b't' && id[1] == b'e' && id[2] == b's' && id[3] == b't' && id[4] == b':'
+}
+
+fn criterion_label(length: usize, oid: bool) -> (ok: bool)
+    ensures ok == (length == 40 && oid),
+{ length == 40 && oid }
+
+fn coverage_gap(scoped: bool, consumer: bool) -> (out: std::result::Result<bool, ()>)
+    ensures out == if consumer { Ok(false) } else if scoped { Ok(true) } else { Err(()) },
+{
+    if consumer { Ok(false) } else if scoped { Ok(true) } else { Err(()) }
+}
+
+fn binding_scope<T, F: FnOnce() -> std::result::Result<T, String>>(
+    criteria: bool, base: bool, successors: usize, load: F,
+) -> (out: std::result::Result<Option<T>, String>)
+    requires load.requires(()),
+    ensures if criteria || base || successors != 0 { match out {
+        Ok(Some(scope)) => load.ensures((), Ok(scope)),
+        Err(e) => load.ensures((), Err(e)),
+        _ => false,
+    } } else { out == Ok(None) },
+{
+    if criteria || base || successors > 0 { Ok(Some(load()?)) } else { Ok(None) }
+}
+
+fn same_base(old: &str, new: &str, nested: bool, successors: usize) -> (ok: bool)
+    ensures ok == (old@ == new@ && !nested && successors == 0),
+{ old == new && !nested && successors == 0 }
+
+fn keeps_binding(role: &str, prior: &str, key: &str, path: &str) -> (ok: bool)
+    ensures ok == (role@ == prior@ && (role@ != "rule"@ || key@ == path@)),
+{ role == prior && (role != "rule" || key == path) }
+
+fn disposition(removed: bool, first: bool, reason: &str, distinct: usize, count: usize) -> (ok: bool)
+    ensures ok == (removed && first && reason@.len() > 0 && distinct == count),
+{ removed && first && !reason.is_empty() && distinct == count }
+
+fn successor(known: bool, gaps: bool) -> (out: std::result::Result<bool, ()>)
+    ensures out == if known { Ok(gaps) } else { Err(()) },
+{ if known { Ok(gaps) } else { Err(()) } }
+
+fn trace_allowed(field: bool, kind: &str, trimmed: Option<&str>) -> (ok: bool)
+    ensures ok == (!field || (kind@ == "source"@ && (trimmed matches Some(v) && v@.len() > 0))),
+{
+    if !field { return true; }
+    kind == "source" && match trimmed { Some(text) => !text.is_empty(), None => false }
+}
+
+enum FileBindingError { Missing, Owner }
+
+fn file_binding(regular: bool, owner: &str, colon: bool, same: bool, kind: &str)
+    -> (out: std::result::Result<bool, FileBindingError>)
+    ensures out == if !regular { Err(FileBindingError::Missing) }
+        else if owner@.len() == 0 || colon || !same { Err(FileBindingError::Owner) }
+        else { Ok(kind@ != "document"@) },
+{
+    if !regular { return Err(FileBindingError::Missing); }
+    if owner.is_empty() || colon || !same { return Err(FileBindingError::Owner); }
+    Ok(kind != "document")
+}
+
+fn binding_result(scoped: bool, result: std::result::Result<(), String>) -> (out: std::result::Result<Option<String>, String>)
+    ensures out == match result {
+        Ok(()) => Ok(None), Err(e) => if scoped { Ok(Some(e)) } else { Err(e) },
+    },
+{
+    match result {
+        Ok(()) => Ok(None),
+        Err(e) => if scoped { Ok(Some(e)) } else { Err(e) },
+    }
+}
+
+fn append_gap(reasons: &mut Vec<String>, reason: String)
+    ensures final(reasons)@ == old(reasons)@.push(reason),
+{ reasons.push(reason); }
+
+fn missing_fragment(parent: bool, matches_name: bool, present: bool) -> (missing: bool)
+    ensures missing == (parent && matches_name && !present),
+{ parent && matches_name && !present }
+
+enum TraceError { Missing, Repository, Locale }
+
+fn rule_catalog(trace: bool, repository: &str, locale: Option<&str>) -> (out: std::result::Result<&'static str, TraceError>)
+    ensures out == if !trace { Err(TraceError::Missing) }
+        else if repository@ != "chrono-harness/chrono-harness-instructions"@ { Err(TraceError::Repository) }
+        else if locale matches Some(s) && s@ == "en"@ { Ok("rules.en.json") }
+        else if locale matches Some(s) && s@ == "zh-CN"@ { Ok("rules.json") }
+        else { Err(TraceError::Locale) },
+{
+    if !trace { return Err(TraceError::Missing); }
+    if repository != "chrono-harness/chrono-harness-instructions" { return Err(TraceError::Repository); }
+    if locale == Some("en") { Ok("rules.en.json") }
+    else if locale == Some("zh-CN") { Ok("rules.json") }
+    else { Err(TraceError::Locale) }
+}
+
+fn trace_document(registered: bool, digest: Option<&str>) -> (ok: bool)
+    ensures ok == (registered && (digest matches Some(text) && super::wire::digest_text(text@))),
+{
+    if !registered { return false; }
+    match digest { Some(text) => super::wire::is_digest(text), None => false }
+}
+
+fn selected_rule(record: Option<(bool, bool)>, duplicate: bool, digest: &str)
+    -> (out: std::result::Result<(), &'static str>)
+    ensures out == match record {
+        None => Err("missing rule"),
+        Some((selected, same)) => if duplicate { Err("ambiguous rule identity") }
+            else if !selected { Err("rule not selected") }
+            else if !super::wire::digest_text(digest@) || !same { Err("rule sha256 mismatch") }
+            else { Ok(()) },
+    },
+{
+    let (selected, same) = record.ok_or("missing rule")?;
+    if duplicate { return Err("ambiguous rule identity"); }
+    if !selected { return Err("rule not selected"); }
+    if !super::wire::is_digest(digest) || !same { return Err("rule sha256 mismatch"); }
+    Ok(())
+}
+
+spec fn id_byte(b: u8) -> bool { 97 <= b <= 122 || 48 <= b <= 57 || b == 45 }
+
+fn criterion_id(text: &[u8], strict: bool) -> (valid: bool)
+    ensures valid == (text.len() > 0 && (forall|i: int| 0 <= i < text.len() ==>
+        id_byte(#[trigger] text@[i]) && (strict && text@[i] == 45 ==>
+            0 < i && i + 1 < text.len() && text@[i - 1] != 45))),
+{
+    if text.is_empty() { return false; }
+    for i in 0..text.len()
+        invariant forall|j: int| 0 <= j < i ==> id_byte(#[trigger] text@[j]) &&
+            (strict && text@[j] == 45 ==> 0 < j && j + 1 < text.len() && text@[j - 1] != 45),
+    {
+        let b = text[i];
+        if b == b'-' {
+            if strict && (i == 0 || i + 1 == text.len() || text[i - 1] == b'-') { return false; }
+        } else if !(b'a' <= b && b <= b'z') && !(b'0' <= b && b <= b'9') { return false; }
+    }
+    true
+}
+
+fn fresh_origin<T, F: FnOnce(T) -> String>(prior: Option<T>, duplicate: F)
+    -> (out: std::result::Result<(), String>)
+    requires forall|p: T| prior == Some(p) ==> #[trigger] duplicate.requires((p,)),
+    ensures match prior {
+        Some(p) => out matches Err(message) && duplicate.ensures((p,), message),
+        None => out == Ok(()),
+    },
+{
+    match prior { Some(p) => Err(duplicate(p)), None => Ok(()) }
+}
+
+fn fragment_removal(kind: &str, replacement: bool) -> (ok: bool)
+    ensures ok == (kind@ != "judge"@ && !replacement),
+{ kind != "judge" && !replacement }
+
+fn apply_closures(schema: Option<&str>) -> (yes: bool)
+    ensures yes == !(schema matches Some(value) && value@ == "chrono-ci-check/v3"@),
+{ schema != Some("chrono-ci-check/v3") }
+
+fn read_reservations<T, F: FnOnce() -> std::result::Result<T, String>>(declared: bool, read: F)
+    -> (out: std::result::Result<Option<T>, String>)
+    requires declared ==> read.requires(()),
+    ensures if !declared { out == Ok(None) } else { match out {
+        Ok(Some(tree)) => read.ensures((), Ok(tree)),
+        Err(e) => read.ensures((), Err(e)),
+        _ => false,
+    } },
+{
+    if !declared { return Ok(None); }
+    Ok(Some(read()?))
+}
+
+fn standalone_profile<'a>(profile: Option<&'a str>, embedded: bool, standalone: bool)
+    -> (out: Option<&'a str>)
+    ensures out == if !embedded && standalone { profile } else { None },
+{
+    if embedded || !standalone { None } else { profile }
+}
+
+fn xcode_platform(xcode: bool, platform: Option<&str>) -> (ok: bool)
+    ensures ok == (!xcode || (platform matches Some(p) &&
+        (p@ == "macos-aarch64"@ || p@ == "macos-x86_64"@))),
+{
+    !xcode || platform == Some("macos-aarch64") || platform == Some("macos-x86_64")
+}
+
+fn route_reservation(source: &str, root: &str, reserved: bool) -> (include: bool)
+    ensures include == (source@ == root@ && reserved),
+{ source == root && reserved }
+
+fn same_reservations(observed: Option<bool>) -> (out: std::result::Result<(), &'static str>)
+    ensures out == if observed == Some(true) { Ok(()) }
+        else { Err("original FILEMAP reservations differ from the admitted endpoint") },
+{
+    if observed == Some(true) { Ok(()) }
+    else { Err("original FILEMAP reservations differ from the admitted endpoint") }
+}
+
+fn changed_reservation<T, B: Fn(&T) -> bool, N: Fn(&T) -> bool>(rows: &[T], base: B, candidate: N)
+    -> (out: Option<usize>)
+    requires forall|v: &T| #[trigger] base.requires((v,)),
+        forall|v: &T| #[trigger] candidate.requires((v,)),
+    ensures match out {
+        Some(i) => i < rows.len() && (base.ensures((&rows@[i as int],), true)
+            || candidate.ensures((&rows@[i as int],), true))
+            && forall|j: int| 0 <= j < i ==> base.ensures((&#[trigger] rows@[j],), false)
+                && candidate.ensures((&rows@[j],), false),
+        None => forall|j: int| 0 <= j < rows.len() ==> base.ensures((&#[trigger] rows@[j],), false)
+            && candidate.ensures((&rows@[j],), false),
+    },
+{
+    for i in 0..rows.len()
+        invariant
+            forall|v: &T| #[trigger] base.requires((v,)),
+            forall|v: &T| #[trigger] candidate.requires((v,)),
+            forall|j: int| 0 <= j < i ==> base.ensures((&#[trigger] rows@[j],), false)
+                && candidate.ensures((&rows@[j],), false),
+    {
+        if base(&rows[i]) || candidate(&rows[i]) { return Some(i); }
+    }
+    None
+}
+
+fn first_overlap(selectors: &[ReservationSelector], new: &ReservationSelector) -> (out: Option<usize>)
+    ensures match out {
+        Some(i) => i < selectors.len() && new.intersects(&selectors@[i as int])
+            && forall|j: int| 0 <= j < i ==> !new.intersects(&#[trigger] selectors@[j]),
+        None => forall|j: int| 0 <= j < selectors.len() ==> !new.intersects(&#[trigger] selectors@[j]),
+    },
+{
+    for i in 0..selectors.len()
+        invariant forall|j: int| 0 <= j < i ==> !new.intersects(&#[trigger] selectors@[j]),
+    {
+        if new.overlaps(&selectors[i]) { return Some(i); }
+    }
+    None
+}
+
+fn reservation_for(selectors: &[ReservationSelector], name: &str) -> (out: Option<usize>)
+    ensures match out {
+        Some(i) => i < selectors.len() && selectors@[i as int].selects(name)
+            && forall|j: int| 0 <= j < i ==> !#[trigger] selectors@[j].selects(name),
+        None => forall|j: int| 0 <= j < selectors.len() ==> !#[trigger] selectors@[j].selects(name),
+    },
+{
+    for i in 0..selectors.len()
+        invariant forall|j: int| 0 <= j < i ==> !#[trigger] selectors@[j].selects(name),
+    {
+        if selectors[i].matches(name) { return Some(i); }
+    }
+    None
+}
+
+fn reserved_blob(index: Option<usize>, directory: bool, regular: bool, symlink: bool)
+    -> (out: std::result::Result<Option<usize>, &'static str>)
+    ensures out == if index.is_none() || directory { Ok(None) } else if regular { Ok(index) }
+        else if symlink { Err("symlink") } else { Err("gitlink") },
+{
+    if index.is_none() || directory { return Ok(None); }
+    if regular { return Ok(index); }
+    Err(if symlink { "symlink" } else { "gitlink" })
+}
+
+fn compose_required(siblings: usize, tree: bool, reserved: bool) -> (yes: bool)
+    ensures yes == (siblings != 0 || (tree && reserved)),
+{ siblings > 0 || (tree && reserved) }
+
+fn sibling_document(source: &str, path: &str, parent: &str, directory: &str, matching: bool)
+    -> (yes: bool)
+    ensures yes == (source@ != path@ && parent@ == directory@ && matching),
+{
+    source != path && parent == directory && matching
+}
+
+fn sibling_kind(directory: bool, file: bool) -> (out: std::result::Result<bool, &'static str>)
+    ensures out == if directory { Ok(false) } else if file { Ok(true) }
+        else { Err("expected a regular JSON file") },
+{
+    if directory { Ok(false) } else if file { Ok(true) } else { Err("expected a regular JSON file") }
+}
+
+fn candidate_registry(regular: Option<bool>) -> (out: std::result::Result<(), &'static str>)
+    ensures out == if regular == Some(false) { Err("missing regular candidate registry") } else { Ok(()) },
+{
+    if regular == Some(false) { return Err("missing regular candidate registry"); }
+    Ok(())
+}
+
+fn registry_pair<M, P>(filemap: M, projects: Option<P>) -> (out: std::result::Result<(M, P), &'static str>)
+    ensures out == match projects { Some(p) => Ok((filemap, p)), None => Err("missing projects view") },
+{
+    Ok((filemap, projects.ok_or("missing projects view")?))
+}
+
 /// The configuration owns its own version. Other versions belong to the
 /// original documents named by that configuration.
 pub(crate) fn original_schema<'a, F>(
@@ -370,6 +789,7 @@ pub(crate) enum TreeMode {
 
 #[cfg(not(verus_keep_ghost))]
 impl FilemapView {
+    // verus-boundary 67bddb62a5f6bae3d2b5616378f495525cb673c26bfade117ea692a9bc11ef5a Decode reservation rows and materialize Git inventory entries using first_overlap, reservation_for and reserved_blob.
     fn expand_reservations(
         &mut self,
         source: &str,
@@ -389,20 +809,17 @@ impl FilemapView {
         for (index, row) in reserved.iter().enumerate() {
             let selector = schema::reservation(row)
                 .map_err(|e| format!("{source}#/reserved_files/{index}: {e}"))?;
-            for (prior, other) in selectors.iter().enumerate() {
-                if selector.overlaps(other) {
-                    return Err(format!(
-                        "overlapping FILEMAP reservations: {source}#/reserved_files/{prior} and {source}#/reserved_files/{index}"
-                    ));
-                }
+            if let Some(prior) = first_overlap(&selectors, &selector) {
+                return Err(format!(
+                    "overlapping FILEMAP reservations: {source}#/reserved_files/{prior} and {source}#/reserved_files/{index}"
+                ));
             }
             selectors.push(selector);
         }
         for (name, origin) in &self.file_origins {
             schema::literal_path(name)
                 .map_err(|e| format!("{}#{}/path: {e}", origin.path, origin.pointer))?;
-            if let Some(reservation) = selectors.iter().position(|selector| selector.matches(name))
-            {
+            if let Some(reservation) = reservation_for(&selectors, name) {
                 return Err(format!(
                     "FILEMAP reservation overlaps literal file {name}: {}#{} and {source}#/reserved_files/{reservation}",
                     origin.path, origin.pointer
@@ -411,23 +828,11 @@ impl FilemapView {
         }
         let files = self.filemap["files"].as_array_mut().unwrap();
         for (name, mode) in tree {
-            let Some(index) = selectors.iter().position(|selector| selector.matches(name)) else {
-                continue;
-            };
-            match mode {
-                TreeMode::Regular | TreeMode::Executable => {}
-                TreeMode::Directory => continue,
-                TreeMode::Symlink | TreeMode::Gitlink => {
-                    return Err(format!(
-                        "{source}#/reserved_files/{index}: reserved path {name} must be a regular Git blob (found {})",
-                        if matches!(mode, TreeMode::Symlink) {
-                            "symlink"
-                        } else {
-                            "gitlink"
-                        }
-                    ));
-                }
-            }
+            let index = reservation_for(&selectors, name);
+            let Some(index) = reserved_blob(index, matches!(mode, TreeMode::Directory),
+                matches!(mode, TreeMode::Regular | TreeMode::Executable), matches!(mode, TreeMode::Symlink))
+                .map_err(|kind| format!("{source}#/reserved_files/{}: reserved path {name} must be a regular Git blob (found {kind})", index.unwrap()))?
+            else { continue; };
             let mut row = reserved[index].clone();
             let fields = row.as_object_mut().unwrap();
             fields.remove("selector");
@@ -449,6 +854,7 @@ impl FilemapView {
 type Origins = BTreeMap<(String, String), String>;
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 829b48a8f6623a2152239d27d3b3afed406dd223e9a79be770cd96caa59ab640 Use Rust string replacement for JSON Pointer escaping of tilde and slash in source locations.
 fn pointer_key(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
@@ -481,6 +887,7 @@ fn record(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6676f5d6de5507d8bf075b864a4596a52b121ead97f6e939da939cd0f2fd0aca Project JSON identities via row_identity and record origins of declarations, actions and decoded execution bindings.
 fn record_rows(
     origins: &mut Origins,
     key: &str,
@@ -557,6 +964,7 @@ fn extend_rows(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ca3720d28e371497008eb4323ae05723a6459688551746f6061184843f88d7f8 Resolve mutable JSON destinations with unit_section and missing_profile, then record and append each local_test.
 fn assign_unit_tests(
     config: &mut Value,
     source: &str,
@@ -616,6 +1024,7 @@ fn assign_unit_tests(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a91c17a947334525cd488d5b3abfb1551b52d944d3080a67c39e469d418f5c05 Merge JSON fragments and origins under compose_required, fragment_removal and apply_closures, passing the assembled view through finish_filemap.
 fn compose_filemap(
     path: &str,
     siblings: Vec<String>,
@@ -635,7 +1044,11 @@ fn compose_filemap(
     let mut definitions = Origins::new();
     let mut fragment_retirements = BTreeMap::new();
     let mut test_input_closures = Vec::new();
-    if !siblings.is_empty() || (tree.is_some() && root.get("reserved_files").is_some()) {
+    if compose_required(
+        siblings.len(),
+        tree.is_some(),
+        root.get("reserved_files").is_some(),
+    ) {
         let files = root["files"]
             .as_array()
             .ok_or_else(|| format!("{path}#/files must be an array"))?;
@@ -753,18 +1166,16 @@ fn compose_filemap(
                     schema::retirement(row)?;
                     let kind = schema::string(&row["kind"])?;
                     let id = schema::string(&row["id"])?;
-                    if kind == "judge" || !row["replacement"].is_null() {
+                    if !fragment_removal(kind, !row["replacement"].is_null()) {
                         return Err(format!(
                             "{source}: fragment retirement requires a jointly removed project, script or test: {kind}:{id}"
                         ));
                     }
                     let key = (kind.to_owned(), id.to_owned());
-                    if fragment_retirements
-                        .insert(key, (source.clone(), row.clone()))
-                        .is_some()
-                    {
-                        return Err(format!("duplicate fragment retirement {kind}:{id}"));
-                    }
+                    fresh_origin(
+                        fragment_retirements.insert(key, (source.clone(), row.clone())),
+                        |_| format!("duplicate fragment retirement {kind}:{id}"),
+                    )?;
                 }
             }
             if let Some(closure) = document.get("test_input_closure") {
@@ -776,7 +1187,7 @@ fn compose_filemap(
     }
     if let Some(target) = config
         .as_mut()
-        .filter(|doc| doc["schema"] != "chrono-ci-check/v3")
+        .filter(|doc| apply_closures(doc["schema"].as_str()))
     {
         crate::input_coverage::apply_project_declarations(
             target,
@@ -784,7 +1195,7 @@ fn compose_filemap(
             &test_input_closures,
         )?;
     }
-    let mut view = FilemapView {
+    let view = FilemapView {
         definitions,
         fragment_retirements,
         test_input_closures,
@@ -793,16 +1204,20 @@ fn compose_filemap(
         projects,
         config,
     };
-    if let Some(tree) = tree {
-        view.expand_reservations(path, tree)?;
-    } else {
-        schema::require_concrete_filemap(&view.filemap).map_err(|e| format!("{path}: {e}"))?;
-    }
-    crate::freeze::validate(&view.filemap, path)?;
-    Ok(view)
+    finish_filemap(
+        view,
+        tree,
+        |mut view, tree| {
+            view.expand_reservations(path, tree)?;
+            Ok(view)
+        },
+        |view| schema::require_concrete_filemap(&view.filemap).map_err(|e| format!("{path}: {e}")),
+        |view| crate::freeze::validate(&view.filemap, path),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary acd165a4288e5cdf5a88ea2a737a0f7a58f9cf8daa2144624f65ad524459d189 Read file paths from JSON and update BTreeMap locations after fresh_origin accepts the previous lookup.
 fn register_origins(
     source: &str,
     rows: &[Value],
@@ -813,12 +1228,12 @@ fn register_origins(
         let name = row["path"]
             .as_str()
             .ok_or_else(|| format!("{source}#{pointer}/path must be a string"))?;
-        if let Some(first) = origins.get(name) {
-            return Err(format!(
+        fresh_origin(origins.get(name), |first| {
+            format!(
                 "duplicate FILEMAP path {name}: {}#{} and {source}#{pointer}",
                 first.path, first.pointer
-            ));
-        }
+            )
+        })?;
         origins.insert(
             name.into(),
             FileOrigin {
@@ -831,6 +1246,7 @@ fn register_origins(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0de94b0ac792b6345e9a00e97a627cb243c0caba3cd22cfede93bfa85418ccfc Split document paths and pass sibling_document matches and document lookup into compose_filemap.
 fn from_documents(
     path: &str,
     documents: &BTreeMap<String, Value>,
@@ -843,7 +1259,7 @@ fn from_documents(
         .keys()
         .filter(|source| {
             let (directory, name) = source.rsplit_once('/').unwrap_or(("", source.as_str()));
-            source.as_str() != path && directory == parent && matches_filemap(name)
+            sibling_document(source, path, parent, directory, matches_filemap(name))
         })
         .cloned()
         .collect();
@@ -864,11 +1280,13 @@ fn from_documents(
 
 /// Read matching files beside the root in lexical order.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2bdd3595a8a0482656a506da3e916388eebaa4d2b1b9e011ab39d77a36af4528 Project the FILEMAP value from the directory reader without a candidate tree.
 pub fn read_filemap(directory: &std::path::Path, path: &str) -> Result<Value> {
     read_filemap_view(directory, path, None, None).map(|view| view.filemap)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1b98c5aa2b407db381d367679eaff7e60806f9abe88a5cad482bf6912c26e870 Read the candidate directory view and return registry_pair with its projects projection.
 pub(crate) fn read_contract_registries(
     directory: &std::path::Path,
     filemap: &str,
@@ -876,10 +1294,11 @@ pub(crate) fn read_contract_registries(
     tree: Option<&BTreeMap<String, TreeMode>>,
 ) -> Result<(Value, Value)> {
     let view = read_filemap_view(directory, filemap, Some(projects), tree)?;
-    Ok((view.filemap, view.projects.ok_or("missing projects view")?))
+    Ok(registry_pair(view.filemap, view.projects)?)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c96d1c0af4abc90a78f2056526d7d2bc958c4db21382eceb3c1a7a41270bb097 Observe directory names, file types, tree modes and JSON bytes for sibling_kind, candidate_registry and the lexical fragment merge.
 fn read_filemap_view(
     directory: &std::path::Path,
     path: &str,
@@ -904,27 +1323,24 @@ fn read_filemap_view(
             continue;
         }
         let kind = entry.file_type().map_err(|e| format!("{source}: {e}"))?;
-        if kind.is_dir() {
-            continue;
+        if sibling_kind(kind.is_dir(), kind.is_file())
+            .map_err(|error| format!("{source}: {error}"))?
+        {
+            siblings.push(source);
         }
-        if !kind.is_file() {
-            return Err(format!("{source}: expected a regular JSON file"));
-        }
-        siblings.push(source);
     }
     siblings.sort();
     compose_filemap(
         path,
         siblings,
         |source| {
-            if tree.is_some_and(|entries| {
-                !matches!(
+            candidate_registry(tree.map(|entries| {
+                matches!(
                     entries.get(source),
                     Some(TreeMode::Regular | TreeMode::Executable)
                 )
-            }) {
-                return Err(format!("{source}: missing regular candidate registry"));
-            }
+            }))
+            .map_err(|e| format!("{source}: {e}"))?;
             let bytes = std::fs::read(crate::inputs::checked_path(directory, source)?)
                 .map_err(|e| format!("{source}: {e}"))?;
             crate::wire::json(&bytes).map_err(|e| format!("{source}: {e}"))
@@ -937,6 +1353,7 @@ fn read_filemap_view(
 
 /// Compose the scoped CI endpoint from the exact documents supplied by its Git reader.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ac1c81ab8e0c392878477f1e599e336cdc8e2e5ac05cf6b419027e7ddfc8b0a7 Decode the strict document query and serialize the tree-free composed registry view.
 pub fn filemap_view(input: impl std::io::Read) -> Result<Value> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -960,6 +1377,7 @@ pub fn filemap_view(input: impl std::io::Read) -> Result<Value> {
 
 /// Resolve reservations against the caller's fixed Git tree inventory.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c3b9311014bd08ed908c46a310ee06c33f4cba018bba5a39750b1dad07388fe4 Decode the supplied Git inventory and registry documents and serialize their expanded FILEMAP view.
 pub fn filemap_tree_view(input: impl std::io::Read) -> Result<Value> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -989,6 +1407,7 @@ pub fn filemap_tree_view(input: impl std::io::Read) -> Result<Value> {
 
 /// A trace describes generated bytes, not whether an agent obeyed the rule.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b26e18b5ee886a184b7319c781cb5fc0fede0ee18fc199cf2351cf88398d5d13 Project trace locations, catalog URLs and matching IDs into rule_catalog, trace_document, rule_records and selected_rule.
 fn check_rule(
     trace: &Value,
     repository: &str,
@@ -996,57 +1415,38 @@ fn check_rule(
     digest: &str,
     registered: impl Fn(&str) -> bool,
 ) -> Result<()> {
-    if !trace.is_object() {
-        return Err("missing rules_trace".into());
-    }
     let catalog = &trace["source"];
-    if repository != "chrono-harness/chrono-harness-instructions" {
-        return Err(format!("wrong rule repository {repository}"));
-    }
-    let filename = match catalog["locale"].as_str() {
-        Some("en") => "rules.en.json",
-        Some("zh-CN") => "rules.json",
-        _ => return Err("unknown rule source locale".into()),
-    };
+    let filename = rule_catalog(trace.is_object(), repository, catalog["locale"].as_str())
+        .map_err(|error| match error {
+            TraceError::Missing => "missing rules_trace".to_string(),
+            TraceError::Repository => format!("wrong rule repository {repository}"),
+            TraceError::Locale => "unknown rule source locale".to_string(),
+        })?;
     let published =
         format!("https://raw.githubusercontent.com/{repository}/published-rules/{filename}");
     let embedded = format!("embedded:{filename}");
-    if (catalog["url"] != published && catalog["url"] != embedded)
-        || !catalog["sha256"]
-            .as_str()
-            .is_some_and(crate::wire::is_digest)
-    {
+    if !trace_document(
+        catalog["url"] == published || catalog["url"] == embedded,
+        catalog["sha256"].as_str(),
+    ) {
         return Err("wrong rule source or missing catalog digest".into());
     }
     for key in ["selection", "guide"] {
         let document = &trace[key];
-        if !document["path"].as_str().is_some_and(&registered)
-            || !document["sha256"]
-                .as_str()
-                .is_some_and(crate::wire::is_digest)
-        {
+        if !trace_document(
+            document["path"].as_str().is_some_and(&registered),
+            document["sha256"].as_str(),
+        ) {
             return Err(format!("invalid {key} registration or digest"));
         }
     }
-    if trace["guide"]["state"] != "current" {
-        return Err("guide is not current".into());
-    }
-    let mut matching = trace["rules"]
-        .as_array()
-        .ok_or("missing rules")?
+    let mut matching = rule_records(trace["guide"]["state"].as_str(), trace["rules"].as_array())?
         .iter()
         .filter(|record| record["id"] == rule);
-    let record = matching.next().ok_or("missing rule")?;
-    if matching.next().is_some() {
-        return Err("ambiguous rule identity".into());
-    }
-    if record["selected"] != true {
-        return Err("rule not selected".into());
-    }
-    if !crate::wire::is_digest(digest) || record["sha256"] != digest {
-        return Err("rule sha256 mismatch".into());
-    }
-    Ok(())
+    let record = matching
+        .next()
+        .map(|row| (row["selected"] == true, row["sha256"] == digest));
+    Ok(selected_rule(record, matching.next().is_some(), digest)?)
 }
 
 /// The catalog reader supplies fixed identities and the original documents.
@@ -1081,6 +1481,7 @@ struct Successor {
 
 /// Match unchanged obligations by owner, requirement and content, never array position.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 27e14e77f85bbf575de7cd1adec236e18ec13635366eead5a1d5cd878fbc9e06 Split repository and versioned keys, use local_requirement and criterion_label, and index unique endpoints in a BTreeMap.
 fn criterion_scope(query: &BindingQuery) -> Result<BTreeMap<String, String>> {
     let mut scope = BTreeMap::new();
     let owner = query
@@ -1092,14 +1493,8 @@ fn criterion_scope(query: &BindingQuery) -> Result<BTreeMap<String, String>> {
         let (req, label) = id
             .split_once(&version)
             .ok_or_else(|| format!("criteria: wrong version for {id}"))?;
-        if !req.split_once('/').is_some_and(|(product, name)| {
-            product == owner
-                && !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        }) || label.len() != 40
-            || facts::full_oid(label).is_err()
+        if !local_requirement(req.split_once('/'), owner, false)
+            || !criterion_label(label.len(), facts::full_oid(label).is_ok())
         {
             return Err(format!("criteria: invalid endpoint {id}"));
         }
@@ -1122,12 +1517,14 @@ struct BoundGraph {
 
 #[cfg(not(verus_keep_ghost))]
 impl BoundGraph {
+    // verus-boundary 739e9ce01fbaaf90ad2c4194318f7edd40ddf429b084ff64b1f222a1f3898027 Obtain the criterion gap vector from its map and retain the diagnostic through append_gap.
     fn missing(&mut self, id: &str, reason: String) {
-        self.gaps.entry(id.to_owned()).or_default().push(reason);
+        append_gap(self.gaps.entry(id.to_owned()).or_default(), reason);
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 286d8ff68c932598d1220f05d386ba70e68ff03e1ddbc5fa54470f016714504d Traverse ordered endpoint maps and sets and render their differences under same_base, keeps_binding, disposition and successor.
 fn reconcile(
     query: &BindingQuery,
     now: &BTreeMap<String, String>,
@@ -1138,8 +1535,12 @@ fn reconcile(
     let mut changed = Vec::new();
     let mut prior_gaps = BTreeMap::new();
     if let Some(base) = query.base.as_deref() {
-        if base.repository != query.repository || base.base.is_some() || !base.successors.is_empty()
-        {
+        if !same_base(
+            &base.repository,
+            &query.repository,
+            base.base.is_some(),
+            base.successors.len(),
+        ) {
             return Err("expected a single base for the same repository".into());
         }
         let before = criterion_scope(base)?;
@@ -1151,9 +1552,8 @@ fn reconcile(
                     changed.push(id);
                     for (kind, _, path, _) in old.endpoints.get(previous).into_iter().flatten() {
                         let retained = current.endpoints.get(id).is_some_and(|rows| {
-                            rows.iter().any(|(role, _, key, _)| {
-                                role == kind && (role != "rule" || key == path)
-                            })
+                            rows.iter()
+                                .any(|(role, _, key, _)| keeps_binding(role, kind, key, path))
                         });
                         if !retained {
                             current
@@ -1174,21 +1574,23 @@ fn reconcile(
     let targets: BTreeSet<_> = now.values().collect();
     let mut mapped = BTreeSet::new();
     for mapping in &query.successors {
-        if !removed.contains(&mapping.from)
-            || !mapped.insert(mapping.from.clone())
-            || mapping.reason.trim().is_empty()
-            || mapping.to.iter().collect::<BTreeSet<_>>().len() != mapping.to.len()
-        {
+        let removed_here = removed.contains(&mapping.from);
+        if !disposition(
+            removed_here,
+            removed_here && mapped.insert(mapping.from.clone()),
+            mapping.reason.trim(),
+            mapping.to.iter().collect::<BTreeSet<_>>().len(),
+            mapping.to.len(),
+        ) {
             return Err(format!(
                 "invalid or duplicate disposition for {}",
                 mapping.from
             ));
         }
         for id in &mapping.to {
-            if !targets.contains(id) {
-                return Err(format!("unknown successor {id} for {}", mapping.from));
-            }
-            if current.gaps.contains_key(id) {
+            if successor(targets.contains(id), current.gaps.contains_key(id))
+                .map_err(|()| format!("unknown successor {id} for {}", mapping.from))?
+            {
                 current.missing(
                     &mapping.from,
                     format!("successor {id} has unresolved bindings"),
@@ -1206,14 +1608,15 @@ fn reconcile(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7f5c1d28940bbea9eeb8e822393106edeb81a0750a7fdcada552d4e3225a9722 Decode a binding query and serialize the graph and optional reconciliation selected by binding_scope.
 pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
     let query: BindingQuery = serde_json::from_reader(input).map_err(|e| e.to_string())?;
-    let scope = if query.criteria.is_some() || query.base.is_some() || !query.successors.is_empty()
-    {
-        Some(criterion_scope(&query)?)
-    } else {
-        None
-    };
+    let scope = binding_scope(
+        query.criteria.is_some(),
+        query.base.is_some(),
+        query.successors.len(),
+        || criterion_scope(&query),
+    )?;
     let mut graph = binding_graph(&query, scope.as_ref())?;
     let mut fragment = serde_json::json!({"schema":"chrono-concepts/v1","repository":query.repository,
         "commit":query.commit,"nodes":graph.nodes,"edges":graph.edges});
@@ -1224,6 +1627,7 @@ pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6308dd791fa1d0c4e943abb3753e07d66490acef3dd99235cefbf97e1c225baa Adapt tree modes, FILEMAP origins, JSON binding variants and graph collections to binding_role, file_binding, trace_allowed, binding_result and coverage_gap.
 fn binding_graph(
     query: &BindingQuery,
     scope: Option<&BTreeMap<String, String>>,
@@ -1252,15 +1656,7 @@ fn binding_graph(
         sha256: &'a str,
     }
     facts::full_oid(&query.commit)?;
-    let valid_id = |s: &str| {
-        !s.is_empty()
-            && s.split('-').all(|part| {
-                !part.is_empty()
-                    && part
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            })
-    };
+    let valid_id = |s: &str| criterion_id(s.as_bytes(), true);
     let product = query
         .repository
         .strip_prefix("chrono-harness/chrono-harness-")
@@ -1283,13 +1679,13 @@ fn binding_graph(
     let parent = std::path::Path::new(&query.path).parent();
     for path in query.tree.keys() {
         let file = std::path::Path::new(path);
-        if file.parent() == parent
-            && file
-                .file_name()
+        if missing_fragment(
+            file.parent() == parent,
+            file.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(matches_filemap)
-            && !query.documents.contains_key(path)
-        {
+                .is_some_and(matches_filemap),
+            query.documents.contains_key(path),
+        ) {
             return Err(format!("{path}: missing FILEMAP fragment"));
         }
     }
@@ -1352,35 +1748,28 @@ fn binding_graph(
                         owner,
                         trace,
                     } = Binding::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
-                    if row.get("trace").is_some()
-                        && (kind != "source" || trace.is_none_or(|s| s.trim().is_empty()))
-                    {
+                    if !trace_allowed(row.get("trace").is_some(), kind, trace.map(str::trim)) {
                         return Err(format!(
                             "{locator}: trace requires a nonempty source contract"
                         ));
                     }
                     (requirement, criterion, kind, path, owner, None, trace)
                 };
-            if !requirement
-                .split_once('/')
-                .is_some_and(|(p, id)| p == product && valid_id(id))
-            {
+            if !local_requirement(requirement.split_once('/'), product, true) {
                 return Err(format!(
                     "{locator}: invalid local requirement {requirement}"
                 ));
             }
-            if criterion.len() != 40 || facts::full_oid(criterion).is_err() {
+            if !criterion_label(criterion.len(), facts::full_oid(criterion).is_ok()) {
                 return Err(format!("{locator}: invalid criterion label {criterion}"));
             }
             let condition = format!("{requirement}@{}:criterion:{criterion}", query.commit);
-            if scope
-                .as_ref()
-                .is_some_and(|entries| !entries.contains_key(&format!("{requirement}:{criterion}")))
-            {
-                return Err(format!("{locator}: stale binding {condition}"));
-            }
-            let relation = binding_relation(kind)
-                .ok_or_else(|| format!("{locator}: unsupported kind {kind}"))?;
+            let listed =
+                scope.map(|entries| entries.contains_key(&format!("{requirement}:{criterion}")));
+            let relation = binding_role(listed, kind).map_err(|e| match e {
+                RoleError::Stale => format!("{locator}: stale binding {condition}"),
+                RoleError::Unsupported => format!("{locator}: unsupported kind {kind}"),
+            })?;
             if let Some(previous) = seen.insert((requirement, criterion, key, kind), i) {
                 return Err(format!(
                     "{locator}: duplicate binding for {condition} {key} with {links}#/{previous}"
@@ -1427,19 +1816,26 @@ fn binding_graph(
                 )
             })?;
             let source = format!("{}#{}", origin.path, origin.pointer);
-            if !regular(path) {
-                return Err(format!("{locator}: {source} missing regular file {path}"));
-            }
-            if owner.is_empty() || owner.contains(':') || rows[path]["owner"] != owner {
-                return Err(format!(
-                    "{locator}: owner {owner} disagrees with {source}/owner for {path}"
-                ));
-            }
+            let consumes = file_binding(
+                regular(path),
+                owner,
+                owner.contains(':'),
+                rows[path]["owner"] == owner,
+                kind,
+            )
+            .map_err(|error| match error {
+                FileBindingError::Missing => {
+                    format!("{locator}: {source} missing regular file {path}")
+                }
+                FileBindingError::Owner => {
+                    format!("{locator}: owner {owner} disagrees with {source}/owner for {path}")
+                }
+            })?;
             let id = nodes.entry((kind, path)).or_insert_with(|| {
                 let id = format!("{product}@{}:{kind}:registration:{owner}:{path}",query.commit);
                 (id, json!({"kind":kind,"stage":"registration","instance":owner,"key":path,"source":source}))
             });
-            if kind != "document" {
+            if consumes {
                 consumers.insert((requirement, criterion));
                 graph
                     .endpoints
@@ -1459,20 +1855,17 @@ fn binding_graph(
             edges.push(edge);
             Ok(())
         })();
-        if let Err(reason) = result {
-            if scope.is_none() {
-                return Err(reason);
-            }
+        if let Some(reason) = binding_result(scope.is_some(), result)? {
             graph.missing(&current, reason);
         }
     }
     if let Some(scope) = scope {
         for id in scope.values() {
-            if !graph
+            let consumer = graph
                 .endpoints
                 .get(id)
-                .is_some_and(|items| items.iter().any(|(kind, _, _, _)| kind != "rule"))
-            {
+                .is_some_and(|items| items.iter().any(|(kind, _, _, _)| kind != "rule"));
+            if coverage_gap(true, consumer) == Ok(true) {
                 graph.missing(
                     id,
                     format!("{links}: missing file binding beyond documentation"),
@@ -1481,11 +1874,8 @@ fn binding_graph(
         }
     } else {
         for (key, context) in rules {
-            if !consumers.contains(&key) {
-                return Err(format!(
-                    "{context}: missing file binding beyond documentation"
-                ));
-            }
+            coverage_gap(false, consumers.contains(&key))
+                .map_err(|()| format!("{context}: missing file binding beyond documentation"))?;
         }
     }
     graph.nodes = nodes.into_values().map(|(_, node)| node).collect();
@@ -1515,6 +1905,7 @@ pub struct Registrations {
 }
 #[cfg(not(verus_keep_ghost))]
 /// Validate a caller's fixed registry documents and identify the admitted configuration.
+// verus-boundary 02ec51d52eb91bbf08b88fc4326ef97a304c8936600c6095a7829a2c878f965c Deserialize the document set and return the effective path from the loaded registrations.
 pub fn check_documents(input: impl std::io::Read) -> Result<String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1529,12 +1920,14 @@ pub fn check_documents(input: impl std::io::Read) -> Result<String> {
 
 #[cfg(not(verus_keep_ghost))]
 impl Registrations {
+    // verus-boundary d8bd9148efc507855fde768a19b7e33e107cba6cab03345a04219a1c646233eb Supply the document-only tree reader error to load_selected for any requested reservation expansion.
     pub fn load(v: &BTreeMap<String, Value>, config_path: &str) -> Result<Self> {
         Self::load_selected(v, config_path, None, || {
             Err("reserved_files requires filemap-tree-view-v1 with a fixed Git tree".into())
         })
     }
 
+    // verus-boundary 49491a02ed53d2f3a968f7ab6aad1038044350f5f3d6f46fe3e7045e19b0361d Adapt selected platform, registry lookups and schema calls to xcode_platform, standalone_profile, read_reservations, effective_config and retirement_match.
     pub(crate) fn load_selected(
         v: &BTreeMap<String, Value>,
         config_path: &str,
@@ -1557,9 +1950,7 @@ impl Registrations {
                 crate::system_alias::SystemAlias::parse(alias, platform)
                     .map_err(|e| format!("config: {}: {e}", input["location"]))?;
             }
-            if input.get("xcrun_tool").is_some()
-                && !matches!(platform, Some("macos-aarch64" | "macos-x86_64"))
-            {
+            if !xcode_platform(input.get("xcrun_tool").is_some(), platform) {
                 return Err(format!(
                     "Xcode tool requires a selected macOS platform: {}",
                     input["location"]
@@ -1584,15 +1975,16 @@ impl Registrations {
             .ok_or("missing projects registry path")?;
         // A standalone host names the unit policy in canonical_check.profile.
         // The host configuration and the check policy retain their separate schemas.
-        let standalone_path = config["canonical_check"]["profile"]
-            .as_str()
-            .filter(|path| {
-                config.get("execution_units").is_none()
-                    && v.get(*path)
-                        .is_some_and(|doc| doc["schema"] == "chrono-ci-check/v3")
-            });
+        let profile = config["canonical_check"]["profile"].as_str();
+        let standalone_path = standalone_profile(
+            profile,
+            config.get("execution_units").is_some(),
+            profile
+                .and_then(|path| v.get(path))
+                .is_some_and(|doc| doc["schema"] == "chrono-ci-check/v3"),
+        );
         let reservation_declarations = v.get(map_path).and_then(|doc| doc.get("reserved_files"));
-        let tree = reservation_declarations.map(|_| read_tree()).transpose()?;
+        let tree = read_reservations(reservation_declarations.is_some(), read_tree)?;
         let view = from_documents(
             map_path,
             v,
@@ -1600,24 +1992,25 @@ impl Registrations {
             Some(projects_path),
             Some(standalone_path.unwrap_or(&identity.effective_path)),
         )?;
-        let merged_config = if standalone_path.is_some() {
+        let merged_config = effective_config(standalone_path.is_some(), view.config, || {
             let mut host = config.clone();
             crate::input_coverage::apply_project_declarations(
                 &mut host,
                 &identity.effective_path,
                 &view.test_input_closures,
             )?;
-            host
-        } else {
-            view.config.ok_or("missing effective config")?
-        };
+            Ok(host)
+        })?;
         let mut workflow = get("workflow")?;
         if !view.fragment_retirements.is_empty() {
             let rows = workflow["retirements"]
                 .as_array_mut()
                 .ok_or("workflow retirements must be an array")?;
             for ((kind, id), (_, row)) in &view.fragment_retirements {
-                if rows.iter().any(|r| r["kind"] == *kind && r["id"] == *id) {
+                if rows
+                    .iter()
+                    .any(|r| retirement_match(r["kind"].as_str(), r["id"].as_str(), kind, id))
+                {
                     return Err(format!(
                         "duplicate workflow and fragment retirement {kind}:{id}"
                     ));
@@ -1684,6 +2077,7 @@ impl Registrations {
 
     /// Keep original shards and root declarations for a document-only consumer.
     /// Materialize only the rows admitted from this endpoint's reserved paths.
+    // verus-boundary 6bf70a5199ed45ddfd25a7c65cda810a3a68363aa0108ff616ff26030d948886 Update original JSON rows from file origins after same_reservations and route_reservation checks.
     pub fn documents_for_routes(
         &self,
         mut originals: BTreeMap<String, Value>,
@@ -1692,11 +2086,12 @@ impl Registrations {
             let path = schema::string(&self.config()["registries"]["filemap"])?;
             let root = originals.get_mut(path).ok_or("missing original FILEMAP")?;
             let fields = root.as_object_mut().ok_or("invalid original FILEMAP")?;
-            if fields.remove("reserved_files").as_ref() != Some(reservations) {
-                return Err(
-                    "original FILEMAP reservations differ from the admitted endpoint".into(),
-                );
-            }
+            same_reservations(
+                fields
+                    .remove("reserved_files")
+                    .as_ref()
+                    .map(|value| value == reservations),
+            )?;
             let files = fields
                 .get_mut("files")
                 .and_then(Value::as_array_mut)
@@ -1704,7 +2099,11 @@ impl Registrations {
             for row in schema::array(&self.filemap()["files"])? {
                 let name = schema::string(&row["path"])?;
                 if self.file_origins.get(name).is_some_and(|origin| {
-                    origin.path == path && origin.pointer.starts_with("/reserved_files/")
+                    route_reservation(
+                        &origin.path,
+                        path,
+                        origin.pointer.starts_with("/reserved_files/"),
+                    )
                 }) {
                     files.push(row.clone());
                 }
@@ -1713,29 +2112,37 @@ impl Registrations {
         Ok(originals)
     }
 
+    // verus-boundary 09a3ebdfe3254ae2b4b6d99b7c6bec4866b151740ce798a9fd3bbfb45f686e44 Supply declaration equality, the lazy delta reader and both origin maps to changed_reservation.
     pub(crate) fn validate_reservation_delta(
         &self,
         current: &Self,
         read_delta: impl FnOnce() -> Result<Vec<crate::wire::Delta>>,
     ) -> Result<()> {
-        if self.reservation_declarations != current.reservation_declarations {
-            for change in read_delta()? {
-                if [self, current].iter().any(|registry| {
-                    registry
-                        .file_origins
-                        .get(&change.path)
-                        .is_some_and(|origin| origin.pointer.starts_with("/reserved_files/"))
-                }) {
-                    return Err(format!(
-                        "changed reserved path {} requires unchanged base declarations",
-                        change.path
-                    ));
-                }
+        let reserved = |registry: &Self, path: &str| {
+            registry
+                .file_origins
+                .get(path)
+                .is_some_and(|origin| origin.pointer.starts_with("/reserved_files/"))
+        };
+        if let Some(rows) = read_reservations(
+            self.reservation_declarations != current.reservation_declarations,
+            read_delta,
+        )? {
+            if let Some(i) = changed_reservation(
+                &rows,
+                |change| reserved(self, &change.path),
+                |change| reserved(current, &change.path),
+            ) {
+                return Err(format!(
+                    "changed reserved path {} requires unchanged base declarations",
+                    rows[i].path
+                ));
             }
         }
         Ok(())
     }
 
+    // verus-boundary 59b5c1b54ca2ea6495600d5320f7555bc34f9e2fd8644c7dbb46f3374585cb0f Join inherited and fixed environment keys with their JSON value and credential membership observations.
     fn environment_definitions(environment: &Value) -> BTreeMap<String, Value> {
         let inherited: BTreeSet<_> = environment["inherit"]
             .as_array()
@@ -1790,6 +2197,7 @@ impl Registrations {
     pub fn selection(&self) -> Option<&Value> {
         self.selection.as_ref()
     }
+    // verus-boundary 86635dbf67fba6d2ce65c914df0e0c262f30a38b9f817893f65d3bd79b393251 Read selection metadata and original document versions for original_schema and store the returned path and version pairs.
     pub(crate) fn schemas_selected(
         v: &BTreeMap<String, Value>,
         config_path: &str,
@@ -1816,6 +2224,7 @@ impl Registrations {
         &self.original_schemas
     }
     /// Public FILEMAP projection. Historical definitions contribute node identities.
+    // verus-boundary 1086f4e214a4af72c9a8f0e00a632237881a573e7e0f7efe6b662b883beb3eeb Serialize the selected path, FILEMAP and node inventory for the public registry view.
     pub fn filemap_view(&self) -> Value {
         serde_json::json!({
             "path": self.config()["registries"]["filemap"],
@@ -1825,6 +2234,7 @@ impl Registrations {
     }
     /// Provide interpreted documents for changed registry paths. The classifier
     /// selects its semantic inputs and reads any additional named Git blobs.
+    // verus-boundary 001544ee6256a59e7d39a167514f34d28356b13410e3ea969aba6c4ab43b0cb8 Project changed file surfaces and registry documents from JSON and the supplied changed-path set.
     pub fn classification_view(&self, changed: &BTreeSet<&str>) -> Value {
         let paths = &self.config()["registries"];
         let mut surfaces = BTreeMap::new();
@@ -1866,16 +2276,18 @@ impl Registrations {
     pub fn workflow(&self) -> &Value {
         &self.workflow
     }
+    // verus-boundary 4707a57e044c05cc4ead1be600096645c8942dff88e965859a69b4262af7ef71 Collect the keys of the complete node_data inventory into an ordered set.
     pub fn nodes(&self) -> BTreeSet<String> {
         self.node_data().into_keys().collect()
     }
+    // verus-boundary 681b51f18089a7144a512f3576ecf33eef59d9fc6997cf97d71b12cd5da93cfc Read historical execute actions under historical_test and filter alias vectors using bindings_complete.
     pub fn test_bindings(&self) -> BTreeMap<String, Vec<crate::execution::TestBinding>> {
         let mut bindings =
             crate::execution::test_bindings(&self.projects).expect("validated test bindings");
         for (test, definitions) in self
             .historical
             .iter()
-            .filter(|(id, _)| id.starts_with("test:"))
+            .filter(|(id, _)| historical_test(id.as_bytes()))
         {
             for (owner, row) in definitions {
                 if let Some(operation) = row["actions"]["execute"]["operation"].as_str() {
@@ -1898,6 +2310,7 @@ impl Registrations {
         });
         bindings
     }
+    // verus-boundary b5c4414594f3d74d296afb9c519f5f359408d2c7f6f2feddb84d239400149bc2 Collect the operation strings from each admitted test binding vector in order.
     pub(crate) fn test_operations(&self) -> BTreeMap<String, Vec<String>> {
         self.test_bindings()
             .into_iter()
@@ -1914,6 +2327,7 @@ impl Registrations {
     }
     /// The authoritative node inventory. Every definition is retained, including alias collisions.
     /// Values borrow immutable validated data; only `NodeView::unique` resolves a single definition.
+    // verus-boundary 78cca977e90a1633b73eb306c28799dfa4c78ce2081435496f47de2f357c2080 Index borrowed JSON declarations, references and historical entries using bound_owner, operation_node and historical_test.
     pub fn node_data(&self) -> BTreeMap<String, NodeView<'_>> {
         let mut nodes: BTreeMap<String, NodeView<'_>> = BTreeMap::new();
         let bindings =
@@ -1951,10 +2365,9 @@ impl Registrations {
                         definitions: vec![definition.clone()],
                     },
                 );
-                for (test, _) in bindings
-                    .iter()
-                    .filter(|(_, binding)| binding.iter().any(|binding| binding.owner == identity))
-                {
+                for (test, _) in bindings.iter().filter(|(_, binding)| {
+                    bound_owner(binding, |binding| binding.owner == identity)
+                }) {
                     nodes
                         .entry(test.clone())
                         .or_insert_with(|| NodeView {
@@ -1995,10 +2408,9 @@ impl Registrations {
                 .collect();
         let check = &self.config["canonical_check"];
         for declaration in [check, &check["inputs"]["local"], &check["inputs"]["ci"]] {
-            if let Some(operation) = declaration["operation"]
-                .as_str()
-                .filter(|op| referenced.contains(op))
-            {
+            if let Some(operation) = operation_node(declaration["operation"].as_str(), |op| {
+                referenced.contains(op)
+            }) {
                 let identity = format!("operation:{operation}");
                 nodes.insert(
                     identity.clone(),
@@ -2025,7 +2437,7 @@ impl Registrations {
             );
         }
         for (identity, definitions) in &self.historical {
-            let kind = if identity.starts_with("test:") {
+            let kind = if historical_test(identity.as_bytes()) {
                 NodeKind::Test
             } else {
                 NodeKind::Script

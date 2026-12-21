@@ -3801,6 +3801,74 @@ fn scoped_query(version: char) -> Value {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn binding_errors_keep_the_first_cause_and_isolate_scoped_gaps() {
+    let run = |q: &Value| chrono_judge_registration::criterion_bindings(q.to_string().as_bytes());
+    let mut q = scoped_query('c');
+    q["documents"]["links.json"][1]["owner"] = json!("bad:owner");
+    q["tree"].as_object_mut().unwrap().remove("out.txt");
+    let output = run(&q).unwrap();
+    let gaps = output["coverage"]["gaps"].as_object().unwrap();
+    assert_eq!(gaps.len(), 1);
+    let reasons = &gaps[q["criteria"][1].as_str().unwrap()];
+    assert_eq!(
+        reasons[0],
+        format!(
+            "links.json#/1: {}#/files/1 missing regular file out.txt",
+            support::FM
+        )
+    );
+    assert_eq!(
+        reasons[1],
+        "links.json: missing file binding beyond documentation"
+    );
+    q.as_object_mut().unwrap().remove("criteria");
+    assert_eq!(run(&q).unwrap_err(), reasons[0]);
+    q["tree"]["out.txt"] = json!("100755");
+    assert!(run(&q).unwrap_err().contains("owner bad:owner disagrees"));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn successor_rejects_invalid_dispositions_before_target_lookup() {
+    let mut q = scoped_query('c');
+    q["base"] = scoped_query('a');
+    let from = q["base"]["criteria"][1].clone();
+    q["criteria"].as_array_mut().unwrap().pop();
+    q["documents"]["links.json"]
+        .as_array_mut()
+        .unwrap()
+        .remove(1);
+    let reject = |q: &Value| {
+        chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap_err()
+    };
+    q["successors"] = json!([{"from":from,"to":["unknown","unknown"],"reason":"split"}]);
+    let invalid = format!(
+        "invalid or duplicate disposition for {}",
+        from.as_str().unwrap()
+    );
+    assert_eq!(reject(&q), invalid);
+    q["successors"][0]["to"] = json!(["unknown"]);
+    q["successors"][0]["reason"] = json!("  ");
+    assert_eq!(reject(&q), invalid);
+    q["successors"][0]["reason"] = json!("transfer");
+    assert_eq!(
+        reject(&q),
+        format!("unknown successor unknown for {}", from.as_str().unwrap())
+    );
+    q["successors"][0]["to"] = json!([q["criteria"][0]]);
+    q["tree"].as_object_mut().unwrap().remove("doc.txt");
+    let out = chrono_judge_registration::criterion_bindings(q.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        out["coverage"]["gaps"][from.as_str().unwrap()],
+        json!([format!(
+            "successor {} has unresolved bindings",
+            q["criteria"][0].as_str().unwrap()
+        )])
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn binding_delta_isolates_omissions_and_preserves_independent_paths() {
     let mut q = scoped_query('c');
     q["base"] = scoped_query('a');

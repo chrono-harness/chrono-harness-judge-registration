@@ -5,6 +5,25 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn semantic_document<'a>(pointers: usize, path: Option<&'a str>) -> (out: Option<&'a str>)
+    ensures out == if pointers == 0 { None } else { path },
+{ if pointers == 0 { None } else { path } }
+
+fn endpoint_documents<T, B, C>(base: B, candidate: C) -> (out: std::result::Result<(T,T),String>)
+    where B: FnOnce() -> std::result::Result<T,String>, C: FnOnce() -> std::result::Result<T,String>,
+    requires base.requires(()), candidate.requires(()),
+    ensures match out {
+        Ok((before,after)) => base.ensures((), Ok(before)) && candidate.ensures((), Ok(after)),
+        Err(e) => base.ensures((), Err(e)) || (candidate.ensures((), Err(e))
+            && exists|before:T| #[trigger] base.ensures((), Ok(before))),
+    },
+{
+    let before = base()?;
+    assert(base.ensures((), Ok(before)));
+    let after = candidate()?;
+    Ok((before, after))
+}
+
 /// A selected path belongs to this endpoint exactly once. Keep its interpreted value if present.
 pub(crate) fn selected_document<T>(present: bool, duplicate: bool, known: Option<&T>)
     -> (result: std::result::Result<Option<&T>, ()>)
@@ -208,6 +227,7 @@ pub fn documents(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 14ec2348098a7f8ea9bb938f1b14800885a127a7a9bc0d976cf13e4589803f3b Read the installed Git views and selector process, then pass semantic fields and both document readers through semantic_document, selected_blob and endpoint_documents.
 fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Value, String> {
     let (a, b, _) = installed_views(req, reader, None)?;
     let changed = req.delta.iter().map(|d| d.path.as_str()).collect();
@@ -249,8 +269,12 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
     let named: BTreeSet<_> = [&a, &b]
         .iter()
         .flat_map(|endpoint| endpoint.config()["semantic_fields"].as_array().unwrap())
-        .filter(|rule| !rule["pointers"].as_array().unwrap().is_empty())
-        .filter_map(|r| r["path"].as_str())
+        .filter_map(|rule| {
+            semantic_document(
+                rule["pointers"].as_array().unwrap().len(),
+                rule["path"].as_str(),
+            )
+        })
         .collect();
     let present = |candidate: bool| {
         req.delta
@@ -267,14 +291,20 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
             .collect()
     };
     let read = |commit: &str, path: &str| reader.blob(&req.candidate.root, commit, path);
-    let before = documents(&plan.base, &present(false), &base["documents"], |p| {
-        read(&req.base.commit, p)
-    })?;
-    let after = documents(
-        &plan.candidate,
-        &present(true),
-        &candidate["documents"],
-        |p| read(&req.candidate.commit, p),
+    let (before, after) = endpoint_documents(
+        || {
+            documents(&plan.base, &present(false), &base["documents"], |p| {
+                read(&req.base.commit, p)
+            })
+        },
+        || {
+            documents(
+                &plan.candidate,
+                &present(true),
+                &candidate["documents"],
+                |p| read(&req.candidate.commit, p),
+            )
+        },
     )?;
     Ok(
         json!({"base":base["endpoint"],"candidate":candidate["endpoint"],"warning_code":candidate["warning_code"],
