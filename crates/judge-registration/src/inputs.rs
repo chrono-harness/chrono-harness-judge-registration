@@ -108,7 +108,7 @@ pub fn observe_file(path: &Path) -> Result<Option<(String, u64)>, String> {
 /// An installed program can be kept outside the checkout while its declared input
 /// remains relative. Only a registered tool's final file may be a link.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8f947d9fedabbe02318868a997d59a444361904854540685415b9519ed828fbf Decode JSON and canonicalize native paths for installed_source, input_link, location checks and check_legacy_pin.
+// verus-boundary 559d7620499ae43f3d9f2268887fca94233b117797e4fc020149167b07d3d57f Read program paths through first_match and supply native path metadata, tool members and links to installed_source.
 fn installed_input(
     root: &Path,
     config: &Value,
@@ -122,9 +122,14 @@ fn installed_input(
         input.get("relative_to_tool"),
         input["presence"] == "present",
         path.parent() == Some(Path::new(".chrono-harness/bin")),
-        config["tools"]
-            .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["program"] == location)),
+        first_match(
+            config["tools"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            |tool| tool["program"] == location,
+        )
+        .is_some(),
         |tool| {
             let program = schema::installed_member_program(config, schema::string(tool)?)?;
             let bin = checked_path(root, ".chrono-harness/bin")?;
@@ -234,7 +239,7 @@ impl<'a> Sysroots<'a> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 212ca4b2e0c44e90113c0eb2a7df05332399874d01d0daa2f29478292c37a440 Read installed paths, Rustup environment and runner results for compiler_target, release checks, selected_toolchain, compiler_paths and backend_unchanged.
+// verus-boundary 21aa596169e0eaaf3eef239f2f671e1740b1090071b1fe3ed236e20655359235 Read environment variables for rustup_directory and handle native file identity, release paths and compiler probes with their existing receipts.
 fn compiler_sysroot(
     root: &Path,
     registry: &Registrations,
@@ -354,15 +359,11 @@ fn compiler_sysroot(
             );
         }
     };
-    let rustup_home = environment
-        .get("RUSTUP_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            environment
-                .get("HOME")
-                .map(|home| Path::new(home).join(".rustup"))
-        })
-        .ok_or("Rust sysroot requires the declared RUSTUP_HOME or HOME")?;
+    let rustup_home = rustup_directory(environment.get("RUSTUP_HOME").map(PathBuf::from), || {
+        environment
+            .get("HOME")
+            .map(|home| Path::new(home).join(".rustup"))
+    })?;
     probe_environment(rustup_home.is_absolute(), environment.contains_key("PATH"))?;
     let home_relative = rustup_home
         .to_str()
@@ -520,7 +521,7 @@ struct CaptureEndpoint {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cffe959ac44a29135b667270962a65c001c0d7094423421f13c23469afd5366d Read installed program paths and JSON tool membership for omit_baseline_installation and remove the resulting input IDs.
+// verus-boundary 0268f7eb1480727981509e57fefddd28843d0759e3cfe25cb0c52c6c1186e98c Read tools through first_match and remove omit_baseline_installation results from the native required set.
 fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<String>) {
     let cfg = r.config();
     for input in cfg["environment"]["inputs"].as_array().unwrap() {
@@ -528,9 +529,14 @@ fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<S
         if omit_baseline_installation(
             input["presence"] == "present",
             Path::new(location).parent() == Some(Path::new(".chrono-harness/bin")),
-            cfg["tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| tool["program"] == location)),
+            first_match(
+                cfg["tools"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                |tool| tool["program"] == location,
+            )
+            .is_some(),
             input.get("relative_to_tool").is_some(),
         ) {
             required.remove(input["id"].as_str().unwrap());
@@ -1125,7 +1131,7 @@ fn unit_assignments(
 /// Project routes' selected obligations through the existing explicit unit map.
 /// Retain the old assignments as well as candidate plans that existed at base.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9defba726516f654ca9184e88d83c5780d47770b87ed42116deafad0880397ba Supply candidate unit membership and native plan sets to explicit_assignment, assignments and adjust_projection.
+// verus-boundary fc0a3d5cd3c311898c4d474a7c8acfd053a9f160c9cadb42baccb8d1e3f1b07b Supply unit lookups, native plan intersection and retired set removal to explicit_assignment, collection_plans and adjust_projection.
 pub fn collection_required_files(
     endpoint: &str,
     old: &Registrations,
@@ -1139,7 +1145,7 @@ pub fn collection_required_files(
     if let Some(unit) = explicit_unit {
         if explicit_assignment(
             units["units"].get(unit).is_some(),
-            required.iter().any(|id| id == unit),
+            first_match(&required, |id| id == unit).is_some(),
         )
         .map_err(|()| format!("unknown candidate execution unit {unit}"))?
         {
@@ -1150,18 +1156,15 @@ pub fn collection_required_files(
     for unit in required {
         let (candidate, base) = unit_assignments(endpoint, old, new, &unit)?;
         plans.extend(candidate);
-        if let Some(base) = base {
-            plans.extend(base);
-        }
+        plans.extend(base.into_iter().flatten());
     }
     let base = endpoint == "base";
-    let files = if base {
+    let (registry, plans) = collection_plans(base, old, new, plans, |mut selected| {
         let existing = crate::execution::plans(old.filemap())?;
-        plans.retain(|p| existing.contains_key(p));
-        required_plan_files(old, Some(&plans))?
-    } else {
-        required_plan_files(new, Some(&plans))?
-    };
+        selected.retain(|p| existing.contains_key(p));
+        Ok(selected)
+    })?;
+    let files = required_plan_files(registry, Some(&plans))?;
     Ok(adjust_projection(
         files,
         base,
@@ -1182,7 +1185,7 @@ pub fn collection_required_files(
 /// Fixed candidate declarations decide whether a local machine fingerprint is
 /// still needed. Repository and release inputs have their own retained source.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 16e2128d843fa69815406b96cc1936fe98f40f200fff967ef01badaa4b26659c Read OS path form and JSON identifiers for machine_location, still_registered and retired_machine_input.
+// verus-boundary e55a52b051c153adc21493050d4670f620ee4242a46861a58733b72c4fe0a7fb Read path forms and candidate JSON through first_match and still_registered and collect retired_machine_input results.
 fn retired_machine_inputs<'a>(
     old: &'a Registrations,
     new: &Registrations,
@@ -1199,12 +1202,13 @@ fn retired_machine_inputs<'a>(
                 input.get("sdk_alias").is_some(),
                 input.get("xcrun_tool").is_some(),
             );
-            let still_declared = candidate.iter().any(|current| {
+            let still_declared = first_match(candidate, |current| {
                 still_registered(
                     current["id"] == input["id"],
                     current["location"] == input["location"],
                 )
-            });
+            })
+            .is_some();
             crate::verified_readiness::retired_machine_input(machine, still_declared)
         })
         .map(|input| input["id"].as_str().unwrap())
@@ -1212,7 +1216,7 @@ fn retired_machine_inputs<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f1a73459c0c0205bc06ca08d9acb6500e2c8cd66fd6b6e222600af2022d1927f Supply native endpoint plan sets and assignment readers to endpoint_projection and adjust_projection.
+// verus-boundary 112602e39fada02b736f195a5351fd3eac3a9d6c573c4c1f677f15fc0b83b773 Supply endpoint registries and native set intersection and union to endpoint_projection, base_unit_plans and adjust_projection.
 pub fn endpoint_required_files(
     endpoint: &str,
     old: &Registrations,
@@ -1233,11 +1237,19 @@ pub fn endpoint_required_files(
             // onto the base, retaining also any plans assigned to this ID at the base.
             // Both projections use the same input closure; no global-input fallback.
             let plans = crate::execution::plans(old.filemap())?;
-            let (mut selected, base) = unit_assignments(endpoint, old, new, unit)?;
-            selected.retain(|test| plans.contains_key(test));
-            if let Some(base) = base {
-                selected.extend(base);
-            }
+            let (current, previous) = unit_assignments(endpoint, old, new, unit)?;
+            let selected = base_unit_plans(
+                current,
+                previous,
+                |mut selected| {
+                    selected.retain(|test| plans.contains_key(test));
+                    selected
+                },
+                |mut selected, prior| {
+                    selected.extend(prior);
+                    selected
+                },
+            );
             required_plan_files(old, Some(&selected))
         },
     )?;
@@ -1314,6 +1326,39 @@ fn release_sysroot<T, D, N>(current: bool, directory: D, nested: N) -> (out: Res
         else { nested.ensures((), out) },
 {
     if current { Ok(directory()) } else { nested() }
+}
+
+pub(crate) fn first_match<T, F: Fn(&T) -> bool>(rows: &[T], matches_row: F) -> (found: Option<usize>)
+    requires forall|row: &T| #[trigger] matches_row.requires((row,)),
+    ensures match found {
+        Some(i) => i < rows.len() && matches_row.ensures((&rows@[i as int],), true)
+            && forall|j: int| 0 <= j < i ==> matches_row.ensures((&#[trigger] rows@[j],), false),
+        None => forall|j: int| 0 <= j < rows.len() ==> matches_row.ensures((&#[trigger] rows@[j],), false),
+    },
+{
+    for i in 0..rows.len()
+        invariant
+            forall|row: &T| #[trigger] matches_row.requires((row,)),
+            forall|j: int| 0 <= j < i ==> matches_row.ensures((&#[trigger] rows@[j],), false),
+    {
+        if matches_row(&rows[i]) { return Some(i); }
+    }
+    None
+}
+
+fn rustup_directory<T, F: FnOnce() -> Option<T>>(explicit: Option<T>, home: F)
+    -> (out: Result<T, &'static str>)
+    requires explicit.is_none() ==> home.requires(()),
+    ensures match explicit {
+        Some(root) => out == Ok::<T, &str>(root),
+        None => match out {
+            Ok(root) => home.ensures((), Some(root)),
+            Err(e) => home.ensures((), None) && e@ == "Rust sysroot requires the declared RUSTUP_HOME or HOME"@,
+        },
+    },
+{
+    if let Some(root) = explicit { return Ok(root); }
+    home().ok_or("Rust sysroot requires the declared RUSTUP_HOME or HOME")
 }
 
 fn probe_environment(absolute: bool, path: bool) -> (out: Result<(), &'static str>)
@@ -1896,6 +1941,38 @@ fn machine_location(absolute: bool, sdk: bool, xcode: bool) -> (machine: bool)
 fn still_registered(id: bool, location: bool) -> (keep: bool)
     ensures keep == (id || location),
 { id || location }
+
+// Collection assignments are already combined before intersection. A single
+// unit also inherits its original base assignments after intersection.
+fn collection_plans<'a, R, T, I>(base: bool, old: &'a R, new: &'a R, plans: T, intersect: I)
+    -> (out: Result<(&'a R, T), String>)
+    where I: FnOnce(T) -> Result<T, String>,
+    requires base ==> intersect.requires((plans,)),
+    ensures if base {
+        match out {
+            Err(e) => intersect.ensures((plans,), Err(e)),
+            Ok((registry, result)) => registry == old && intersect.ensures((plans,), Ok(result)),
+        }
+    } else { out == Ok::<_, String>((new, plans)) },
+{
+    if base { Ok((old, intersect(plans)?)) } else { Ok((new, plans)) }
+}
+
+fn base_unit_plans<T, I, U>(current: T, prior: Option<T>, intersect: I, union: U)
+    -> (out: T)
+    where I: FnOnce(T) -> T, U: FnOnce(T, T) -> T,
+    requires intersect.requires((current,)),
+        forall|left: T, right: T| #[trigger] union.requires((left, right)),
+    ensures match prior {
+        None => intersect.ensures((current,), out),
+        Some(old) => exists|filtered: T| #[trigger] intersect.ensures((current,), filtered)
+            && union.ensures((filtered, old), out),
+    },
+{
+    let selected = intersect(current);
+    assert(intersect.ensures((current,), selected));
+    match prior { Some(old) => union(selected, old), None => selected }
+}
 
 fn endpoint_projection<T, U, C, B, A>(endpoint: &str, unit: Option<U>, candidate: C, baseline: B, assigned: A)
     -> (out: Result<T, String>)

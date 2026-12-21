@@ -468,6 +468,37 @@ pub(crate) fn admit_push_preparation(
     scope_matches && context_matches && report_matches && detection_matches && event_matches
 }
 
+enum PushBranch<'a> { Reject, Direct, Provider(&'a str) }
+
+fn push_branch<'a, 'b, T, I>(branch: Option<&'a str>, target: T, integration: I)
+    -> (out: std::result::Result<PushBranch<'a>, String>)
+    where T: FnOnce() -> std::result::Result<&'b str, String>,
+        I: FnOnce() -> std::result::Result<&'b str, String>,
+    requires target.requires(()), integration.requires(()),
+    ensures match branch {
+        None => out == Ok(PushBranch::Reject),
+        Some(name) => (out matches Err(e) && target.ensures((), Err(e))) ||
+            exists|direct: &str| #[trigger] target.ensures((), Ok(direct)) && (
+                if name@ == direct@ { out == Ok(PushBranch::Direct) }
+                else {
+                    (out matches Err(e) && integration.ensures((), Err(e))) ||
+                    exists|prefix: &str| #[trigger] integration.ensures((), Ok(prefix)) &&
+                        out == if 0 < registrations::bytes(prefix).len() < registrations::bytes(name).len()
+                            && verified_path_components::byte_prefix(registrations::bytes(name), registrations::bytes(prefix)) {
+                            Ok(PushBranch::Provider(name))
+                        } else { Ok(PushBranch::Reject) }
+                }),
+    },
+{
+    let Some(name) = branch else { return Ok(PushBranch::Reject); };
+    let direct = target()?;
+    assert(target.ensures((), Ok(direct)));
+    if name == direct { return Ok(PushBranch::Direct); }
+    let prefix = integration()?;
+    assert(integration.ensures((), Ok(prefix)));
+    if integration_target(name, prefix) { Ok(PushBranch::Provider(name)) } else { Ok(PushBranch::Reject) }
+}
+
 fn integration_target(target: &str, prefix: &str) -> (ok: bool)
     ensures ok == (0 < registrations::bytes(prefix).len() < registrations::bytes(target).len()
         && verified_path_components::byte_prefix(registrations::bytes(target), registrations::bytes(prefix))),
@@ -551,7 +582,7 @@ fn validate_context_time(value: &Value) -> Result<()> {
 
 /// Resolve an additional push target only from the fixed candidate's native CI provider.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6c8114eea41049452448758becaaa848d07915f3c52c0bb72f8fc2072766d8ff Read workflow fields and the Git provider, passing the branch bytes, raw CI arguments, listed branches and observed digests to integration_target, provider_argument, extra_config and admit_registered_push.
+// verus-boundary 8f3ee8b302b79ea769ab854fa15db759ed2dd9744efdc2a128cb6694eb68d623 Strip the Git ref prefix, supply workflow and provider JSON to push_branch, provider_argument and first_match and read the selected bytes and digests.
 pub fn registered_push_ref(
     config: &Value,
     workflow: &Value,
@@ -559,16 +590,15 @@ pub fn registered_push_ref(
     reference: &str,
     read: impl FnOnce(&str) -> Result<Vec<u8>>,
 ) -> Result<bool> {
-    let Some(target) = reference.strip_prefix("refs/heads/") else {
-        return Ok(false);
+    let target = match push_branch(
+        reference.strip_prefix("refs/heads/"),
+        || schema::string(&workflow["target_branch"]),
+        || schema::string(&workflow["integration_prefix"]),
+    )? {
+        PushBranch::Reject => return Ok(false),
+        PushBranch::Direct => return Ok(true),
+        PushBranch::Provider(name) => name,
     };
-    if target == schema::string(&workflow["target_branch"])? {
-        return Ok(true);
-    }
-    let prefix = schema::string(&workflow["integration_prefix"])?;
-    if !integration_target(target, prefix) {
-        return Ok(false);
-    }
     let ci = &config["canonical_check"]["inputs"]["ci"];
     let argv = ci["argv"].as_array().map(Vec::as_slice).unwrap_or_default();
     let Some(path) = provider_argument(
@@ -590,9 +620,14 @@ pub fn registered_push_ref(
     Ok(admit_registered_push(
         provider["schema"] == "chrono-github-units/v2"
             && collection["schema"] == "chrono-github-ci/v4",
-        collection["push_branches"]
-            .as_array()
-            .is_some_and(|branches| branches.iter().any(|branch| branch == target)),
+        inputs::first_match(
+            collection["push_branches"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            |branch| branch == target,
+        )
+        .is_some(),
         report["provider_sha256"] == digest,
         report["detection"]["provider_sha256"] == digest,
     ))

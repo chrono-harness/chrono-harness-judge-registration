@@ -1988,6 +1988,17 @@ fn native_push_targets_require_exact_candidate_registration() {
     };
     let target = "refs/heads/integration-checks";
     assert!(admit(&Value::Null, &Value::Null, "refs/heads/dev"));
+    for (workflow, reference, expected) in [
+        (json!({"target_branch":"dev"}), "refs/heads/dev", true),
+        (Value::Null, "refs/tags/dev", false),
+    ] {
+        assert_eq!(
+            registered_push_ref(&config, &workflow, &report, reference, |_| {
+                panic!("unexpected provider read")
+            }),
+            Ok(expected)
+        );
+    }
     assert!(admit(&config, &report, target));
     for reference in [
         "refs/tags/integration-checks",
@@ -2600,6 +2611,16 @@ fn scheduling_selects_direct_empty_claim_changes_and_global_order_changes() {
     new["scheduling"]["claims"]["added"] = json!({"resources":[],"outputs":[]});
     assert_eq!(selected(&old, &new), ["test:both"]);
     assert_eq!(selected(&new, &old), ["test:both"]);
+    let mut moved = old.clone();
+    moved["scheduling"]["claims"]
+        .as_object_mut()
+        .unwrap()
+        .remove("a");
+    moved["scheduling"]["claims"]["new_only"] = json!({"resources":[],"outputs":[]});
+    moved["operations"] = json!({"test:new":["new_only"], "test:unrelated":["b"]});
+    for (left, right) in [(&old, &moved), (&moved, &old)] {
+        assert_eq!(selected(left, right), ["test:both", "test:new", "test:old"]);
+    }
     for (field, order) in [
         ("priority", json!(["b", "a"])),
         ("resources", json!(["y", "x"])),
@@ -2932,6 +2953,23 @@ fn scoped_execution_checks_the_declarations_behind_the_returned_bindings() {
         check(&input).unwrap()["test:suite"][0]["operation"],
         "verify"
     );
+    let mut unscheduled = input.clone();
+    let map = &mut unscheduled["filemap"];
+    map.as_object_mut().unwrap().remove("execution_scheduling");
+    map["execution_plans"]["test:suite"]["timeout_seconds"] = json!(0);
+    map["reference_syntax"] = json!({});
+    assert!(
+        check(&unscheduled)
+            .unwrap_err()
+            .contains("E_EXECUTION_PLAN")
+    );
+    unscheduled["filemap"]["execution_plans"]["test:suite"]["timeout_seconds"] = json!(1);
+    assert!(check(&unscheduled).unwrap_err().contains("invalid type"));
+    unscheduled["filemap"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reference_syntax");
+    assert_eq!(check(&unscheduled).unwrap(), check(&input).unwrap());
     for (pointer, value, reason) in [
         (
             "/filemap/execution_plans/test:suite/timeout_seconds",
@@ -4852,7 +4890,7 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
     receipt("version", &version, 0, Value::Null, "");
     let mut roots = Vec::new();
     for name in ["rust-a", "rust-b"] {
-        let home = install.join(name);
+        let home = install.join(name).join(".rustup");
         let root = home.join("toolchains").join(&toolchain);
         let member = root.join(&location);
         fs::create_dir_all(member.parent().unwrap()).unwrap();
@@ -4875,13 +4913,34 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         assert_eq!(observed["program"], json!(install.join("verus")));
         assert_eq!(observed["expected_sha256"], sha256(b"verus"));
         assert_eq!(observed["output_limit_bytes"], 16384);
+        let mut fallback = request.clone();
+        fallback["documents"][support::CONFIG]["environment"]["inherit"] =
+            json!(["PATH", "RUSTUP_HOME", "HOME"]);
+        fallback["inherited_environment"]["HOME"] = json!(install.join("unused"));
+        assert_eq!(
+            collect(&fallback).unwrap()["installed_paths"]["std"],
+            json!(member)
+        );
+        fallback["inherited_environment"]["RUSTUP_HOME"] = Value::Null;
+        fallback["inherited_environment"]["HOME"] = json!(install.join(name));
+        assert_eq!(
+            collect(&fallback).unwrap()["installed_paths"]["std"],
+            json!(member)
+        );
+        fallback["inherited_environment"]["HOME"] = Value::Null;
+        assert_eq!(
+            collect(&fallback).unwrap_err(),
+            format!(
+                "E_INPUT_SYSROOT: {location}: Rust sysroot requires the declared RUSTUP_HOME or HOME"
+            )
+        );
         roots.push((root, member, pair));
     }
 
     // The same host also builds with a native compiler from a different Rustup toolchain.
     let native_version = "rustc 1.99.1 (fixture)";
     let native_toolchain = format!("1.99.1-{target}");
-    let data_root = install.join("rust-b/toolchains");
+    let data_root = install.join("rust-b/.rustup/toolchains");
     let release = |q: &Value| {
         chrono_judge_registration::inputs::baseline_capture_plan_at(
             q.to_string().as_bytes(),
@@ -4941,7 +5000,7 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         ["target"] = json!(other_target);
     assert!(release(&wrong_target).is_err());
     assert!(!observed.exists());
-    let rustup_home = install.join("rust-b");
+    let rustup_home = install.join("rust-b/.rustup");
     let native_root = rustup_home.join("toolchains").join(&native_toolchain);
     let native_compiler = native_root.join("bin/rustc");
     let native_member = native_root.join(&location);
@@ -5201,6 +5260,19 @@ fn capture_plan_resolves_only_pinned_external_program_inputs() {
         collect(&q).unwrap()["installed_paths"]["image"],
         json!(std::fs::canonicalize(&external_file).unwrap())
     );
+    let mut later = q.clone();
+    later["documents"][support::CONFIG]["tools"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            json!({"id":"other","program":".chrono-harness/bin/other","resolution":"PATH-once",
+            "version_argv":["--version"],"expected_version":"other v1"}),
+        );
+    assert_eq!(
+        collect(&later).unwrap()["installed_paths"],
+        collect(&q).unwrap()["installed_paths"]
+    );
     std::fs::write(&external_file, b"different").unwrap();
     assert!(collect(&q).unwrap_err().contains("digest differs"));
     let mut baseline = q.clone();
@@ -5226,6 +5298,14 @@ fn capture_plan_resolves_only_pinned_external_program_inputs() {
     let projected = collect(&baseline).unwrap();
     assert_eq!(projected["required"], json!([]));
     assert!(projected.get("installed_paths").is_none());
+    later["baseline"] = json!(true);
+    later["endpoint"] = baseline["endpoint"].clone();
+    assert_eq!(collect(&later).unwrap()["required"], json!([]));
+    later["documents"][support::CONFIG]["tools"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert_eq!(collect(&later).unwrap()["required"], json!(["image"]));
     for (base, candidate, flag) in [
         (old.clone(), old.clone(), true),
         (old.clone(), new.clone(), false),
@@ -6128,6 +6208,21 @@ fn checked_documents_return_the_admitted_policy_and_reject_a_missing_registry() 
         chrono_judge_registration::check_documents(bytes.as_slice())
     };
     assert_eq!(check(&documents).unwrap(), support::CONFIG);
+    let order = [
+        (support::JUDGES, "judges:"),
+        (support::PROJECTS, "projects:"),
+        (support::FM, "filemap:"),
+        (support::WORKFLOW, "workflow:"),
+    ];
+    let mut damaged = documents.clone();
+    for (path, _) in order {
+        damaged.get_mut(path).unwrap()["unknown"] = json!(true);
+    }
+    for (path, expected) in order {
+        let error = check(&damaged).unwrap_err();
+        assert!(error.starts_with(expected), "{path}: {error}");
+        damaged.insert(path.to_owned(), documents[path].clone());
+    }
     documents.remove(support::WORKFLOW);
     assert_eq!(check(&documents).unwrap_err(), "missing registry bytes");
 }
@@ -6220,6 +6315,28 @@ fn collection_query_projects_requested_units_through_both_fixed_endpoints() {
     let mut candidate = original.clone();
     candidate.get_mut(support::CONFIG).unwrap()["execution_units"]["units"]["two"]["tests"] =
         json!(["test:st"]);
+    let unit = chrono_judge_registration::wire::Scope::Unit {
+        unit: "two".to_owned(),
+    };
+    let endpoint = |name, docs: &support::Values| {
+        chrono_judge_registration::inputs::endpoint_required_files(
+            name,
+            &support::load(docs),
+            &support::load(&candidate),
+            Some(&unit),
+        )
+        .unwrap()
+        .into_iter()
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(endpoint("base", &original), ["book", "sdk"]);
+    assert_eq!(endpoint("candidate", &original), ["sdk"]);
+    let mut before_addition = original.clone();
+    before_addition.get_mut(support::FM).unwrap()["execution_plans"]
+        .as_object_mut()
+        .unwrap()
+        .remove("test:st");
+    assert_eq!(endpoint("base", &before_addition), ["book"]);
     let mut query = json!({"config":support::CONFIG,"base":original,"candidate":candidate,
                            "selected":["test:t"]});
     let run = |q: &Value| {
