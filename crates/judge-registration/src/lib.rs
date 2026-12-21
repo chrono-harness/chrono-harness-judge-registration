@@ -89,6 +89,18 @@ pub const PROJECTS_INPUT_LIMIT: usize = 64 * 1024 * 1024;
 use vstd::prelude::*;
 
 verus! {
+fn recorded_result<E>(evaluation: core::result::Result<(), E>, recording: core::result::Result<(), E>) -> (out: core::result::Result<(), E>)
+    ensures out == if evaluation.is_err() { evaluation } else { recording },
+{
+    match evaluation { Err(error) => Err(error), Ok(()) => recording }
+}
+
+fn finding_status(error: bool) -> (out: wire::Status)
+    ensures out == if error { wire::Status::Error } else { wire::Status::Fail },
+{
+    if error { wire::Status::Error } else { wire::Status::Fail }
+}
+
 /// Judge the observed checkout after removing the candidate's artifact directories.
 pub fn checkout_is_dirty(observed: &str, candidate: &str, tracked_count: usize, nonartifact: usize)
     -> (dirty: bool)
@@ -155,6 +167,42 @@ pub fn unique_active_edges<T: ConfigurationEntry>(shared: &[T], active: &[T]) ->
         assert(edge_is_new(shared@, active@, i as int));
     }
     true
+}
+
+fn configuration_scope<'a, T, F: FnOnce() -> core::result::Result<(), String>>(
+    table: Option<T>, config: Option<&'a str>, validate: F,
+) -> (out: core::result::Result<Option<(T, &'a str)>, String>)
+    requires validate.requires(()),
+    ensures match table {
+        None => out == Ok(None),
+        Some(rows) => match out {
+            Err(e) => validate.ensures((), Err(e)) ||
+                (validate.ensures((), Ok(())) && config.is_none() &&
+                 e@ == "configuration edges require an effective registration configuration"@),
+            Ok(scope) => validate.ensures((), Ok(())) && (config matches Some(path) && scope == Some((rows, path))),
+        },
+    },
+{
+    let Some(rows) = table else { return Ok(None); };
+    validate()?;
+    let Some(path) = config else {
+        return Err("configuration edges require an effective registration configuration".to_string());
+    };
+    Ok(Some((rows, path)))
+}
+
+fn checked_edges<'a, T: ConfigurationEntry>(shared: &[T], selected: Option<&'a [T]>)
+    -> (out: core::result::Result<&'a [T], &'static str>)
+    ensures match selected {
+        None => out matches Ok(edges) && edges.len() == 0,
+        Some(edges) => if forall|i: int| 0 <= i < edges.len() ==> #[trigger] edge_is_new(shared@, edges@, i) {
+            out == Ok(edges)
+        } else { out == Err("duplicate active configuration edge") },
+    },
+{
+    let Some(edges) = selected else { return Ok(&[]); };
+    if !unique_active_edges(shared, edges) { return Err("duplicate active configuration edge"); }
+    Ok(edges)
 }
 
 fn selection_required(base: bool, candidate: bool) -> (required: bool)
@@ -460,6 +508,7 @@ pub fn validate_projects(projects: &Value) -> std::result::Result<(), String> {
 /// registry bytes remain source data; all graph consumers use this projection.
 /// Unqualified legacy FILEMAP documents keep their existing interpretation.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a590c7f46996ba55c303ada0d0e813554a437cd1519fd4382454c06b6f849b91 Clone retained JSON, remove the configuration table and append the validated configuration_edges slice to the projected array.
 pub fn select_filemap(filemap: &Value, config: Option<&str>) -> std::result::Result<Value, String> {
     let extra = configuration_edges(filemap, config)?;
     let mut selected = filemap.clone();
@@ -477,36 +526,36 @@ pub fn select_filemap(filemap: &Value, config: Option<&str>) -> std::result::Res
 
 #[cfg(not(verus_keep_ghost))]
 impl ConfigurationEntry for Value {
+    // verus-boundary 8285cf6a7703dff17bbcaa97f6a8a6f1d5ce81eff07e5ef506b273e8c0262029 Supply configuration name equality from the JSON row to active_configuration.
     fn matches_config(&self, config: &str) -> bool {
         self["config"] == config
     }
+    // verus-boundary 170b05a6030d1e7146b234e9ae8b10eeb79d8a4f802182ca41f985b1dad90e25 Supply structural JSON equality to the shared and selected edge comparisons in unique_active_edges.
     fn same_edge(&self, other: &Self) -> bool {
         self == other
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 86ee75fc943bdfc75abf7da4a23e75af52f234fd0a2e244118ec54bd36aa2d5e Read concrete JSON slices at the index chosen by active_configuration under configuration_scope and return checked_edges.
 fn configuration_edges<'a>(filemap: &'a Value, config: Option<&str>) -> Result<&'a [Value]> {
     schema::require_concrete_filemap(filemap)?;
-    let Some(table) = filemap.get("configuration_edges") else {
+    let Some((table, config)) =
+        configuration_scope(filemap.get("configuration_edges"), config, || {
+            schema::filemap(filemap)
+        })?
+    else {
         return Ok(&[]);
     };
-    schema::filemap(filemap)?;
-    let config =
-        config.ok_or("configuration edges require an effective registration configuration")?;
     let shared = filemap["project_edges"].as_array().unwrap();
     let rows = table["configurations"].as_array().unwrap();
-    let Some(index) = active_configuration(rows, config) else {
-        return Ok(&[]);
-    };
-    let edges = rows[index]["edges"].as_array().unwrap();
-    if !unique_active_edges(shared, edges) {
-        return Err("duplicate active configuration edge".into());
-    }
-    Ok(edges)
+    let selected = active_configuration(rows, config)
+        .map(|index| rows[index]["edges"].as_array().unwrap().as_slice());
+    Ok(checked_edges(shared, selected)?)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5ddcf86150af82890149bf506cf85fb3a768b92f2e1e9a12e02f81066c6877f8 Decode the strict request from the caller's reader and serialize the result of configuration_edges.
 pub fn query_configuration_edges(input: impl std::io::Read) -> std::result::Result<Value, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -525,10 +574,12 @@ pub fn query_configuration_edges(input: impl std::io::Read) -> std::result::Resu
 #[cfg(not(verus_keep_ghost))]
 type Result<T> = std::result::Result<T, String>;
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ef51733e4ebad743e1447f7fb934e33fa399172db64eac4d52f37ba1aaeded2c Read native bytes with path diagnostics and use the duplicate-checking wire JSON decoder.
 fn read(path: &Path) -> Result<Value> {
     json(&fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6017bb54f4cf58ac92f8b71433902532567c7d9a6f86f3698f0dc8f291cdf505 Attach finding_status to a native protocol finding and pass it to the response severity accumulator.
 fn issue(
     r: &mut Response,
     code: &str,
@@ -537,7 +588,7 @@ fn issue(
     error: bool,
 ) {
     r.add_finding(
-        if error { Status::Error } else { Status::Fail },
+        finding_status(error),
         Finding {
             code: code.into(),
             level: "error".into(),
@@ -567,6 +618,7 @@ fn strings(v: &Value) -> BTreeSet<String> {
 }
 /// Classify observed untracked paths using an already schema-validated host configuration.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 42f52af7e9e8a53cd44c5f7637d3b655df23282d000a80fbc1378c7a15c0b03f Resolve the validated artifact declarations and classify the supplied paths through outside_artifacts.
 pub fn nonartifact_paths(config: &Value, paths: &[String]) -> Vec<String> {
     let artifacts = facts::artifact_directories(config).expect("validated artifact declarations");
     outside_artifacts(&artifacts, paths)
@@ -575,13 +627,14 @@ pub fn nonartifact_paths(config: &Value, paths: &[String]) -> Vec<String> {
 #[cfg(not(verus_keep_ghost))]
 use verified_path_components::outside_artifacts;
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7928fb1cdaac3b2afd49b0f8e836486d0de598c4148c0561bf6be470a5534e3f Open and record the native reader and publish only the admitted_registration result after recorded_result.
 pub fn judge(req: &Request) -> Response {
     let mut r = req.response(Status::Pass);
     let mut admitted = BTreeMap::new();
     let result = historical_git::InstalledGit::open(req).and_then(|reader| {
         let result = evaluate(req, &mut r, &reader, &mut admitted);
         let recorded = reader.record(&mut r);
-        result.and(recorded)
+        recorded_result(result, recorded)
     });
     let admitted = admitted_registration(r.status == Status::Pass, result.is_ok(), admitted);
     if let Err(e) = result {
