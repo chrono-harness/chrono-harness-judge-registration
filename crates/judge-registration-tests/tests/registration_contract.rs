@@ -4684,6 +4684,44 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
 
 #[cfg(unix)]
 #[test]
+fn file_observations_keep_missing_nodes_distinct_from_invalid_paths() {
+    use chrono_judge_registration::inputs::observe_file;
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let missing = root.join("missing");
+    assert_eq!(observe_file(&missing).unwrap(), None);
+    assert_eq!(
+        observe_file(&root).unwrap_err(),
+        format!("not a regular input file: {}", root.display())
+    );
+
+    let file = root.join("file");
+    std::fs::write(&file, b"data").unwrap();
+    assert_eq!(observe_file(&file).unwrap(), Some((sha256(b"data"), 4)));
+    let nested = file.join("missing");
+    assert!(
+        observe_file(&nested)
+            .unwrap_err()
+            .starts_with(&format!("E_INPUT_PATH: {}:", nested.display()))
+    );
+
+    let parent = missing.join("../file");
+    assert_eq!(
+        observe_file(&parent).unwrap_err(),
+        format!("E_INPUT_PATH: non-normal input path: {}", parent.display())
+    );
+    let link = root.join("link");
+    symlink(&missing, &link).unwrap();
+    assert_eq!(
+        observe_file(&link.join("../file")).unwrap_err(),
+        format!("E_INPUT_PATH: symlink input: {}", link.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn capture_plan_resolves_only_pinned_external_program_inputs() {
     use std::os::unix::fs::symlink;
 
