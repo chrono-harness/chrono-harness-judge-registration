@@ -526,18 +526,21 @@ fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<S
     let cfg = r.config();
     for input in cfg["environment"]["inputs"].as_array().unwrap() {
         let location = input["location"].as_str().unwrap();
+        let tools = cfg["tools"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let compiler = input
+            .get("relative_to_sysroot")
+            .and_then(|selector| first_match(tools, |tool| tool["id"] == selector["tool"]))
+            .and_then(|index| tools[index]["program"].as_str());
         if omit_baseline_installation(
             input["presence"] == "present",
             Path::new(location).parent() == Some(Path::new(".chrono-harness/bin")),
-            first_match(
-                cfg["tools"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-                |tool| tool["program"] == location,
-            )
-            .is_some(),
+            first_match(tools, |tool| tool["program"] == location).is_some(),
             input.get("relative_to_tool").is_some(),
+            compiler.and_then(|path| Path::new(path).parent())
+                == Some(Path::new(".chrono-harness/bin")),
         ) {
             required.remove(input["id"].as_str().unwrap());
         }
