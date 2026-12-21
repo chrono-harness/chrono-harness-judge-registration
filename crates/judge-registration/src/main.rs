@@ -43,10 +43,10 @@ pub(crate) enum InputView {
 
 pub(crate) enum Route { Query(Query), InputView(InputView), Protocol }
 
-pub(crate) fn route(name: Option<&str>, argument: bool) -> (out: Route)
-    ensures match name {
-        None => out == Route::Protocol,
-        Some(s) => out == if argument { Route::Protocol }
+pub(crate) open spec fn route_for(name: Option<&str>, argument: bool) -> Route {
+    match name {
+        None => Route::Protocol,
+        Some(s) => if argument { Route::Protocol }
             else if s@ == "worktree-inputs-v1"@ { Route::Query(Query::WorktreeInputs) }
             else if s@ == "capture-plan-v1"@ { Route::Query(Query::CapturePlan) }
             else if s@ == "baseline-capture-plan-v1"@ { Route::Query(Query::BaselineCapturePlan) }
@@ -78,7 +78,11 @@ pub(crate) fn route(name: Option<&str>, argument: bool) -> (out: Route)
             else if s@ == "filemap-views"@ { Route::InputView(InputView::FilemapViews) }
             else if s@ == "classification-views-v1"@ { Route::InputView(InputView::ClassificationViews) }
             else { Route::Protocol },
-    },
+    }
+}
+
+pub(crate) fn route(name: Option<&str>, argument: bool) -> (out: Route)
+    ensures out == route_for(name, argument),
 {
     if argument { return Route::Protocol; }
     let Some(s) = name else { return Route::Protocol; };
@@ -115,15 +119,348 @@ pub(crate) fn route(name: Option<&str>, argument: bool) -> (out: Route)
     Route::Protocol
 }
 
-fn direct_cli<'a,T,E,F: FnOnce() -> bool>(args: &'a std::result::Result<T,E>, missing: F) -> (out: Option<&'a T>)
-    requires args.is_ok() ==> missing.requires(()),
-    ensures match args {
-        Ok(v) => (out == Some(v) && missing.ensures((), true)) || (out.is_none() && missing.ensures((), false)),
-        Err(_) => out.is_none(),
+// Carry the first error through native reads, decoders, writes and flushes.
+fn cli_then<T, U, E, F: FnOnce(T) -> Result<U, E>>(previous: Result<T, E>, next: F)
+    -> (out: Result<U, E>)
+    requires forall|v:T| previous == Ok::<T,E>(v) ==> #[trigger] next.requires((v,)),
+    ensures match previous {
+        Err(e) => out == Err::<U,E>(e),
+        Ok(v) => next.ensures((v,), out),
     },
 {
-    if let Ok(args) = args { if missing() { return Some(args); } }
-    None
+    match previous { Ok(v) => next(v), Err(e) => Err(e) }
+}
+
+fn dispatch_cli<T, A, R, M, D, L>(args: Result<T, A>, missing: M, direct: D, logged: L)
+    -> (out: R)
+    where M: FnOnce() -> bool, D: FnOnce(T) -> R, L: FnOnce(Result<T, A>) -> R,
+    requires
+        args.is_ok() ==> missing.requires(()),
+        forall|v:T| args == Ok::<T,A>(v) && missing.ensures((), true) ==> #[trigger] direct.requires((v,)),
+        args.is_err() || missing.ensures((), false) ==> logged.requires((args,)),
+    ensures match args {
+        Ok(v) => (missing.ensures((), true) && direct.ensures((v,), out))
+            || (missing.ensures((), false) && logged.ensures((args,), out)),
+        Err(_) => logged.ensures((args,), out),
+    },
+{
+    match args {
+        Ok(v) if missing() => direct(v),
+        other => logged(other),
+    }
+}
+
+fn send_exit<F: FnOnce(u8) -> Result<(), String>>(code: u8, send: F) -> (out: Result<u8, String>)
+    requires send.requires((code,)),
+    ensures match out {
+        Ok(n) => n == code && send.ensures((code,), Ok(())),
+        Err(e) => send.ensures((code,), Err(e)),
+    },
+{
+    send(code)?;
+    Ok(code)
+}
+
+fn report_business<A, I, D, X>(business: Business<A>, invalid: I, diagnostic: D, exit: X)
+    -> (out: Result<u8,String>)
+    where I: FnOnce(A) -> Result<(),String>, D: FnOnce(String) -> Result<(),String>, X: FnOnce(u8) -> Result<(),String>,
+    requires
+        forall|a:A| business == Business::Invalid(a) ==> #[trigger] invalid.requires((a,)),
+        forall|m:String| business == Business::Diagnostic(m) ==> #[trigger] diagnostic.requires((m,)),
+        forall|n:u8| #[trigger] exit.requires((n,)),
+    ensures ({
+        let code = match business { Business::Finished(n) => n, _ => 2u8 };
+        let delivered = match business {
+            Business::Invalid(a) => invalid.ensures((a,), Ok(())),
+            Business::Diagnostic(m) => diagnostic.ensures((m,), Ok(())),
+            Business::Finished(_) => true,
+        };
+        match out {
+            Ok(n) => delivered && n == code && exit.ensures((code,), Ok(())),
+            Err(e) => (delivered && exit.ensures((code,), Err(e))) || match business {
+                Business::Invalid(a) => invalid.ensures((a,), Err(e)),
+                Business::Diagnostic(m) => diagnostic.ensures((m,), Err(e)),
+                _ => false,
+            },
+        }
+    }),
+{
+    match business {
+        Business::Invalid(a) => invalid(a)?,
+        Business::Diagnostic(m) => diagnostic(m)?,
+        Business::Finished(n) => return send_exit(n, exit),
+    }
+    send_exit(2, exit)
+}
+
+// Always join the child, even when the handshake or an event failed.
+fn finish_session<E, S, W, F>(business: Result<u8,E>, wait: W, mismatch: F) -> (out: Result<u8,E>)
+    where W: FnOnce() -> Result<(Option<i32>, S), E>, F: FnOnce(S,u8) -> E,
+    requires wait.requires(()), forall|s:S,n:u8| #[trigger] mismatch.requires((s,n)),
+    ensures
+        (out matches Err(e) && wait.ensures((), Err(e)))
+        || exists|status:Option<i32>, s:S| #[trigger] wait.ensures((), Ok((status,s))) && match business {
+            Err(e) => out == Err::<u8,E>(e),
+            Ok(n) => if status == Some(2i32) { out == Ok::<u8,E>(2) }
+                else if status == Some(n as i32) { out == Ok::<u8,E>(n) }
+                else { out matches Err(e) && mismatch.ensures((s,n),e) },
+        },
+{
+    let (status, detail) = match wait() { Ok(v) => v, Err(e) => return Err(e) };
+    let code = match business { Ok(v) => v, Err(e) => return Err(e) };
+    match diagnostic_exit(code, status) {
+        Some(exit) => Ok(exit),
+        None => Err(mismatch(detail, code)),
+    }
+}
+
+fn dispatch_action<'a, R, H, V, C, F, P, U>(
+    action: Action<'a>, help: H, version: V, contracts: C, filemap: F, protocol: P, usage: U,
+) -> (out: R)
+    where H: FnOnce() -> R, V: FnOnce() -> R, C: FnOnce() -> R,
+        F: FnOnce(&'a String) -> R, P: FnOnce(bool) -> R, U: FnOnce() -> R,
+    requires match action {
+        Action::Help => help.requires(()), Action::Version => version.requires(()),
+        Action::Contracts => contracts.requires(()), Action::Filemap(path) => filemap.requires((path,)),
+        Action::Protocol(initial) => protocol.requires((initial,)), Action::Invalid => usage.requires(()),
+    },
+    ensures match action {
+        Action::Help => help.ensures((), out), Action::Version => version.ensures((), out),
+        Action::Contracts => contracts.ensures((), out), Action::Filemap(path) => filemap.ensures((path,), out),
+        Action::Protocol(initial) => protocol.ensures((initial,), out), Action::Invalid => usage.ensures((), out),
+    },
+{
+    match action {
+        Action::Help => help(),
+        Action::Version => version(),
+        Action::Contracts => contracts(),
+        Action::Filemap(path) => filemap(path),
+        Action::Protocol(initial) => protocol(initial),
+        Action::Invalid => usage(),
+    }
+}
+
+fn report_findings<T, F: Fn(&T)>(findings: &Vec<T>, report: F) -> (code: u8)
+    requires forall|v:&T| #[trigger] report.requires((v,)),
+    ensures
+        code == if findings.len() == 0 { 0u8 } else { 1u8 },
+        forall|i:int| 0 <= i < findings.len() ==> report.ensures((&#[trigger] findings@[i],), ()),
+{
+    let mut i = 0;
+    while i < findings.len()
+        invariant i <= findings.len(),
+            forall|v:&T| #[trigger] report.requires((v,)),
+            forall|j:int| 0 <= j < i ==> report.ensures((&#[trigger] findings@[j],), ()),
+        decreases findings.len() - i,
+    {
+        report(&findings[i]);
+        i += 1;
+    }
+    contract_exit(findings.len())
+}
+
+fn dispatch_query<I, R, F0, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23>(
+    choice: Query, input: I,
+        worktree_inputs: F0,
+        capture_plan: F1,
+        baseline_capture_plan: F2,
+        input_profile: F3,
+        collection_inputs: F4,
+        project_views: F5,
+        project_evidence: F6,
+        native_unit_view: F7,
+        check_project_registry: F8,
+        check_documents: F9,
+        filemap_view: F10,
+        filemap_tree_view: F11,
+        criterion_bindings: F12,
+        ci_transition: F13,
+        route_views: F14,
+        route_inputs: F15,
+        execution_declarations: F16,
+        configuration_edges: F17,
+        scoped_execution: F18,
+        scheduling_tests: F19,
+        scoped_startup: F20,
+        test_retirements: F21,
+        impact_views: F22,
+        workflow_views: F23,
+) -> (out: R)
+    where
+        F0: FnOnce(I) -> R,
+        F1: FnOnce(I) -> R,
+        F2: FnOnce(I) -> R,
+        F3: FnOnce(I) -> R,
+        F4: FnOnce(I) -> R,
+        F5: FnOnce(I) -> R,
+        F6: FnOnce(I) -> R,
+        F7: FnOnce(I) -> R,
+        F8: FnOnce(I) -> R,
+        F9: FnOnce(I) -> R,
+        F10: FnOnce(I) -> R,
+        F11: FnOnce(I) -> R,
+        F12: FnOnce(I) -> R,
+        F13: FnOnce(I) -> R,
+        F14: FnOnce(I) -> R,
+        F15: FnOnce(I) -> R,
+        F16: FnOnce(I) -> R,
+        F17: FnOnce(I) -> R,
+        F18: FnOnce(I) -> R,
+        F19: FnOnce(I) -> R,
+        F20: FnOnce(I) -> R,
+        F21: FnOnce(I) -> R,
+        F22: FnOnce(I) -> R,
+        F23: FnOnce(I) -> R,
+    requires match choice {
+        Query::WorktreeInputs => worktree_inputs.requires((input,)),
+        Query::CapturePlan => capture_plan.requires((input,)),
+        Query::BaselineCapturePlan => baseline_capture_plan.requires((input,)),
+        Query::InputProfile => input_profile.requires((input,)),
+        Query::CollectionInputs => collection_inputs.requires((input,)),
+        Query::ProjectViews => project_views.requires((input,)),
+        Query::ProjectEvidence => project_evidence.requires((input,)),
+        Query::NativeUnitView => native_unit_view.requires((input,)),
+        Query::CheckProjectRegistry => check_project_registry.requires((input,)),
+        Query::CheckDocuments => check_documents.requires((input,)),
+        Query::FilemapView => filemap_view.requires((input,)),
+        Query::FilemapTreeView => filemap_tree_view.requires((input,)),
+        Query::CriterionBindings => criterion_bindings.requires((input,)),
+        Query::CiTransition => ci_transition.requires((input,)),
+        Query::RouteViews => route_views.requires((input,)),
+        Query::RouteInputs => route_inputs.requires((input,)),
+        Query::ExecutionDeclarations => execution_declarations.requires((input,)),
+        Query::ConfigurationEdges => configuration_edges.requires((input,)),
+        Query::ScopedExecution => scoped_execution.requires((input,)),
+        Query::SchedulingTests => scheduling_tests.requires((input,)),
+        Query::ScopedStartup => scoped_startup.requires((input,)),
+        Query::TestRetirements => test_retirements.requires((input,)),
+        Query::ImpactViews => impact_views.requires((input,)),
+        Query::WorkflowViews => workflow_views.requires((input,)),
+    },
+    ensures match choice {
+        Query::WorktreeInputs => worktree_inputs.ensures((input,), out),
+        Query::CapturePlan => capture_plan.ensures((input,), out),
+        Query::BaselineCapturePlan => baseline_capture_plan.ensures((input,), out),
+        Query::InputProfile => input_profile.ensures((input,), out),
+        Query::CollectionInputs => collection_inputs.ensures((input,), out),
+        Query::ProjectViews => project_views.ensures((input,), out),
+        Query::ProjectEvidence => project_evidence.ensures((input,), out),
+        Query::NativeUnitView => native_unit_view.ensures((input,), out),
+        Query::CheckProjectRegistry => check_project_registry.ensures((input,), out),
+        Query::CheckDocuments => check_documents.ensures((input,), out),
+        Query::FilemapView => filemap_view.ensures((input,), out),
+        Query::FilemapTreeView => filemap_tree_view.ensures((input,), out),
+        Query::CriterionBindings => criterion_bindings.ensures((input,), out),
+        Query::CiTransition => ci_transition.ensures((input,), out),
+        Query::RouteViews => route_views.ensures((input,), out),
+        Query::RouteInputs => route_inputs.ensures((input,), out),
+        Query::ExecutionDeclarations => execution_declarations.ensures((input,), out),
+        Query::ConfigurationEdges => configuration_edges.ensures((input,), out),
+        Query::ScopedExecution => scoped_execution.ensures((input,), out),
+        Query::SchedulingTests => scheduling_tests.ensures((input,), out),
+        Query::ScopedStartup => scoped_startup.ensures((input,), out),
+        Query::TestRetirements => test_retirements.ensures((input,), out),
+        Query::ImpactViews => impact_views.ensures((input,), out),
+        Query::WorkflowViews => workflow_views.ensures((input,), out),
+    },
+{
+    match choice {
+        Query::WorktreeInputs => worktree_inputs(input),
+        Query::CapturePlan => capture_plan(input),
+        Query::BaselineCapturePlan => baseline_capture_plan(input),
+        Query::InputProfile => input_profile(input),
+        Query::CollectionInputs => collection_inputs(input),
+        Query::ProjectViews => project_views(input),
+        Query::ProjectEvidence => project_evidence(input),
+        Query::NativeUnitView => native_unit_view(input),
+        Query::CheckProjectRegistry => check_project_registry(input),
+        Query::CheckDocuments => check_documents(input),
+        Query::FilemapView => filemap_view(input),
+        Query::FilemapTreeView => filemap_tree_view(input),
+        Query::CriterionBindings => criterion_bindings(input),
+        Query::CiTransition => ci_transition(input),
+        Query::RouteViews => route_views(input),
+        Query::RouteInputs => route_inputs(input),
+        Query::ExecutionDeclarations => execution_declarations(input),
+        Query::ConfigurationEdges => configuration_edges(input),
+        Query::ScopedExecution => scoped_execution(input),
+        Query::SchedulingTests => scheduling_tests(input),
+        Query::ScopedStartup => scoped_startup(input),
+        Query::TestRetirements => test_retirements(input),
+        Query::ImpactViews => impact_views(input),
+        Query::WorkflowViews => workflow_views(input),
+    }
+}
+
+fn dispatch_input_view<I, R, F0, F1, F2, F3, F4, F5>(
+    choice: InputView, input: I,
+        execution_methods: F0,
+        test_owners: F1,
+        test_bindings: F2,
+        scoped_test_bindings: F3,
+        filemap_views: F4,
+        classification_views: F5,
+) -> (out: R)
+    where
+        F0: FnOnce(I) -> R,
+        F1: FnOnce(I) -> R,
+        F2: FnOnce(I) -> R,
+        F3: FnOnce(I) -> R,
+        F4: FnOnce(I) -> R,
+        F5: FnOnce(I) -> R,
+    requires match choice {
+        InputView::ExecutionMethods => execution_methods.requires((input,)),
+        InputView::TestOwners => test_owners.requires((input,)),
+        InputView::TestBindings => test_bindings.requires((input,)),
+        InputView::ScopedTestBindings => scoped_test_bindings.requires((input,)),
+        InputView::FilemapViews => filemap_views.requires((input,)),
+        InputView::ClassificationViews => classification_views.requires((input,)),
+    },
+    ensures match choice {
+        InputView::ExecutionMethods => execution_methods.ensures((input,), out),
+        InputView::TestOwners => test_owners.ensures((input,), out),
+        InputView::TestBindings => test_bindings.ensures((input,), out),
+        InputView::ScopedTestBindings => scoped_test_bindings.ensures((input,), out),
+        InputView::FilemapViews => filemap_views.ensures((input,), out),
+        InputView::ClassificationViews => classification_views.ensures((input,), out),
+    },
+{
+    match choice {
+        InputView::ExecutionMethods => execution_methods(input),
+        InputView::TestOwners => test_owners(input),
+        InputView::TestBindings => test_bindings(input),
+        InputView::ScopedTestBindings => scoped_test_bindings(input),
+        InputView::FilemapViews => filemap_views(input),
+        InputView::ClassificationViews => classification_views(input),
+    }
+}
+
+fn dispatch_entry<T, R, C, Q, V, P>(
+    selected: Option<Result<T, &'static str>>, operation: Option<&str>, argument: bool,
+    classification: C, query: Q, view: V, protocol: P,
+) -> (out: R)
+    where C: FnOnce(Result<T, &'static str>) -> R, Q: FnOnce(Query) -> R,
+        V: FnOnce(InputView) -> R, P: FnOnce() -> R,
+    requires
+        forall|s:Result<T,&'static str>| #[trigger] classification.requires((s,)),
+        forall|q:Query| #[trigger] query.requires((q,)),
+        forall|v:InputView| #[trigger] view.requires((v,)),
+        protocol.requires(()),
+    ensures match selected {
+        Some(s) => classification.ensures((s,), out),
+        None => match route_for(operation,argument) {
+            Route::Query(q) => query.ensures((q,), out),
+            Route::InputView(v) => view.ensures((v,), out),
+            Route::Protocol => protocol.ensures((), out),
+        },
+    },
+{
+    if let Some(s) = selected { return classification(s); }
+    match route(operation, argument) {
+        Route::Query(q) => query(q),
+        Route::InputView(v) => view(v),
+        Route::Protocol => protocol(),
+    }
 }
 
 fn diagnostics_ready(ready: bool) -> (out: std::result::Result<(), &'static str>)
@@ -321,13 +658,14 @@ fn read_request() -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 956636b8c5d4612c4ed5cba378f203a53180192cb07a3374697c21b167d8941a Map command actions to native handlers. Supply the two wire decoders to protocol_request and serialize the selected response or contract diagnostics.
+// verus-boundary 466659ec328c1bf5024a65d56f31acaf17b1ebc6c3da39c624ba38e38f6ab599 Supply native contract, FILEMAP, wire and output callbacks to dispatch_action and cli_then. Bind findings to stderr in report_findings.
 fn run(args: &[String]) -> Result<u8, String> {
     use chrono_judge_registration::wire::{INITIAL_PROTOCOL, PROTOCOL};
-    let initial = match command(args, INITIAL_PROTOCOL, PROTOCOL) {
-    Action::Help => {
-        let mut out = std::io::stdout().lock();
-        return out
+    dispatch_action(
+        command(args, INITIAL_PROTOCOL, PROTOCOL),
+        || {
+            let mut out = std::io::stdout().lock();
+            out
             .write_all(
                 "chrono-judge-registration COMMAND\n\
                  filemap PATH                       Read a FILEMAP and its fragments.\n\
@@ -343,65 +681,79 @@ fn run(args: &[String]) -> Result<u8, String> {
             )
             .and_then(|()| out.flush())
             .map(|()| 0)
-            .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"));
-    }
-    Action::Version => {
-        let mut out = std::io::stdout().lock();
-        writeln!(
-            out,
-            "chrono-judge-registration {}",
-            env!("CARGO_PKG_VERSION")
-        )
-        .and_then(|()| out.flush())
-        .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"))?;
-        return Ok(0);
-    }
-    Action::Contracts => {
-        let (config, unit, candidate) = contract_arguments(&args[1..])?;
-        let errors = chrono_judge_registration::rust_contracts::check_candidate(
-            std::path::Path::new("."),
-            config,
-            unit.map(String::as_str),
-            candidate.map(String::as_str),
-        )?;
-        for error in &errors {
-            eprintln!("{error}");
-        }
-        return Ok(contract_exit(errors.len()));
-    }
-    Action::Filemap(path) => {
-        let map = chrono_judge_registration::read_filemap(std::path::Path::new("."), path)?;
-        let mut out = std::io::stdout().lock();
-        serde_json::to_writer(&mut out, &map).map_err(|e| e.to_string())?;
-        out.flush().map_err(|e| e.to_string())?;
-        return Ok(0);
-    }
-    Action::Protocol(initial) => initial,
-    Action::Invalid => return Err("E_USAGE: expected a command or --protocol. See chrono-judge-registration --help (English / 中文).".into()),
-    };
-    let bytes = read_request()?;
-    let decoded = protocol_request(
-        initial,
-        || {
-            chrono_judge_registration::wire::decode(&bytes)
-                .map(|r| chrono_judge_registration::initial::judge(&r))
+            .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"))
         },
         || {
-            chrono_judge_registration::wire::decode(&bytes)
-                .map(|r| chrono_judge_registration::judge(&r))
+            let mut out = std::io::stdout().lock();
+            writeln!(
+                out,
+                "chrono-judge-registration {}",
+                env!("CARGO_PKG_VERSION")
+            )
+            .and_then(|()| out.flush())
+            .map_err(|error| format!("E_OUTPUT: stdout write failed: {error}"))?;
+            Ok(0)
         },
-    );
-    let response = decoded.map_err(|e| format!("E_PROTOCOL: {e}"))?;
-    let bytes = chrono_judge_registration::wire::canonical(&response)
-        .map_err(|e| format!("E_PROTOCOL: {e}"))?;
-    std::io::stdout()
-        .write_all(&bytes)
-        .map_err(|e| e.to_string())?;
-    Ok(response.status.exit_code() as u8)
+        || {
+            let parsed = contract_arguments(&args[1..]).map_err(String::from);
+            let checked = cli_then(parsed, |(config, unit, candidate)| {
+                chrono_judge_registration::rust_contracts::check_candidate(
+                    std::path::Path::new("."),
+                    config,
+                    unit.map(String::as_str),
+                    candidate.map(String::as_str),
+                )
+            });
+            cli_then(checked, |errors| {
+                Ok(report_findings(&errors, |error| eprintln!("{error}")))
+            })
+        },
+        |path| {
+            let map = chrono_judge_registration::read_filemap(std::path::Path::new("."), path);
+            cli_then(map, |map| {
+                let mut out = std::io::stdout().lock();
+                let wrote = serde_json::to_writer(&mut out, &map).map_err(|e| e.to_string());
+                cli_then(wrote, |()| {
+                    out.flush().map(|()| 0).map_err(|e| e.to_string())
+                })
+            })
+        },
+        |initial| {
+            let judged = cli_then(read_request(), |bytes| {
+                protocol_request(
+                    initial,
+                    || {
+                        cli_then(chrono_judge_registration::wire::decode(&bytes), |r| {
+                            Ok(chrono_judge_registration::initial::judge(&r))
+                        })
+                    },
+                    || {
+                        cli_then(chrono_judge_registration::wire::decode(&bytes), |r| {
+                            Ok(chrono_judge_registration::judge(&r))
+                        })
+                    },
+                )
+                .map_err(|e| format!("E_PROTOCOL: {e}"))
+            });
+            cli_then(judged, |response| {
+                let encoded = chrono_judge_registration::wire::canonical(&response)
+                    .map_err(|e| format!("E_PROTOCOL: {e}"));
+                cli_then(encoded, |bytes| {
+                    let wrote = std::io::stdout()
+                        .write_all(&bytes)
+                        .map_err(|e| e.to_string());
+                    cli_then(wrote, |()| Ok(response.status.exit_code() as u8))
+                })
+            })
+        },
+        || {
+            Err("E_USAGE: expected a command or --protocol. See chrono-judge-registration --help (English / 中文).".into())
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 32d8832bacae8303b67452d1e8be793ab7989680e7e07f63dc9837044c777a85 Pass OS argument comparisons to root_argument. Bind logging metadata, process pipes and status to direct_cli, diagnostics_ready, business_result and diagnostic_exit.
+// verus-boundary dac0e46db7f19578200ee854de05f0c3560ebf3012369208a212817479c90b94 Bind OS arguments, metadata and diagnostics pipes to dispatch_cli, report_business and finish_session.
 fn protocol_cli() -> Result<u8, String> {
     use serde_json::{Value, json};
     use std::{
@@ -426,196 +778,178 @@ fn protocol_cli() -> Result<u8, String> {
         .unwrap_or_else(std::env::current_dir)
         .map_err(|e| e.to_string())?;
     let policy = root.join(".chrono-harness/logging.json");
-    if let Some(args) = direct_cli(&args, || {
-        policy
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    }) {
-        return run(&args[1..]);
-    }
-    let operation = argv.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
-    let mut child = Command::new("chrono-diagnostics")
-        .arg("cli-events-v1")
-        .arg(&root)
-        .args(["chrono-judge-registration", operation])
-        .arg(std::process::id().to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("chrono-diagnostics: {e}"))?;
-    let mut channel = child.stdin.take().unwrap();
-    let mut reply = BufReader::new(child.stdout.take().unwrap());
-    let business = (|| -> Result<u8, String> {
-        let mut line = String::new();
-        reply.read_line(&mut line).map_err(|e| e.to_string())?;
-        diagnostics_ready(
-            serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())?
-                == json!({"ready":true}),
-        )?;
-        let mut send = |event: Value| -> Result<(), String> {
-            serde_json::to_writer(&mut channel, &event).map_err(|e| e.to_string())?;
-            channel
-                .write_all(b"\n")
-                .and_then(|()| channel.flush())
-                .map_err(|e| e.to_string())
-        };
-        let exit = match business_result(args, |args| run(&args[1..])) {
-            Business::Invalid((index, bytes)) => {
-                send(json!({"invalid_argument":{"argv_index":index,"bytes":bytes}}))?;
-                2
-            }
-            Business::Finished(code) => code,
-            Business::Diagnostic(message) => {
-                eprintln!("{message}");
-                send(json!({"diagnostic":message}))?;
-                2
-            }
-        };
-        send(json!({"exit_code":exit}))?;
-        Ok(exit)
-    })();
-    drop(channel);
-    let result = child.wait().map_err(|e| e.to_string())?;
-    let exit = business?;
-    diagnostic_exit(exit, result.code())
-        .ok_or_else(|| format!("chrono-diagnostics exited {result} after business exit {exit}"))
+    dispatch_cli(
+        args,
+        || {
+            policy
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        },
+        |args| run(&args[1..]),
+        |args| {
+            let operation = argv.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
+            let mut child = Command::new("chrono-diagnostics")
+                .arg("cli-events-v1")
+                .arg(&root)
+                .args(["chrono-judge-registration", operation])
+                .arg(std::process::id().to_string())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("chrono-diagnostics: {e}"))?;
+            let channel = child.stdin.take().unwrap();
+            let mut reply = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            let read = reply.read_line(&mut line).map_err(|e| e.to_string());
+            let parsed = cli_then(read, |_| {
+                serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
+            });
+            let ready = cli_then(parsed, |value| {
+                diagnostics_ready(value == json!({"ready":true})).map_err(String::from)
+            });
+            let business = cli_then(ready, |()| {
+                let send = |event: Value| -> Result<(), String> {
+                    let mut pipe = &channel;
+                    let encoded =
+                        serde_json::to_writer(&mut pipe, &event).map_err(|e| e.to_string());
+                    let wrote = cli_then(encoded, |()| {
+                        pipe.write_all(b"\n").map_err(|e| e.to_string())
+                    });
+                    cli_then(wrote, |()| pipe.flush().map_err(|e| e.to_string()))
+                };
+                report_business(
+                    business_result(args, |args| run(&args[1..])),
+                    |(index, bytes)| {
+                        send(json!({"invalid_argument":{"argv_index":index,"bytes":bytes}}))
+                    },
+                    |message| {
+                        eprintln!("{message}");
+                        send(json!({"diagnostic":message}))
+                    },
+                    |exit| send(json!({"exit_code":exit})),
+                )
+            });
+            drop(channel);
+            finish_session(
+                business,
+                || {
+                    child
+                        .wait()
+                        .map(|result| (result.code(), result))
+                        .map_err(|e| e.to_string())
+                },
+                |result, exit| {
+                    format!("chrono-diagnostics exited {result} after business exit {exit}")
+                },
+            )
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 87c08b47ba7e5744a8a9d5221226f2fb0e75373818a622061961f43ae4493d45 Run the handler selected by classification_selector or route, bridge stdin and stdout, and return cli_exit through the OS exit type.
+// verus-boundary 66cf508ffce99fe4ecf05583d8b95c4b18ec30f57dc85e5d1a9ce3e77b2b3313 Bind dispatch_entry, dispatch_query and dispatch_input_view to the native handlers, OS streams, JSON codecs and exit type.
 fn main() -> std::process::ExitCode {
-    use chrono_judge_registration::execution::ExecutionView;
+    use chrono_judge_registration as reg;
+    use reg::execution::ExecutionView;
     let mut args = std::env::args_os().skip(1);
     let operation = args.next();
     let argument = args.next();
-    if let Some(selected) = classification_selector(
-        operation.as_deref().and_then(std::ffi::OsStr::to_str),
-        argument.as_ref(),
-        args.len(),
-    ) {
-        let result = (|| {
-            let selector = selected?;
-            let request = chrono_judge_registration::wire::decode(&read_request()?)?;
-            let output = chrono_judge_registration::classification_inputs::query(
-                &request,
-                std::path::Path::new(selector),
-            );
-            let mut out = std::io::stdout().lock();
-            serde_json::to_writer(&mut out, &output).map_err(|e| e.to_string())?;
-            out.flush().map_err(|e| e.to_string())
-        })();
-        return cli_exit(result.map(|()| 0), |error| eprintln!("{error}")).into();
-    }
     let operation = operation.as_deref().and_then(std::ffi::OsStr::to_str);
-    match route(operation, argument.is_some()) {
-        Route::Query(query) => {
-            let input = std::io::stdin().lock();
-            let result = match query {
-                Query::FilemapView => chrono_judge_registration::filemap_view(input),
-                Query::FilemapTreeView => chrono_judge_registration::filemap_tree_view(input),
-                Query::CriterionBindings => chrono_judge_registration::criterion_bindings(input),
-                Query::CheckDocuments => {
-                    chrono_judge_registration::check_documents(input).map(serde_json::Value::String)
-                }
-                Query::ProjectViews => chrono_judge_registration::project_views::views(input),
-                Query::CheckProjectRegistry => {
-                    chrono_judge_registration::project_views::check_projects(input)
-                }
-                Query::NativeUnitView => std::env::current_dir()
-                    .map_err(|e| e.to_string())
-                    .and_then(|root| {
-                        chrono_judge_registration::project_views::native_unit(&root, input)
-                    }),
-                Query::ProjectEvidence => std::env::current_dir()
-                    .map_err(|e| e.to_string())
-                    .and_then(|root| {
-                        chrono_judge_registration::project_views::evidence(&root, input)
-                    }),
-                Query::CiTransition => std::env::current_dir()
-                    .map_err(|e| e.to_string())
-                    .and_then(|root| chrono_judge_registration::ci_transition::query(&root, input)),
-                Query::RouteViews => chrono_judge_registration::route_views::views(input),
-                Query::RouteInputs => {
-                    chrono_judge_registration::route_views::effective_inputs(input)
-                }
-                Query::ConfigurationEdges => {
-                    chrono_judge_registration::query_configuration_edges(input)
-                }
-                Query::ScopedStartup => chrono_judge_registration::execution::scoped_startup(input),
-                Query::SchedulingTests => {
-                    chrono_judge_registration::execution::scheduling_tests(input)
-                        .map(|tests| serde_json::json!(tests))
-                }
-                Query::ScopedExecution => {
-                    chrono_judge_registration::execution::scoped_execution(input)
-                }
-                Query::ExecutionDeclarations => {
-                    chrono_judge_registration::execution::plan_declarations(input)
-                }
-                Query::TestRetirements => std::env::current_dir()
-                    .map_err(|error| error.to_string())
-                    .and_then(|root| {
-                        chrono_judge_registration::test_retirements::query(&root, input)
-                    }),
-                Query::ImpactViews => std::env::current_dir()
-                    .map_err(|error| error.to_string())
-                    .and_then(|root| chrono_judge_registration::impact_views::query(&root, input)),
-                Query::WorkflowViews => std::env::current_dir()
-                    .map_err(|error| error.to_string())
-                    .and_then(|root| {
-                        chrono_judge_registration::workflow_views::query(&root, input)
-                    }),
-                Query::InputProfile => chrono_judge_registration::inputs::input_profile(input),
-                Query::CapturePlan => chrono_judge_registration::inputs::capture_plan(input),
-                Query::BaselineCapturePlan => std::env::current_dir()
-                    .map_err(|e| e.to_string())
-                    .and_then(|root| {
-                        chrono_judge_registration::inputs::baseline_capture_plan_at(input, &root)
-                    }),
-                Query::CollectionInputs => {
-                    chrono_judge_registration::snapshot_queries::composition(input)
-                }
-                Query::WorktreeInputs => chrono_judge_registration::worktree::query(input),
-            }
-            .and_then(|reply| {
+    let selected = classification_selector(operation, argument.as_ref(), args.len());
+    let result = dispatch_entry(
+        selected,
+        operation,
+        argument.is_some(),
+        |selected| {
+            cli_then(selected.map_err(String::from), |selector| {
+                let request = cli_then(read_request(), |bytes| reg::wire::decode(&bytes));
+                cli_then(request, |request| {
+                    let output =
+                        reg::classification_inputs::query(&request, std::path::Path::new(selector));
+                    let mut out = std::io::stdout().lock();
+                    let wrote = serde_json::to_writer(&mut out, &output).map_err(|e| e.to_string());
+                    cli_then(wrote, |()| {
+                        out.flush().map(|()| 0).map_err(|e| e.to_string())
+                    })
+                })
+            })
+        },
+        |query| {
+            let cwd = || std::env::current_dir().map_err(|e| e.to_string());
+            let result = dispatch_query(
+                query,
+                std::io::stdin().lock(),
+                |input| reg::worktree::query(input),
+                |input| reg::inputs::capture_plan(input),
+                |input| {
+                    cli_then(cwd(), |root| {
+                        reg::inputs::baseline_capture_plan_at(input, &root)
+                    })
+                },
+                |input| reg::inputs::input_profile(input),
+                |input| reg::snapshot_queries::composition(input),
+                |input| reg::project_views::views(input),
+                |input| cli_then(cwd(), |root| reg::project_views::evidence(&root, input)),
+                |input| cli_then(cwd(), |root| reg::project_views::native_unit(&root, input)),
+                |input| reg::project_views::check_projects(input),
+                |input| reg::check_documents(input).map(serde_json::Value::String),
+                |input| reg::filemap_view(input),
+                |input| reg::filemap_tree_view(input),
+                |input| reg::criterion_bindings(input),
+                |input| cli_then(cwd(), |root| reg::ci_transition::query(&root, input)),
+                |input| reg::route_views::views(input),
+                |input| reg::route_views::effective_inputs(input),
+                |input| reg::execution::plan_declarations(input),
+                |input| reg::query_configuration_edges(input),
+                |input| reg::execution::scoped_execution(input),
+                |input| {
+                    reg::execution::scheduling_tests(input).map(|tests| serde_json::json!(tests))
+                },
+                |input| reg::execution::scoped_startup(input),
+                |input| cli_then(cwd(), |root| reg::test_retirements::query(&root, input)),
+                |input| cli_then(cwd(), |root| reg::impact_views::query(&root, input)),
+                |input| cli_then(cwd(), |root| reg::workflow_views::query(&root, input)),
+            );
+            cli_then(result, |reply| {
                 let mut out = std::io::stdout().lock();
-                use chrono_judge_registration::impact_views::{gzip_reply, write_reply};
+                use reg::impact_views::{gzip_reply, write_reply};
                 let requested = std::env::var_os("CHRONO_IMPACT_VIEWS_GZIP").as_deref()
                     == Some(std::ffi::OsStr::new("1"));
-                write_reply(&mut out, &reply, gzip_reply(operation, requested))?;
-                out.flush().map_err(|e| e.to_string())
-            });
-            return cli_exit(result.map(|()| 0), |error| eprintln!("{error}")).into();
-        }
-        Route::InputView(view) => {
-            let result = read_request().and_then(|bytes| {
+                let wrote = write_reply(&mut out, &reply, gzip_reply(operation, requested));
+                cli_then(wrote, |()| {
+                    out.flush().map(|()| 0).map_err(|e| e.to_string())
+                })
+            })
+        },
+        |view| {
+            cli_then(read_request(), |bytes| {
                 let mut out = std::io::stdout().lock();
-                match view {
-                    InputView::ExecutionMethods => {
-                        ExecutionView::Methods.write(&bytes, &mut out)?
-                    }
-                    InputView::TestBindings => {
-                        ExecutionView::TestBindings.write(&bytes, &mut out)?
-                    }
-                    InputView::ScopedTestBindings => {
-                        ExecutionView::ScopedTestBindings.write(&bytes, &mut out)?
-                    }
-                    InputView::TestOwners => ExecutionView::TestOwners.write(&bytes, &mut out)?,
-                    InputView::ClassificationViews | InputView::FilemapViews => {
-                        let request = chrono_judge_registration::wire::decode(&bytes)?;
-                        let views = if matches!(view, InputView::ClassificationViews) {
-                            chrono_judge_registration::classification_views(&request)
-                        } else {
-                            chrono_judge_registration::filemap_views(&request)
-                        };
-                        serde_json::to_writer(&mut out, &views)
-                            .map_err(|error| error.to_string())?;
-                    }
-                }
-                out.flush().map_err(|error| error.to_string())
-            });
-            return cli_exit(result.map(|()| 0), |error| eprintln!("{error}")).into();
-        }
-        Route::Protocol => cli_exit(protocol_cli(), |message| eprintln!("{message}")).into(),
-    }
+                let wrote = dispatch_input_view(
+                    view,
+                    &mut out,
+                    |writer| ExecutionView::Methods.write(&bytes, writer),
+                    |writer| ExecutionView::TestOwners.write(&bytes, writer),
+                    |writer| ExecutionView::TestBindings.write(&bytes, writer),
+                    |writer| ExecutionView::ScopedTestBindings.write(&bytes, writer),
+                    |writer| {
+                        cli_then(reg::wire::decode(&bytes), |request| {
+                            serde_json::to_writer(writer, &reg::filemap_views(&request))
+                                .map_err(|e| e.to_string())
+                        })
+                    },
+                    |writer| {
+                        cli_then(reg::wire::decode(&bytes), |request| {
+                            serde_json::to_writer(writer, &reg::classification_views(&request))
+                                .map_err(|e| e.to_string())
+                        })
+                    },
+                );
+                cli_then(wrote, |()| {
+                    out.flush().map(|()| 0).map_err(|e| e.to_string())
+                })
+            })
+        },
+        protocol_cli,
+    );
+    cli_exit(result, |error| eprintln!("{error}")).into()
 }

@@ -203,6 +203,104 @@ fn cli_version_joins_logging_after_stdout_failure() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn cli_invalid_argument_uses_logging_even_without_policy() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_chrono-harness-test-cli"),
+        root.path().join("chrono-diagnostics"),
+    )
+    .unwrap();
+    let output = registration_cli(root.path())
+        .env("PATH", root.path())
+        .arg("--version")
+        .arg(std::ffi::OsStr::from_bytes(&[0xff, 0x61]))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        b"chrono-diagnostics exited exit status: 70 after business exit 2\n"
+    );
+    let events: Value =
+        serde_json::from_slice(&fs::read(root.path().join("events.json")).unwrap()).unwrap();
+    assert_eq!(
+        events,
+        json!([{"invalid_argument":{"argv_index":2,"bytes":[255,97]}},{"exit_code":2}])
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_selector_and_command_errors_precede_unreadable_stdin() {
+    let root = TempDir::new().unwrap();
+    for (args, expected) in [
+        (
+            &["classification-inputs-v1"][..],
+            "E_USAGE: classification-inputs-v1 SELECTOR\n",
+        ),
+        (
+            &["classification-inputs-v1", "selector", "extra"],
+            "E_USAGE: classification-inputs-v1 SELECTOR\n",
+        ),
+        (
+            &["rust-contracts", "config", "--candidate"],
+            "E_USAGE: rust-contracts CONFIG [UNIT] [--candidate OID]\n",
+        ),
+        (
+            &["impact-views-v1", "extra"],
+            "E_USAGE: expected a command or --protocol. See chrono-judge-registration --help (English / 中文).\n",
+        ),
+    ] {
+        let output = registration_cli(root.path())
+            .args(args)
+            .stdin(fs::File::open(root.path()).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+        assert_eq!(output.stderr, expected.as_bytes(), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_selector_and_input_views_report_the_read_error_before_decode() {
+    use std::io::Read;
+
+    let root = TempDir::new().unwrap();
+    let reason = fs::File::open(root.path())
+        .unwrap()
+        .read(&mut [0])
+        .unwrap_err();
+    for args in [
+        &["classification-inputs-v1", "selector"][..],
+        &["classification-views-v1"],
+        &["execution-methods"],
+        &["test-owners"],
+        &["test-bindings-v1"],
+        &["scoped-test-bindings-v1"],
+        &["filemap-views"],
+    ] {
+        let output = registration_cli(root.path())
+            .args(args)
+            .stdin(fs::File::open(root.path()).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            format!("E_PROTOCOL: stdin read failed: {reason}\n").as_bytes(),
+            "{args:?}"
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn cli_logging_uses_first_paired_root_and_ignores_a_trailing_flag() {
     let root = TempDir::new().unwrap();
     let alternate = TempDir::new().unwrap();
