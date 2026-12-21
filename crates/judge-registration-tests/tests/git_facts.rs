@@ -22,7 +22,6 @@ fn declaration_versions_do_not_mix_history_with_execution() {
 use super::*;
 
 #[path = "input_coverage.rs"]
-#[cfg(not(verus_keep_ghost))]
 mod input_coverage;
 
 #[cfg(not(verus_keep_ghost))]

@@ -7,6 +7,9 @@ mod impact_views;
 #[cfg(verus_keep_ghost)]
 mod languages;
 #[cfg(verus_keep_ghost)]
+#[path = "../../registration-fixture/src/lib.rs"]
+mod registration_fixture;
+#[cfg(verus_keep_ghost)]
 #[path = "support/request_fixture.rs"]
 mod request_fixture;
 #[cfg(verus_keep_ghost)]

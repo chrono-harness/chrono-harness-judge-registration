@@ -1,27 +1,46 @@
+#![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(field =>
+    ensures field@ == if kind@ == "production"@ { "test_project"@ } else { "tests_for"@ }
+))]
+fn pair_field(kind: &str) -> &'static str {
+    if kind == "production" {
+        "test_project"
+    } else {
+        "tests_for"
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 use chrono_judge_registration::Registrations;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::collections::BTreeMap;
 pub const CONFIG: &str = ".chrono-harness/config.json";
 pub const FM: &str = ".chrono-harness/FILEMAP.json";
 pub const PROJECTS: &str = ".chrono-harness/projects.json";
 pub const JUDGES: &str = ".chrono-harness/judges.json";
 pub const WORKFLOW: &str = ".chrono-harness/workflow.json";
+#[cfg(not(verus_keep_ghost))]
 pub type Values = BTreeMap<String, Value>;
+#[cfg(not(verus_keep_ghost))]
 pub fn file(path: &str, edges: Value) -> Value {
     json!({"path":path,"owner":"host","surface":"product","cost":"unknown","edges":edges})
 }
+#[cfg(not(verus_keep_ghost))]
 pub fn edge(from: &str, kind: &str, to: &str) -> Value {
     json!({"from":from,"kind":kind,"to":to})
 }
+#[cfg(not(verus_keep_ghost))]
 pub fn project(id: &str, kind: &str, pair: &str) -> Value {
     let mut p = json!({"id":id,"kind":kind,"manifest":format!("{id}/Cargo.toml"),"lockfile":format!("{id}/Cargo.lock"),"root":id,"actions":{"execute":{"operation":format!("execute.{id}"),"tool":"sh","argv":["-c","exit 0"]}}});
-    p[if kind == "production" {
-        "test_project"
-    } else {
-        "tests_for"
-    }] = pair.into();
+    p[pair_field(kind)] = pair.into();
     p
 }
+#[cfg(not(verus_keep_ghost))]
 pub fn values() -> Values {
     let mut files = vec![
         file("src.bin", json!([{"kind":"compile","to":"project:p"}])),
@@ -64,9 +83,11 @@ pub fn values() -> Values {
         ),
     ])
 }
+#[cfg(not(verus_keep_ghost))]
 pub fn load(v: &Values) -> Registrations {
     Registrations::load(v, CONFIG).unwrap()
 }
+#[cfg(not(verus_keep_ghost))]
 pub fn script_pair(v: &mut Values, test_id: &str) {
     v.get_mut(PROJECTS).unwrap()["scripts"] = json!([
         {"id":"s","path":"s.sh","test_script":test_id,"actions":{"execute":{"operation":"script.s","tool":"sh","argv":["s.sh"]}}},
