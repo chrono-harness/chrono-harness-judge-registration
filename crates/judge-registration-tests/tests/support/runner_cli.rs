@@ -493,11 +493,16 @@ fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_vec(&json!({"header":header, "payload":message}))?,
     )?;
     let plan = fs::read(state.join("selector-plan.json"))?;
+    let receipt = match fs::read(state.join("selector-exit.json")) {
+        Ok(bytes) => serde_json::from_slice::<(i32, Option<String>, String)>(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (0, None, String::new()),
+        Err(e) => return Err(e.into()),
+    };
     let process = json!({
-        "exit_code":0, "failure":null, "executable":header["program"], "sha256":header["expected_sha256"],
+        "exit_code":receipt.0, "failure":receipt.1, "executable":header["program"], "sha256":header["expected_sha256"],
         "cwd":std::env::current_dir()?, "argv":header["args"], "environment":header["env"],
         "stdin_sha256":wire::sha256(&payload), "stdout_bytes":plan,
-        "stdout_sha256":wire::sha256(&plan), "stdout":std::str::from_utf8(&plan)?, "stderr":""
+        "stdout_sha256":wire::sha256(&plan), "stdout":std::str::from_utf8(&plan)?, "stderr":receipt.2
     });
     serde_json::to_writer(std::io::stdout().lock(), &process)?;
     Ok(())
