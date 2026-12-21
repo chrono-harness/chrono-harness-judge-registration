@@ -34,7 +34,97 @@ fn executable(ghost_attr: bool, ghost_fn: bool, boundary: bool) -> (out: Result<
     Ok(true)
 }
 
+// Comments and inner attributes leave pending outer attributes for the next item.
+fn pending_item<T, F: FnOnce() -> Option<T>>(kind: &str, mut pending: Vec<T>, attr: F) -> (out: (Vec<T>, Option<Vec<T>>))
+    requires attr.requires(()),
+    ensures if kind@ == "line_comment"@ || kind@ == "block_comment"@ || kind@ == "inner_attribute_item"@ {
+        out.0@ == pending@ && out.1.is_none()
+    } else if kind@ == "attribute_item"@ {
+        out.1.is_none() && ((attr.ensures((), None) && out.0@ == pending@) ||
+            exists|a:T| #[trigger] attr.ensures((), Some(a)) && out.0@ == pending@.push(a))
+    } else { out.0.len() == 0 && (out.1 matches Some(v) && v@ == pending@) },
+{
+    if comment_kind(kind) || kind == "inner_attribute_item" { return (pending, None); }
+    if kind == "attribute_item" {
+        if let Some(a) = attr() { pending.push(a); }
+        return (pending, None);
+    }
+    (Vec::new(), Some(pending))
+}
+
+enum Visit { Skip, Function, Macro, Descend, Leaf }
+
+fn visit_action<F: FnOnce() -> bool>(kind: &str, has_children: bool, excluded: bool,
+    ghost: F, boundary: bool) -> (out: Result<Visit, ()>)
+    requires ghost.requires(()),
+    ensures ({
+        let skip = if boundary { Err(()) } else { Ok(Visit::Skip) };
+        if excluded { out == skip }
+        else if kind@ == "function_item"@ {
+            (ghost.ensures((), true) && out == skip)
+                || (ghost.ensures((), false) && out == Ok(Visit::Function))
+        } else {
+            out == Ok(if kind@ == "macro_invocation"@ { Visit::Macro }
+                else if kind@ != "macro_definition"@ && has_children { Visit::Descend }
+                else { Visit::Leaf })
+        }
+    }),
+{
+    let function = kind == "function_item";
+    if !executable(excluded, function && ghost(), boundary)? { return Ok(Visit::Skip); }
+    if function { Ok(Visit::Function) }
+    else if kind == "macro_invocation" { Ok(Visit::Macro) }
+    else if kind != "macro_definition" && has_children { Ok(Visit::Descend) }
+    else { Ok(Visit::Leaf) }
+}
+
+fn contract_evidence<N: FnOnce() -> bool, A: FnOnce() -> bool>(excluded: bool, native: N, attr: A)
+    -> (out: (bool, bool))
+    requires native.requires(()), attr.requires(()),
+    ensures if excluded { out == (false, false) }
+        else { native.ensures((), out.0) && if out.0 { !out.1 } else { attr.ensures((), out.1) } },
+{
+    let present = !excluded && native();
+    (present, !excluded && !present && attr())
+}
+
+fn macro_parent<T,F: FnOnce() -> Option<T>>(kind: &str, parent: T, enclosing: F) -> (out: T)
+    requires enclosing.requires(()),
+    ensures if kind@ == "expression_statement"@ {
+        enclosing.ensures((), Some(out)) || (enclosing.ensures((), None) && out == parent)
+    } else { out == parent },
+{
+    if kind == "expression_statement" {
+        if let Some(node) = enclosing() { return node; }
+    }
+    parent
+}
+
 enum Diagnostic { Accept, Contract { remove: bool, register: bool }, Changed, Missing }
+
+enum Notice { Remove, Register, Changed, Missing }
+
+fn notices(diagnostic: Diagnostic) -> (out: [Option<Notice>; 2])
+    ensures out@ == match diagnostic {
+        Diagnostic::Accept => seq![None, None],
+        Diagnostic::Contract { remove, register } => seq![
+            if remove { Some(Notice::Remove) } else { None },
+            if register { Some(Notice::Register) } else { None },
+        ],
+        Diagnostic::Changed => seq![Some(Notice::Changed), None],
+        Diagnostic::Missing => seq![Some(Notice::Missing), None],
+    },
+{
+    match diagnostic {
+        Diagnostic::Accept => [None, None],
+        Diagnostic::Contract { remove, register } => [
+            if remove { Some(Notice::Remove) } else { None },
+            if register { Some(Notice::Register) } else { None },
+        ],
+        Diagnostic::Changed => [Some(Notice::Changed), None],
+        Diagnostic::Missing => [Some(Notice::Missing), None],
+    }
+}
 
 fn declaration(excluded: bool, native: bool, attr: bool, scheduled: bool, boundary: Option<&str>, hash: &str)
     -> (out: Diagnostic)
@@ -662,7 +752,7 @@ pub use native::check_source;
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{Diagnostic, MacroAction, SourceAction};
+    use super::{MacroAction, Notice, SourceAction, Visit};
     use sha2::{Digest, Sha256};
     use std::collections::{HashMap, HashSet};
     use tree_sitter::{Language, Node, Parser, Tree};
@@ -1167,7 +1257,7 @@ mod native {
     }
 
     impl Inspector<'_> {
-        // verus-boundary 15e1eb29c4ae523a711faacb5addb30f4f5aeee84f1555c46f2498cabc6de4a3 Walk syntax nodes and bind attributes, scopes and SHA-256 observations to executable, declaration and macro_action.
+        // verus-boundary bdbe71d560219d5f1b5bc5361be40f113a98bd97bc547b783fd09d77271ee2f8 Read Tree-sitter nodes, scope and hash observations, execute visit_action and emit ordered notices for each declaration.
         fn visit(
             &mut self,
             parent: Node<'_>,
@@ -1196,19 +1286,19 @@ mod native {
             let markers = boundaries(&items, source, self.path, offset)?;
             let mut pending = Vec::new();
             for child in items {
-                if comment(child) || child.kind() == "inner_attribute_item" {
+                let (waiting, attrs) =
+                    super::pending_item(child.kind(), pending, || child.named_child(0));
+                pending = waiting;
+                let Some(attrs) = attrs else {
                     continue;
-                }
-                if child.kind() == "attribute_item" {
-                    pending.extend(child.named_child(0));
-                    continue;
-                }
-                let attrs = std::mem::take(&mut pending);
+                };
                 let boundary = markers.get(&child.id()).copied();
                 let line = offset + child.start_position().row + 1;
-                if !super::executable(
+                let visit = super::visit_action(
+                    child.kind(),
+                    child.named_child_count() > 0,
                     attrs.iter().any(|a| ghost_or_test(*a, source)),
-                    child.kind() == "function_item" && ghost_function(child, source),
+                    || ghost_function(child, source),
                     boundary.is_some(),
                 )
                 .map_err(|()| {
@@ -1216,66 +1306,50 @@ mod native {
                         "{}:{line}: boundary annotation requires an executable production function",
                         self.path
                     )
-                })? {
+                })?;
+                if matches!(visit, Visit::Skip) {
                     continue;
                 }
                 let context = enclosing.with_attrs(&attrs, source);
                 let name = scope_name(child, source);
                 let scoped = name.is_some();
                 scope.extend(name);
-                match child.kind() {
-                    "function_item" => {
+                match visit {
+                    Visit::Function => {
                         let name = scope.join("::");
-                        if !self.names.insert(name.clone()) {
-                            return Err(format!(
-                                "{}:{line}: ambiguous production function {name}",
-                                self.path
-                            ));
-                        }
+                        super::parse_result(!self.names.insert(name.clone()), || {
+                            format!("{}:{line}: ambiguous production function {name}", self.path)
+                        })?;
                         let location = format!("{}:{line}: {name}", self.path);
-                        let native = !context.excluded && native_postcondition(child, source);
-                        let annotated = !context.excluded
-                            && !native
-                            && attrs.iter().any(|a| postcondition(*a, source));
+                        let (native, annotated) = super::contract_evidence(
+                            context.excluded,
+                            || native_postcondition(child, source),
+                            || attrs.iter().any(|a| postcondition(*a, source)),
+                        );
                         let mut hash = context.attrs.clone();
                         hash_tokens(&mut hash, child, source);
                         let hash = hex::encode(hash.finalize());
-                        match super::declaration(
+                        let diagnostic = super::declaration(
                             context.excluded,
                             native,
                             annotated,
                             self.scheduled,
                             boundary,
                             &hash,
-                        ) {
-                            Diagnostic::Accept => (),
-                            Diagnostic::Contract { remove, register } => {
-                                if remove {
-                                    self.errors.push(format!("{location}: already has a Verus contract; remove the boundary annotation"));
-                                }
-                                if register {
-                                    self.errors.push(format!("{location}: register the production source with its scheduled Verus operation"));
-                                }
+                        );
+                        self.errors.extend(super::notices(diagnostic).into_iter().flatten().map(|notice| {
+                            match notice {
+                                Notice::Remove => format!("{location}: already has a Verus contract; remove the boundary annotation"),
+                                Notice::Register => format!("{location}: register the production source with its scheduled Verus operation"),
+                                Notice::Changed => format!("{location}: boundary fingerprint no longer matches (source sha256: {hash})"),
+                                Notice::Missing => format!("{location}: missing a production Verus ensures contract (source sha256: {hash})"),
                             }
-                            failure => {
-                                let reason = if matches!(failure, Diagnostic::Changed) {
-                                    "boundary fingerprint no longer matches"
-                                } else {
-                                    "missing a production Verus ensures contract"
-                                };
-                                self.errors
-                                    .push(format!("{location}: {reason} (source sha256: {hash})"));
-                            }
-                        }
+                        }));
                         self.visit(child, source, scope, &context, offset)?;
                     }
-                    "macro_invocation" => {
+                    Visit::Macro => {
                         let macro_name = macro_name(child, source);
-                        let outer = if parent.kind() == "expression_statement" {
-                            parent.parent().unwrap_or(parent)
-                        } else {
-                            parent
-                        };
+                        let outer = super::macro_parent(parent.kind(), parent, || parent.parent());
                         match super::macro_action(macro_name, outer.kind(), || {
                             standard_thread_locals(child, source)
                         }) {
@@ -1297,11 +1371,8 @@ mod native {
                             MacroAction::Skip => (),
                         }
                     }
-                    "macro_definition" => {}
-                    _ if child.named_child_count() > 0 => {
-                        self.visit(child, source, scope, &context, offset)?
-                    }
-                    _ => {}
+                    Visit::Descend => self.visit(child, source, scope, &context, offset)?,
+                    Visit::Skip | Visit::Leaf => (),
                 }
                 if scoped {
                     scope.pop();

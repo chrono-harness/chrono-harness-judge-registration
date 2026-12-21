@@ -443,6 +443,27 @@ pub fn second(x: bool) -> (matches: bool) ensures matches == x, {
     }
 
     #[test]
+    fn pending_contracts_and_diagnostics_follow_declaration_order() {
+        let source = format!("{POST}\n// keep the attribute\n{RULE}\nfn plain() {{}}");
+        let errors = check(&source, true).unwrap_err();
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+        assert!(errors.contains(":4: plain: missing"), "{errors}");
+
+        let errors = check(&format!("{MARK}\n{POST}\n{RULE}"), false).unwrap_err();
+        assert_eq!(
+            errors,
+            format!(
+                "{PATH}:3: next: already has a Verus contract; remove the boundary annotation\n{PATH}:3: next: register the production source with its scheduled Verus operation"
+            )
+        );
+        let duplicate = format!("{RULE}\n{RULE}");
+        assert_eq!(
+            check(&duplicate, true).unwrap_err(),
+            format!("{PATH}:2: ambiguous production function next")
+        );
+    }
+
+    #[test]
     fn boundary_attachment_stops_at_the_first_decisive_sibling() {
         let docs = format!("{MARK}\n/// first\n/// second\n");
         assert_eq!(check(&format!("{docs}{RULE}"), false), Ok(()));

@@ -464,6 +464,43 @@ mod native {
     }
 
     #[test]
+    fn keeps_production_bindings_and_reports_missing_edges_in_order() {
+        let mut host = paired_host();
+        let file = &mut host.map["files"][0];
+        file["verification"]["roots"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        assert!(host.check(None).unwrap().is_empty());
+        host.map["files"][0]["edges"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            host.check(Some("api")).unwrap(),
+            [
+                format!("api ({SOURCE}): missing test-execution edge to test:api-tests"),
+                format!("api ({SOURCE}): select a test plan that runs rust-contracts for api"),
+            ]
+        );
+    }
+
+    #[test]
+    fn platform_configurations_stop_at_the_first_invalid_path() {
+        let host = Host::new();
+        write(
+            host.dir.path(),
+            CONFIG,
+            &json!({
+                "schema":"chrono-git-configs/v2",
+                "platforms":{"one":{"configurations":[{"path":"first.json"},{"path":"later.json"}]}}
+            }),
+        );
+        let error = host.check(None).unwrap_err();
+        assert!(
+            error.contains("first.json") && !error.contains("later.json"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn rejects_missing_profiles_before_reading_a_project() {
         let host = Host::new();
         for (entry, reason) in [
