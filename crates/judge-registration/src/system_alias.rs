@@ -5,6 +5,49 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn parent_component<F:FnOnce()->bool>(part:&str,pop:F) -> (out:Result<bool,()>)
+    requires pop.requires(()),
+    ensures if part@!=".."@ {out==Ok(false)} else {
+        (out==Ok(true) && pop.ensures((),true)) || (out==Err(()) && pop.ensures((),false))
+    },
+{
+    if part!=".." {return Ok(false);}
+    if !pop() {return Err(());}
+    Ok(true)
+}
+
+fn expand_target<'a,S,A:FnOnce(S)->S,R:FnOnce(S)->S>(state:S,full:&'a str,tail:Option<&'a str>,reset:A,pop:R)
+    -> (out:(S,&'a str))
+    requires reset.requires((state,)),pop.requires((state,)),
+    ensures match tail {
+        Some(relative)=>out.1==relative && reset.ensures((state,),out.0),
+        None=>out.1==full && pop.ensures((state,),out.0),
+    },
+{
+    match tail {Some(relative)=>(reset(state),relative),None=>(pop(state),full)}
+}
+
+fn observe_node<T,M,F,D>(observe:bool,link:Option<T>,terminal:bool,metadata:M,read:F,mismatch:D)
+    -> (out:Result<(),String>)
+    where M:FnOnce()->Result<(bool,bool,bool),String>,F:FnOnce(T)->Result<(),String>,D:FnOnce()->String,
+    requires metadata.requires(()),forall|t:T| read.requires((t,)),mismatch.requires(()),
+    ensures if !observe {out==Ok(())} else {
+        (out.is_err() && metadata.ensures((),Err::<(bool,bool,bool),String>(out->Err_0))) ||
+        exists|row:(bool,bool,bool)| #[trigger] metadata.ensures((),Ok::<(bool,bool,bool),String>(row)) &&
+        match link {
+            Some(t) if row.0=>read.ensures((t,),out),
+            None if !row.0 && (if terminal {row.1} else {row.2})=>out==Ok(()),
+            _=>out.is_err() && mismatch.ensures((),out->Err_0),
+        }
+    },
+{
+    if !observe {return Ok(());}
+    let info=metadata()?;
+    assert(metadata.ensures((),Ok::<(bool,bool,bool),String>(info)));
+    if !system_alias_node(link.is_some(),info.0,terminal,info.1,info.2) {return Err(mismatch());}
+    match link {Some(t)=>read(t),None=>Ok(())}
+}
+
 pub fn system_alias_node(declared_link: bool, symlink: bool, terminal: bool, regular: bool, directory: bool) -> (allowed: bool)
     ensures allowed == (if declared_link { symlink } else { !symlink && (if terminal { regular } else { directory }) }),
 {
@@ -26,7 +69,7 @@ fn target_part(part: &str, relative: bool) -> (ok: bool)
     part == ".." || (part != "" && part != "." && relative)
 }
 
-fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
+pub(crate) fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
     where F: Fn(&T) -> bool,
     requires forall|i: int| 0 <= i < links.len() ==> #[trigger] check.requires((&links[i],)),
     ensures match bad {
@@ -161,6 +204,7 @@ mod native {
             Ok(alias)
         }
 
+        // verus-boundary a2f1bdb1b70611bbf553dba1af212b400ff4d2fae4b4e84f4d30adc5c85e540f Feed OS components, metadata, read_link bytes and endpoint paths to parent_component, observe_node, expand_target and endpoint.
         pub(crate) fn walk(&self, location: &str, observe: bool) -> Result<PathBuf, String> {
             if !absolute(location) {
                 return Err(format!("invalid Linux system input: {location}"));
@@ -169,30 +213,23 @@ mod native {
             let mut parts: VecDeque<_> = location[1..].split('/').collect();
             let mut links = self.links.iter().peekable();
             while let Some(part) = parts.pop_front() {
-                if part == ".." {
-                    if !path.pop() {
-                        return Err(format!("system link target goes above root: {location}"));
-                    }
+                if super::parent_component(part, || path.pop())
+                    .map_err(|()| format!("system link target goes above root: {location}"))?
+                {
                     continue;
                 }
                 path.push(part);
                 let link = links.next_if(|link| Path::new(&link.path) == path);
-                if observe {
-                    let info = fs::symlink_metadata(&path)
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                    if !super::system_alias_node(
-                        link.is_some(),
-                        info.is_symlink(),
-                        parts.is_empty(),
-                        info.is_file(),
-                        info.is_dir(),
-                    ) {
-                        return Err(format!(
-                            "system alias declaration differs from node type: {}",
-                            path.display()
-                        ));
-                    }
-                    if let Some(link) = link {
+                super::observe_node(
+                    observe,
+                    link,
+                    parts.is_empty(),
+                    || {
+                        let info = fs::symlink_metadata(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        Ok((info.is_symlink(), info.is_file(), info.is_dir()))
+                    },
+                    |link| {
                         let target =
                             fs::read_link(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                         if !super::target_matches(
@@ -201,16 +238,27 @@ mod native {
                         ) {
                             return Err(format!("system link target changed: {}", path.display()));
                         }
-                    }
-                }
+                        Ok(())
+                    },
+                    || {
+                        format!(
+                            "system alias declaration differs from node type: {}",
+                            path.display()
+                        )
+                    },
+                )?;
                 if let Some(link) = link {
-                    let target = if let Some(tail) = link.target.strip_prefix('/') {
-                        path = PathBuf::from("/");
-                        tail
-                    } else {
-                        path.pop();
-                        &link.target
-                    };
+                    let (next, target) = super::expand_target(
+                        path,
+                        &link.target,
+                        link.target.strip_prefix('/'),
+                        |_| PathBuf::from("/"),
+                        |mut p| {
+                            p.pop();
+                            p
+                        },
+                    );
+                    path = next;
                     for component in target.split('/').rev() {
                         parts.push_front(component);
                     }

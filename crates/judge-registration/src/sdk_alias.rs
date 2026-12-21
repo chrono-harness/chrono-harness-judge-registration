@@ -5,6 +5,157 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn sdk_header(portable:bool, nested:bool, platform:&str, root:bool, suffix:bool, resolved:bool, links:usize)
+    -> (ok:bool)
+    ensures ok==(!(portable && nested) && (platform@=="macos-aarch64"@ || platform@=="macos-x86_64"@)
+        && root && suffix && resolved && links>0),
+{
+    !(portable && nested) && (platform=="macos-aarch64" || platform=="macos-x86_64")
+        && root && suffix && resolved && links>0
+}
+
+fn sdk_link(path:bool,target:bool,nested:bool) -> (ok:bool)
+    ensures ok==(path && target && !nested),
+{ path && target && !nested }
+
+fn observed_root<T>(value:T,absolute:bool) -> (out:Result<T,&'static str>)
+    ensures out==if absolute {Ok(value)} else {Err("SDK observation requires an absolute SDK root")},
+{
+    if !absolute {return Err("SDK observation requires an absolute SDK root");}
+    Ok(value)
+}
+
+fn select_root<T,F:FnOnce(T)->Result<T,String>>(state:T,absolute:bool,expand:F) -> (out:Result<T,String>)
+    requires expand.requires((state,)),
+    ensures if absolute {out==Ok(state)} else {expand.ensures((state,),out)},
+{
+    if absolute {Ok(state)} else {expand(state)}
+}
+
+fn sdk_platform(platform:&str,selected:Option<&str>) -> (ok:bool)
+    ensures ok==(selected matches Some(s) && s@==platform@),
+{ selected==Some(platform) }
+
+fn walk_input(valid:bool,root:bool,within:bool) -> (ok:bool)
+    ensures ok==(valid && !root && within),
+{ valid && !root && within }
+
+fn sdk_hop(repeated:bool,terminal:bool,root:bool,sibling:Option<bool>) -> (out:Result<(),&'static str>)
+    ensures out==if repeated {Err("repeated SDK alias path")}
+        else if sibling.is_some() && !terminal && !(root && sibling.unwrap()) {Err("invalid SDK directory alias")}
+        else {Ok(())},
+{
+    if repeated {return Err("repeated SDK alias path");}
+    if let Some(sdk)=sibling {
+        if !sdk_alias_at_component(terminal,root,sdk) {return Err("invalid SDK directory alias");}
+    }
+    Ok(())
+}
+
+fn update_root<T,F:FnOnce()->T>(root:&mut T,terminal:bool,update:F)
+    requires update.requires(()),
+    ensures if terminal {*final(root)==*old(root)} else {update.ensures((),*final(root))},
+{ if !terminal {*root=update();} }
+
+fn finish_walk<T,L,U:FnOnce(L)->String,M:FnOnce()->String>(path:T,left:Option<L>,equal:bool,unused:U,mismatch:M)
+    -> (out:Result<T,String>)
+    requires forall|l:L| unused.requires((l,)),mismatch.requires(()),
+    ensures match left {
+        Some(l)=>out.is_err() && unused.ensures((l,),out->Err_0),
+        None=>if equal {out==Ok(path)} else {out.is_err() && mismatch.ensures((),out->Err_0)},
+    },
+{
+    if let Some(link)=left {return Err(unused(link));}
+    if !equal {return Err(mismatch());}
+    Ok(path)
+}
+
+fn inspect_node<T,F:FnOnce(T)->Result<(),String>,D:FnOnce(&'static str)->String>(
+    target:Option<T>,symlink:bool,terminal:bool,regular:bool,directory:bool,read:F,fail:D)
+    -> (out:Result<(),String>)
+    requires forall|t:T| read.requires((t,)),forall|s:&'static str| fail.requires((s,)),
+    ensures match target {
+        Some(t)=>if symlink {read.ensures((t,),out)}
+            else {out.is_err() && fail.ensures(("declared SDK alias is no longer a symlink",),out->Err_0)},
+        None=>if symlink {out.is_err() && fail.ensures(("undeclared SDK symlink",),out->Err_0)}
+            else if terminal && !regular {out.is_err() && fail.ensures(("SDK input is not a regular file",),out->Err_0)}
+            else if !terminal && !directory {out.is_err() && fail.ensures(("SDK path component is not a directory",),out->Err_0)}
+            else {out==Ok(())},
+    },
+{
+    if let Some(t)=target {
+        if !symlink {return Err(fail("declared SDK alias is no longer a symlink"));}
+        return read(t);
+    }
+    if symlink {return Err(fail("undeclared SDK symlink"));}
+    if terminal && !regular {return Err(fail("SDK input is not a regular file"));}
+    if !terminal && !directory {return Err(fail("SDK path component is not a directory"));}
+    Ok(())
+}
+
+fn require_sdk<T,F:FnOnce()->String>(value:T,valid:bool,error:F) -> (out:Result<T,String>)
+    requires error.requires(()),
+    ensures if valid {out==Ok(value)} else {out.is_err() && error.ensures((),out->Err_0)},
+{
+    if !valid {return Err(error());}
+    Ok(value)
+}
+
+fn cached_sdk<F:FnOnce()->Result<String,String>>(slot:&mut Option<String>,lookup:F) -> (out:Result<(),String>)
+    requires lookup.requires(()),
+    ensures if old(slot).is_some() {out==Ok(()) && *final(slot)==*old(slot)}
+        else {match out {
+            Ok(())=>final(slot).is_some() && lookup.ensures((),Ok::<String,String>(final(slot)->Some_0)),
+            Err(e)=>final(slot).is_none() && lookup.ensures((),Err::<String,String>(e)),
+        }},
+{
+    if slot.is_none() { *slot=Some(lookup()?); }
+    Ok(())
+}
+
+fn recheck_sdk<P,R:FnOnce()->Result<P,String>,M:FnOnce()->String>(
+    identity:(String,u64),v5:bool,expected:Option<&str>,recheck:R,mismatch:M)
+    -> (out:Result<(String,u64),String>)
+    requires recheck.requires(()),mismatch.requires(()),
+    ensures (out.is_err() && recheck.ensures((),Err::<P,String>(out->Err_0))) ||
+        ((exists|p:P| #[trigger] recheck.ensures((),Ok::<P,String>(p))) &&
+        if v5 || (expected matches Some(d) && d@==identity.0@) {out==Ok(identity)}
+        else {out.is_err() && mismatch.ensures((),out->Err_0)}),
+{
+    let observed=recheck()?;
+    assert(recheck.ensures((),Ok::<P,String>(observed)));
+    if !v5 && expected!=Some(identity.0.as_str()) {return Err(mismatch());}
+    Ok(identity)
+}
+
+fn selection<S:FnOnce()->String,M:FnOnce(&str)->String>(sdk:&str,suffix:bool,configured:Option<&str>,invalid:S,mismatch:M)
+    -> (out:Result<(),String>)
+    requires invalid.requires(()),forall|s:&str| mismatch.requires((s,)),
+    ensures if !suffix {out.is_err() && invalid.ensures((),out->Err_0)}
+        else {match configured {
+            Some(s) if s@!=""@ && s@!=sdk@=>out.is_err() && mismatch.ensures((s,),out->Err_0),
+            _=>out==Ok(()),
+        }},
+{
+    if !suffix {return Err(invalid());}
+    if let Some(value)=configured {
+        if value!="" && value!=sdk {return Err(mismatch(value));}
+    }
+    Ok(())
+}
+
+fn xcode_tool(macos:bool,name:&str) -> (ok:bool)
+    ensures ok==(macos && (name@=="clang"@ || name@=="ld"@)),
+{ macos && (name=="clang" || name=="ld") }
+
+fn probe_key(key:&str) -> (allowed:bool)
+    ensures allowed==(key@=="DEVELOPER_DIR"@ || key@=="SDKROOT"@),
+{ key=="DEVELOPER_DIR" || key=="SDKROOT" }
+
+fn lookup_success(status:i32,failure:bool,empty_stderr:bool) -> (ok:bool)
+    ensures ok==(status==0 && !failure && empty_stderr),
+{ status==0 && !failure && empty_stderr }
+
 /// SDK aliases can occur at the terminal file or replace the selected SDK root with a sibling SDK.
 pub fn sdk_alias_at_component(terminal: bool, selected_root: bool, sdk_sibling: bool) -> (allowed: bool)
     ensures allowed == (terminal || (selected_root && sdk_sibling)),
@@ -43,29 +194,39 @@ mod native {
         target: String,
     }
 
+    // verus-boundary b7084004ebd0e74a8a1b3d325f472641bdfdb0bf237aa556e21466c945e45682 Supply a native relative path to the existing literal spelling and component validator.
     fn normal(path: &str) -> bool {
-        schema::relative_path(path).is_ok() && path.split('/').all(|part| !matches!(part, "" | "."))
+        schema::literal_path(path).is_ok()
     }
 
+    // verus-boundary b439a2187f679e524e77510c4f95cff6d461b3972736bdd3f73db80688122a57 Strip one native root slash before validating the remaining literal path.
     fn absolute(path: &str) -> bool {
         path.strip_prefix('/').is_some_and(normal)
     }
 
     impl SdkAlias {
+        // verus-boundary 1c9cc00a7837e53674a90f8f894f68a4f9147314621022519565f6de06f152f4 Decode platform and path fields and supply link observations to sdk_header, first_bad_link and sdk_link.
         pub(crate) fn parse(value: &Value) -> Result<Self, String> {
             let alias: Self = serde_json::from_value(value.clone())
                 .map_err(|e| format!("invalid SDK alias declaration: {e}"))?;
             let portable = !alias.sdk_root.starts_with('/');
             let valid_path = if portable { normal } else { absolute };
-            if (portable && alias.sdk_root.contains('/'))
-                || !matches!(alias.platform.as_str(), "macos-aarch64" | "macos-x86_64")
-                || !valid_path(&alias.sdk_root)
-                || !alias.sdk_root.ends_with(".sdk")
-                || !valid_path(&alias.resolved)
-                || alias.links.is_empty()
-                || alias.links.iter().any(|link| {
-                    !valid_path(&link.path) || !normal(&link.target) || link.target.contains('/')
-                })
+            if !super::sdk_header(
+                portable,
+                alias.sdk_root.contains('/'),
+                &alias.platform,
+                valid_path(&alias.sdk_root),
+                alias.sdk_root.ends_with(".sdk"),
+                valid_path(&alias.resolved),
+                alias.links.len(),
+            ) || crate::system_alias::first_bad_link(&alias.links, |link| {
+                super::sdk_link(
+                    valid_path(&link.path),
+                    normal(&link.target),
+                    link.target.contains('/'),
+                )
+            })
+            .is_some()
             {
                 return Err(format!(
                     "invalid SDK alias declaration at {}",
@@ -75,37 +236,42 @@ mod native {
             Ok(alias)
         }
 
+        // verus-boundary d91dc613b2f9aed296fdcacb3f194a2a5652709dc15ae43cf0868ebabb6e4bc5 Pass the parsed declaration and native path form to observed_root.
         pub(crate) fn observation(value: &Value) -> Result<Self, String> {
             let alias = Self::parse(value)?;
-            if !absolute(&alias.sdk_root) {
-                return Err("SDK observation requires an absolute SDK root".into());
-            }
-            Ok(alias)
+            let absolute = absolute(&alias.sdk_root);
+            Ok(super::observed_root(alias, absolute)?)
         }
 
-        fn at_root(mut self, location: &str, selected: &str) -> Result<(Self, String), String> {
-            let mut location = location.to_owned();
-            if !self.sdk_root.starts_with('/') {
-                let parent = Path::new(selected)
-                    .parent()
-                    .ok_or("missing selected SDK parent")?;
-                let expand = |path: &str| parent.join(path).to_string_lossy().into_owned();
-                self.sdk_root = expand(&self.sdk_root);
-                self.resolved = expand(&self.resolved);
-                for link in &mut self.links {
-                    link.path = expand(&link.path);
-                }
-                location = expand(&location);
-            }
-            if self.sdk_root != selected {
-                return Err(format!(
+        // verus-boundary 4211a3db9d56eb8b0c91b4b9287e8d71c95b42f1471c8fa5a2d62b3ae23b039b Expand OS paths against the selected parent under select_root and require_sdk.
+        fn at_root(self, location: &str, selected: &str) -> Result<(Self, String), String> {
+            let is_absolute = self.sdk_root.starts_with('/');
+            let (alias, location) = super::select_root(
+                (self, location.to_owned()),
+                is_absolute,
+                |(mut alias, location)| {
+                    let parent = Path::new(selected)
+                        .parent()
+                        .ok_or("missing selected SDK parent")?;
+                    let expand = |path: &str| parent.join(path).to_string_lossy().into_owned();
+                    alias.sdk_root = expand(&alias.sdk_root);
+                    alias.resolved = expand(&alias.resolved);
+                    for link in &mut alias.links {
+                        link.path = expand(&link.path);
+                    }
+                    Ok((alias, expand(&location)))
+                },
+            )?;
+            super::require_sdk((), alias.sdk_root == selected, || {
+                format!(
                     "selected SDK differs: expected {}, observed {selected}",
-                    self.sdk_root
-                ));
-            }
-            Ok((self, location))
+                    alias.sdk_root
+                )
+            })?;
+            Ok((alias, location))
         }
 
+        // verus-boundary a4a0a09b2ea4ad3114237c6c9dc8ada8c33ef8b4ef749bf0689ad589246fbd03 Rebase the checked declaration and compare its serialized JSON with the supplied observation.
         pub(crate) fn matches_observation(
             declared: &Value,
             location: &str,
@@ -117,18 +283,19 @@ mod native {
             Ok(serde_json::json!(expected) == *observed)
         }
 
+        // verus-boundary 75631a2db26618d8bbbbd618a8cde74d38f09cb30cfb6504d9fe13fb7dd748dc Render native mismatch details for sdk_platform and require_sdk.
         pub(crate) fn bind_platform(&self, selected: Option<&str>) -> Result<(), String> {
-            if selected != Some(self.platform.as_str()) {
-                return Err(format!(
+            super::require_sdk((), super::sdk_platform(&self.platform, selected), || {
+                format!(
                     "SDK platform mismatch at {}: declared {}, selected {}",
                     self.sdk_root,
                     self.platform,
                     selected.unwrap_or("<none>")
-                ));
-            }
-            Ok(())
+                )
+            })
         }
 
+        // verus-boundary c76891c6e88ef0f059aa08cb9258b275280e106aa4a217ce910b42ee084b6b76 Deserialize the declaration and invoke the shared walker without filesystem observation.
         pub(crate) fn declaration(value: &Value, location: &str) -> Result<Self, String> {
             let alias = Self::parse(value)?;
             alias.walk(location, |_, _, _| Ok(()))?;
@@ -136,6 +303,7 @@ mod native {
         }
 
         // Apply only the declared sibling hops, at the selected SDK root or the terminal file.
+        // verus-boundary f4ddb843f8c4454f877c4859d8bc3518db286f028826a8ae8382c12a315b4596 Iterate native components, ordered link paths and visited set for walk_input, sdk_hop, update_root and finish_walk.
         fn walk(
             &self,
             location: &str,
@@ -148,7 +316,11 @@ mod native {
             } else {
                 normal
             };
-            if !valid_path(location) || logical == sdk_root || !logical.starts_with(&sdk_root) {
+            if !super::walk_input(
+                valid_path(location),
+                logical == sdk_root,
+                logical.starts_with(&sdk_root),
+            ) {
                 return Err(format!("SDK input outside selected SDK: {location}"));
             }
             let mut links = self.links.iter().peekable();
@@ -159,68 +331,64 @@ mod native {
                 path.push(component);
                 let terminal = components.peek().is_none();
                 loop {
-                    if visited.contains(&path) {
-                        return Err(format!("repeated SDK alias path: {}", path.display()));
-                    }
                     let link = links.next_if(|link| Path::new(&link.path) == path);
-                    if let Some(link) = link {
-                        if !super::sdk_alias_at_component(
-                            terminal,
-                            path == sdk_root,
-                            link.target.ends_with(".sdk"),
-                        ) {
-                            return Err(format!("invalid SDK directory alias: {}", path.display()));
-                        }
-                    }
+                    super::sdk_hop(
+                        visited.contains(&path),
+                        terminal,
+                        path == sdk_root,
+                        link.map(|l| l.target.ends_with(".sdk")),
+                    )
+                    .map_err(|reason| format!("{reason}: {}", path.display()))?;
                     check(&path, link.map(|link| link.target.as_str()), terminal)?;
                     let Some(link) = link else { break };
                     visited.insert(path.clone());
                     path.set_file_name(&link.target);
-                    if !terminal {
-                        sdk_root.clone_from(&path);
-                    }
+                    super::update_root(&mut sdk_root, terminal, || path.clone());
                 }
             }
-            if let Some(link) = links.next() {
-                return Err(format!("unobserved SDK alias: {}", link.path));
-            }
-            if path != Path::new(&self.resolved) {
-                return Err(format!(
-                    "SDK resolved path differs: expected {}, observed {}",
-                    self.resolved,
-                    path.display()
-                ));
-            }
+            let exact = path == Path::new(&self.resolved);
+            super::finish_walk(
+                (),
+                links.next(),
+                exact,
+                |link| format!("unobserved SDK alias: {}", link.path),
+                || {
+                    format!(
+                        "SDK resolved path differs: expected {}, observed {}",
+                        self.resolved,
+                        path.display()
+                    )
+                },
+            )?;
             Ok(path)
         }
 
+        // verus-boundary 7a362e78ea54a12e23e7e59f4fd385e5087db99b88b7cd0e634ad100589a87b7 Supply symlink metadata, read_link bytes and path diagnostics to inspect_node and require_sdk.
         fn resolve(&self, location: &str) -> Result<PathBuf, String> {
             self.walk(location, |path, target, terminal| {
                 let fail = |message: &str| format!("{}: {message}", path.display());
                 let metadata = fs::symlink_metadata(path).map_err(|e| fail(&e.to_string()))?;
-                match target {
-                    Some(target) => {
-                        if !metadata.is_symlink() {
-                            return Err(fail("declared SDK alias is no longer a symlink"));
-                        }
+                super::inspect_node(
+                    target,
+                    metadata.is_symlink(),
+                    terminal,
+                    metadata.is_file(),
+                    metadata.is_dir(),
+                    |target| {
                         let actual = fs::read_link(path).map_err(|e| fail(&e.to_string()))?;
-                        if actual.as_os_str() != std::ffi::OsStr::new(target) {
-                            return Err(fail(&format!(
-                                "SDK alias target differs: expected {target}, observed {}",
-                                actual.display()
-                            )));
-                        }
-                    }
-                    None if metadata.is_symlink() => return Err(fail("undeclared SDK symlink")),
-                    None if terminal && !metadata.is_file() => {
-                        return Err(fail("SDK input is not a regular file"));
-                    }
-                    None if !terminal && !metadata.is_dir() => {
-                        return Err(fail("SDK path component is not a directory"));
-                    }
-                    None => {}
-                }
-                Ok(())
+                        super::require_sdk(
+                            (),
+                            actual.as_os_str() == std::ffi::OsStr::new(target),
+                            || {
+                                fail(&format!(
+                                    "SDK alias target differs: expected {target}, observed {}",
+                                    actual.display()
+                                ))
+                            },
+                        )
+                    },
+                    fail,
+                )
             })
         }
     }
@@ -229,6 +397,7 @@ mod native {
     pub(crate) struct SdkLookup(Option<String>);
 
     impl SdkLookup {
+        // verus-boundary 9ccaea3c8498977eca57f5d6e0c8aff98902a832c2450f88069a8ac6443b0926 Read native file identity between alias walks, using cached_sdk and recheck_sdk for selection and digest admission.
         pub(crate) fn observe(
             &mut self,
             root: &Path,
@@ -241,43 +410,43 @@ mod native {
                 let alias = SdkAlias::parse(&input["sdk_alias"])?;
                 let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
                 alias.bind_platform(Some(&platform))?;
-                if self.0.is_none() {
-                    self.0 = Some(selected_sdk(root, config, environment)?);
-                }
+                super::cached_sdk(&mut self.0, || selected_sdk(root, config, environment))?;
                 let selected = self.0.as_deref().unwrap();
                 let (alias, location) = alias.at_root(location, selected)?;
                 let path = alias.resolve(&location)?;
                 let (digest, length) = inputs::observe_file(&path)?
                     .ok_or_else(|| format!("missing SDK input: {}", path.display()))?;
-                alias.resolve(&location)?;
-                if config["schema_version"] != 5
-                    && input["sha256"].as_str() != Some(digest.as_str())
-                {
-                    return Err(format!("SDK input digest differs: {}", path.display()));
-                }
-                Ok((serde_json::json!(alias), (digest, length)))
+                let identity = super::recheck_sdk(
+                    (digest, length),
+                    config["schema_version"] == 5,
+                    input["sha256"].as_str(),
+                    || alias.resolve(&location),
+                    || format!("SDK input digest differs: {}", path.display()),
+                )?;
+                Ok((serde_json::json!(alias), identity))
             })();
             result.map_err(|error: String| format!("E_INPUT_SDK: {location}: {error}"))
         }
     }
 
+    // verus-boundary 3c76356df98ac630811d3a3e90296325c0854f0031e1f933a9ac902d83c972ce Supply xcrun output and the optional SDKROOT environment entry to selection.
     fn selected_sdk(
         root: &Path,
         config: &Value,
         environment: &BTreeMap<String, String>,
     ) -> Result<String, String> {
         let sdk = xcrun(root, config, environment, &["--show-sdk-path"])?;
-        if !sdk.ends_with(".sdk") {
-            return Err(format!("invalid SDK lookup output: {sdk:?}"));
-        }
-        if let Some(value) = environment.get("SDKROOT") {
-            if !value.is_empty() && value != &sdk {
-                return Err(format!("SDKROOT {value:?} differs from selected SDK {sdk}"));
-            }
-        }
+        super::selection(
+            &sdk,
+            sdk.ends_with(".sdk"),
+            environment.get("SDKROOT").map(String::as_str),
+            || format!("invalid SDK lookup output: {sdk:?}"),
+            |value| format!("SDKROOT {value:?} differs from selected SDK {sdk}"),
+        )?;
         Ok(sdk)
     }
 
+    // verus-boundary d336aa1dc3841b5100c99004c6249856a477c192bdb99aff43878e32ce6cdf26 Observe platform, selected file and digest for xcode_tool and require_sdk.
     pub(crate) fn selected_tool(
         root: &Path,
         config: &Value,
@@ -285,24 +454,24 @@ mod native {
         environment: &BTreeMap<String, String>,
     ) -> Result<(PathBuf, (String, u64)), String> {
         let name = schema::string(&input["location"])?;
-        if !cfg!(target_os = "macos") || !matches!(name, "clang" | "ld") {
+        if !super::xcode_tool(cfg!(target_os = "macos"), name) {
             return Err(format!("unsupported Xcode tool or platform: {name}"));
         }
         let path = PathBuf::from(xcrun(root, config, environment, &["--find", name])?);
-        if !path.ends_with(name) {
-            return Err(format!(
-                "xcrun selected unexpected {name} path: {}",
-                path.display()
-            ));
-        }
+        super::require_sdk((), path.ends_with(name), || {
+            format!("xcrun selected unexpected {name} path: {}", path.display())
+        })?;
         let identity = inputs::observe_file(&path)?
             .ok_or_else(|| format!("missing Xcode tool: {}", path.display()))?;
-        if config["schema_version"] != 5 && input["sha256"] != identity.0 {
-            return Err(format!("Xcode tool digest differs: {}", path.display()));
-        }
+        super::require_sdk(
+            (),
+            config["schema_version"] == 5 || input["sha256"] == identity.0,
+            || format!("Xcode tool digest differs: {}", path.display()),
+        )?;
         Ok((path, identity))
     }
 
+    // verus-boundary 904a7249974a256ae3f55eac909503d1b7fa9a17610cee0e0fdb5a11735f99bf Bind the process protocol, output decoding and native limits to probe_key and lookup_success.
     fn xcrun(
         root: &Path,
         config: &Value,
@@ -313,7 +482,7 @@ mod native {
         let (digest, _) = inputs::file_identity(Path::new(XCRUN))?;
         let probe_environment = environment
             .iter()
-            .filter(|(key, _)| matches!(key.as_str(), "DEVELOPER_DIR" | "SDKROOT"))
+            .filter(|(key, _)| super::probe_key(key))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         let (timeout, limit) = schema::protocol_limits(&config["protocol"])?;
@@ -332,7 +501,11 @@ mod native {
             &digest,
             &[],
         )?;
-        if record.exit_code != 0 || record.failure.is_some() || !record.stderr.is_empty() {
+        if !super::lookup_success(
+            record.exit_code,
+            record.failure.is_some(),
+            record.stderr.is_empty(),
+        ) {
             return Err(format!(
                 "xcrun SDK lookup exited {} ({:?}): {}",
                 record.exit_code, record.failure, record.stderr
@@ -340,9 +513,9 @@ mod native {
         }
         let output = String::from_utf8(record.stdout_bytes).map_err(|error| error.to_string())?;
         let path = output.strip_suffix('\n').unwrap_or(&output);
-        if !absolute(path) {
-            return Err(format!("invalid xcrun lookup output: {output:?}"));
-        }
+        super::require_sdk((), absolute(path), || {
+            format!("invalid xcrun lookup output: {output:?}")
+        })?;
         Ok(path.to_owned())
     }
 }

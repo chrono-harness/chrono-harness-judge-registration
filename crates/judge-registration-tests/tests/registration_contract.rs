@@ -5696,6 +5696,10 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
     for bad in [
         "../Selected.sdk/usr/lib.tbd",
         "Other.sdk/usr/lib.tbd",
+        "Selected.sdk//usr/lib.tbd",
+        "Selected.sdk/./usr/lib.tbd",
+        "Selected.sdk/usr/lib.tbd/",
+        "Selected.sdk",
         "/SDKs/Selected.sdk/usr/lib.tbd",
     ] {
         let mut invalid = request.clone();
@@ -5705,6 +5709,19 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
                 .unwrap_err()
                 .contains("outside selected SDK")
         );
+    }
+    for (target, expected) in [
+        ("Selected.sdk", "repeated SDK alias path"),
+        ("Other.sdk", "unobserved SDK alias"),
+        ("Current", "invalid SDK directory alias"),
+        ("../Current.sdk", "invalid SDK alias declaration"),
+    ] {
+        let mut bad = request.clone();
+        let alias = &mut bad["documents"][support::CONFIG]["environment"]["inputs"][0]["sdk_alias"];
+        alias["links"][0]["target"] = json!(target);
+        alias["resolved"] = json!("Different.sdk/usr/missing.tbd");
+        let error = collect(&bad).unwrap_err();
+        assert!(error.contains(expected), "{target}: {error}");
     }
     if platform != "macos-aarch64" {
         assert!(collect(&request).unwrap_err().contains("platform"));
@@ -5875,6 +5892,15 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
     let collect = |q: &Value| {
         chrono_judge_registration::inputs::capture_plan_at(q.to_string().as_bytes(), &root)
     };
+    let mut above = request.clone();
+    let entry = &mut above["documents"][support::CONFIG]["environment"]["inputs"][0];
+    entry["location"] = json!("/link/bin");
+    entry["system_alias"]["links"] = json!([{"path":"/link","target":"../outside"}]);
+    assert!(
+        collect(&above)
+            .unwrap_err()
+            .contains("system link target goes above root")
+    );
     let mut bad_order = request.clone();
     bad_order["documents"][support::CONFIG]["environment"]["inputs"][0]["system_alias"]["links"]
         .as_array_mut()
