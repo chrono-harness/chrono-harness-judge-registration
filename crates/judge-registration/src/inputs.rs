@@ -521,7 +521,7 @@ struct CaptureEndpoint {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 697c1e4a92f909ce628f1a03d82c50c4615656611145f5c3282b45cf11f4a9d4 Supply validated path forms and registered tool membership to machine_location and omit_baseline_input before resolving any host paths.
+// verus-boundary 51ac58762d8063764292f108de6b2a4ace45cbf918a0ae3f5e04f66705ad502b Supply validated path forms and registered tool membership to machine_location and omit_baseline_input before resolving any host paths.
 fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<String>) {
     let cfg = r.config();
     let tools = cfg["tools"]
