@@ -409,6 +409,53 @@ fn selects_contracts(tool: &str, args: &[String], config: &str, unit: &str) -> (
     end == 2 || (end == 3 && args[2].as_str() == unit)
 }
 
+fn product_source(surface: Option<&str>, path: &str) -> (yes: bool)
+    ensures yes == ((surface matches Some(s) && s@ == "product"@) && rust_path(path@)),
+{
+    surface == Some("product") && is_rust_path(path)
+}
+
+fn rust_unit<F: FnOnce() -> bool>(language: Option<&str>, has_verus: F) -> (yes: bool)
+    requires has_verus.requires(()),
+    ensures if language matches Some(s) && s@ == "rust"@ { yes }
+        else { has_verus.ensures((), yes) },
+{
+    language == Some("rust") || has_verus()
+}
+
+fn runtime_consumer(kind: Option<&str>, target: Option<&str>, owner: &str) -> (yes: bool)
+    ensures yes == ((kind matches Some(k) && k@ == "runtime-input"@)
+        && (target matches Some(t) && t@ == owner@)),
+{
+    kind == Some("runtime-input") && target == Some(owner)
+}
+
+fn test_target<T, F: FnOnce() -> Result<T, String>>(kind: Option<&str>, read: F)
+    -> (out: Option<Result<T, String>>)
+    requires read.requires(()),
+    ensures if kind matches Some(k) && k@ == "test-execution"@ {
+        out matches Some(v) && read.ensures((), v)
+    } else { out == None },
+{
+    if kind == Some("test-execution") { Some(read()) } else { None }
+}
+
+fn source_membership(runtime: bool, rust: bool, named: bool, same_path: bool) -> (yes: bool)
+    ensures yes == (runtime || (rust && (named || same_path))),
+{
+    consumes_source(runtime, rust, named || same_path)
+}
+
+fn report_unbound<T,F: FnOnce() -> T>(mut errors: Vec<T>, bound: bool, message: F)
+    -> (out: Vec<T>)
+    requires message.requires(()),
+    ensures if bound { out@ == errors@ }
+        else { exists|e:T| #[trigger] message.ensures((), e) && out@ == errors@.push(e) },
+{
+    if !bound { errors.push(message()); }
+    errors
+}
+
 /// A source belongs to each declared runtime consumer and to its named Rust owner.
 pub fn consumes_source(runtime_edge: bool, rust_unit: bool, owns_source: bool)
     -> (yes: bool)
@@ -467,7 +514,7 @@ pub use host::{check, check_candidate};
 
 #[cfg(not(verus_keep_ghost))]
 mod host {
-    use super::{RootError, consumes_source, is_rust_path, selects_contracts};
+    use super::{RootError, selects_contracts};
     use crate::execution::{self, Method, Plan};
     use crate::inputs::checked_path;
     use crate::{registrations::read_contract_registries, schema, wire};
@@ -557,7 +604,7 @@ mod host {
     }
 
     impl Registry<'_> {
-        // verus-boundary e8db5b50af877964f8a2fe5970971b32c8b784aeeeec944f804e98186fa35b0a Read JSON, methods and file bytes for proof_operation, edge_errors, program_roots, bind_root and source_check.
+        // verus-boundary 89569011919a8213d790391d3faf37c9128af20a49159fef43a51fe232f7d667 Read JSON, methods and files for test_target, edge_errors, bind_root, source_check and report_unbound.
         fn check_unit(
             &self,
             owner: &str,
@@ -594,8 +641,9 @@ mod host {
                 let location = format!("{id} ({path})");
                 let tests: BTreeSet<_> = schema::array(&file["edges"])?
                     .iter()
-                    .filter(|e| e["kind"] == "test-execution")
-                    .map(|e| schema::string(&e["to"]))
+                    .filter_map(|e| {
+                        super::test_target(e["kind"].as_str(), || schema::string(&e["to"]))
+                    })
                     .collect::<Result<_, _>>()?;
                 let missing = super::edge_errors(
                     tests.contains(target.as_str()),
@@ -644,9 +692,9 @@ mod host {
                     errors.push(error);
                 }
             }
-            if bound.is_empty() {
-                errors.push(format!("{id}: register a production Verus root"));
-            }
+            errors = super::report_unbound(errors, !bound.is_empty(), || {
+                format!("{id}: register a production Verus root")
+            });
             for op in operations.difference(&bound) {
                 errors.push(format!("{id}: bind {op} to a production source in FILEMAP"));
             }
@@ -654,7 +702,7 @@ mod host {
         }
     }
 
-    // verus-boundary f90519ae2f4796e5c46f2c4a6046297be33ee6379eebc3af688dfc2aa6408fc2 Read project fields, edges and plan maps for production_unit, consumes_source, unit_check, single_pair and coverage_scope.
+    // verus-boundary b6f127f38abb2dc19039606a938f0586f61a393d71ab336c85de6b0d2b15cf32 Supply JSON and set membership to ordered_rows, product_source, rust_unit, runtime_consumer, source_membership, coverage_scope and report_unbound.
     fn check_view(
         root: &Path,
         config: &str,
@@ -668,13 +716,17 @@ mod host {
             plans: execution::plans(filemap)?,
             methods: execution::methods(projects)?,
         };
-        let mut sources = Vec::new();
-        for file in schema::array(&filemap["files"])? {
-            let path = schema::string(&file["path"])?;
-            if file["surface"] == "product" && is_rust_path(path) {
-                sources.push(file);
-            }
-        }
+        let sources = crate::transition::ordered_rows(
+            schema::array(&filemap["files"])?,
+            Vec::new(),
+            |file, mut sources| {
+                let path = schema::string(&file["path"])?;
+                if super::product_source(file["surface"].as_str(), path) {
+                    sources.push((file, path));
+                }
+                Ok(sources)
+            },
+        )?;
         let mut errors = Vec::new();
         let mut covered = BTreeSet::new();
         let mut found = 0;
@@ -697,23 +749,33 @@ mod host {
                 }
                 let owner = format!("{prefix}:{id}");
                 let rust_unit =
-                    unit["language"] == "rust"
-                        || registry.methods.values().flatten().any(|method| {
+                    super::rust_unit(unit["language"].as_str(), || {
+                        registry.methods.values().flatten().any(|method| {
                             super::proof_operation(&owner, &method.tool, &method.owner)
-                        });
-                let mut files = Vec::new();
-                for &file in &sources {
-                    let edges = schema::array(&file["edges"])?;
-                    let runtime = crate::inputs::first_match(edges, |e| {
-                        e["kind"] == "runtime-input" && e["to"] == owner
-                    })
-                    .is_some();
-                    let owned = file["owner"] == id || unit["path"] == file["path"];
-                    if consumes_source(runtime, rust_unit, owned) {
-                        covered.insert(schema::string(&file["path"])?);
-                        files.push(file);
-                    }
-                }
+                        })
+                    });
+                let (files, seen) = crate::transition::ordered_rows(
+                    &sources,
+                    (Vec::new(), covered),
+                    |&(file, path), (mut files, mut seen)| {
+                        let edges = schema::array(&file["edges"])?;
+                        let runtime = crate::inputs::first_match(edges, |e| {
+                            super::runtime_consumer(e["kind"].as_str(), e["to"].as_str(), &owner)
+                        })
+                        .is_some();
+                        if super::source_membership(
+                            runtime,
+                            rust_unit,
+                            file["owner"] == id,
+                            unit["path"] == path,
+                        ) {
+                            seen.insert(path);
+                            files.push(file);
+                        }
+                        Ok((files, seen))
+                    },
+                )?;
+                covered = seen;
                 let check = super::unit_check(rust_unit, files.len(), unit[pair].as_str());
                 if matches!(check, super::UnitCheck::Skip) {
                     continue;
@@ -751,14 +813,17 @@ mod host {
                 "{unit}: expected one registered production unit with Rust sources or Verus actions"
             )
         })? {
-            for file in sources {
-                let path = schema::string(&file["path"])?;
-                if !covered.contains(path) {
-                    errors.push(format!(
-                        "{path}: register the production owner or runtime-input edge to its unit"
-                    ));
-                }
-            }
+            errors = crate::transition::ordered_rows(&sources, errors, |&(_, path), errors| {
+                Ok(super::report_unbound(
+                    errors,
+                    covered.contains(path),
+                    || {
+                        format!(
+                            "{path}: register the production owner or runtime-input edge to its unit"
+                        )
+                    },
+                ))
+            })?;
         }
         Ok(errors)
     }
