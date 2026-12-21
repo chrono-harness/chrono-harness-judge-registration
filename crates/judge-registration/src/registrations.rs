@@ -51,7 +51,7 @@ fn judge_error<T, F: FnOnce() -> T, G: FnOnce() -> T>(current: bool, located: F,
     if current { located() } else { plain() }
 }
 
-fn retirement_match(kind: Option<&str>, id: Option<&str>, expected: &str, key: &str) -> (same: bool)
+pub(crate) fn retirement_match(kind: Option<&str>, id: Option<&str>, expected: &str, key: &str) -> (same: bool)
     ensures same == ((kind matches Some(k) && k@ == expected@) && (id matches Some(i) && i@ == key@)),
 { kind == Some(expected) && id == Some(key) }
 

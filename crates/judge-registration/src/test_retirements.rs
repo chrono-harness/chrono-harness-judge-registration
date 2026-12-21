@@ -77,78 +77,101 @@ struct Migration {
     originals: collection::FullManifest,
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize)]
-#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
-enum Endpoints {
-    Documents {
-        config: String,
-        base: BTreeMap<String, Value>,
-        candidate: BTreeMap<String, Value>,
+verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields))]
+enum Endpoints<D, V, R, M> {
+    Documents { config: String, base: D, candidate: D },
+    View { config: String, view: V },
+    Collection { request: R, migration: Option<M> },
+}
+
+fn read_endpoints<D, V, R, M, T, A, B, C>(
+    endpoints: Endpoints<D, V, R, M>, documents: A, view: B, collection: C,
+) -> (out: Result<(T, T, Option<String>), String>)
+    where A: FnOnce(String, D, D) -> Result<(T, T), String>,
+        B: FnOnce(String, V) -> Result<(T, T), String>,
+        C: FnOnce(R, Option<M>) -> Result<(T, T, String), String>,
+    requires match endpoints {
+        Endpoints::Documents { config, base, candidate } => documents.requires((config, base, candidate)),
+        Endpoints::View { config, view: v } => view.requires((config, v)),
+        Endpoints::Collection { request, migration } => collection.requires((request, migration)),
     },
-    View {
-        config: String,
-        view: Value,
+    ensures match endpoints {
+        Endpoints::Documents { config, base, candidate } => match out {
+            Err(e) => documents.ensures((config, base, candidate), Err(e)),
+            Ok((a, b, id)) => id.is_none() && documents.ensures((config, base, candidate), Ok((a, b))),
+        },
+        Endpoints::View { config, view: v } => match out {
+            Err(e) => view.ensures((config, v), Err(e)),
+            Ok((a, b, id)) => id.is_none() && view.ensures((config, v), Ok((a, b))),
+        },
+        Endpoints::Collection { request, migration } => match out {
+            Err(e) => collection.ensures((request, migration), Err(e)),
+            Ok((a, b, Some(id))) => collection.ensures((request, migration), Ok((a, b, id))),
+            _ => false,
+        },
     },
-    Collection {
-        request: Request,
-        migration: Option<Migration>,
-    },
+{
+    let (old, current) = match endpoints {
+        Endpoints::Documents { config, base, candidate } => documents(config, base, candidate)?,
+        Endpoints::View { config, view: v } => view(config, v)?,
+        Endpoints::Collection { request, migration } => {
+            let (a, b, id) = collection(request, migration)?;
+            return Ok((a, b, Some(id)));
+        },
+    };
+    Ok((old, current, None))
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Query {
-    endpoints: Endpoints,
+    endpoints: Endpoints<BTreeMap<String, Value>, Value, Request, Migration>,
     judge: String,
     retired_tests: Vec<String>,
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 98999a65d2a7dba4225106321fdd2713c5e5d4aa6da7f60d754eec41938320b9 Decode the endpoints, pass the retained manifest and ordered units to migration_original, and serialize the decisions keyed by test.
+// verus-boundary aca8d139b03584a6ae6321f20975cf5f385679d83471a6b441b77b409d94baa3 Decode the tagged request, supply document, view and retained collection readers to read_endpoints and serialize per-test decisions.
 pub fn query(root: &Path, input: impl Read) -> Result<Value, String> {
     let Query {
         endpoints,
         judge,
         retired_tests,
     } = serde_json::from_reader(input).map_err(|error| error.to_string())?;
-    let (old, current, request_id) = match endpoints {
-        Endpoints::Documents {
-            config,
-            base,
-            candidate,
-        } => {
-            let (old, current) =
-                crate::snapshot_queries::interpret_pair((base, candidate), &config)?;
-            (old, current, None)
-        }
-        Endpoints::View { config, view } => {
-            let (old, current) = crate::transition::load_checkout_view(root, &view, &config)?;
-            (old, current, None)
-        }
-        Endpoints::Collection { request, migration } => read_collection(
-            request.candidate.root == root,
-            matches!(request.scope, Some(crate::wire::Scope::Collect { .. })),
-            || {
-                let reports = |units: &[String]| {
-                    migration_original(
-                        migration
-                            .as_ref()
-                            .map(|m| (m.units.as_slice(), &m.originals)),
-                        units,
-                    )
-                    .cloned()
-                    .map_err(str::to_owned)
-                };
-                let (old, current, _) = InstalledGit::with_request(&request, |reader| {
-                    installed_views(&request, reader, Some(&reports))
-                })
-                .0?;
-                Ok((old, current, Some(request.request_id)))
-            },
-        )?,
-    };
+    let (old, current, request_id) = read_endpoints(
+        endpoints,
+        |config, base, candidate| {
+            crate::snapshot_queries::interpret_pair((base, candidate), &config)
+        },
+        |config, view| crate::transition::load_checkout_view(root, &view, &config),
+        |request, migration| {
+            read_collection(
+                request.candidate.root == root,
+                matches!(request.scope, Some(crate::wire::Scope::Collect { .. })),
+                || {
+                    let reports = |units: &[String]| {
+                        migration_original(
+                            migration
+                                .as_ref()
+                                .map(|m| (m.units.as_slice(), &m.originals)),
+                            units,
+                        )
+                        .cloned()
+                        .map_err(str::to_owned)
+                    };
+                    let (old, current, _) = InstalledGit::with_request(&request, |reader| {
+                        installed_views(&request, reader, Some(&reports))
+                    })
+                    .0?;
+                    Ok((old, current, request.request_id))
+                },
+            )
+        },
+    )?;
     let mut decisions = BTreeMap::new();
     for test in retired_tests {
         decisions

@@ -9,6 +9,26 @@ pub fn retired_owner(test_owner: bool, still_declared: bool) -> (removed: bool)
     ensures removed == (!test_owner && !still_declared),
 { !test_owner && !still_declared }
 
+fn owner_node(id: &[u8], prefix: &[u8]) -> (keep: bool)
+    ensures keep == super::verified_path_components::byte_prefix(id@, prefix@),
+{
+    super::verified_path_components::has_byte_prefix(id, prefix)
+}
+
+fn replacement_present<F: FnOnce(&str) -> bool>(replacement: Option<&str>, present: F)
+    -> (out: Result<(), &'static str>)
+    requires forall|name: &str| #[trigger] present.requires((name,)),
+    ensures match replacement {
+        None => out == Ok(()),
+        Some(name) => (present.ensures((name,), true) && out == Ok(())) ||
+            (present.ensures((name,), false) && (out matches Err(e)
+                && e@ == "E_RETIREMENT: replacement identity missing"@)),
+    },
+{
+    let Some(name) = replacement else { return Ok(()); };
+    replacement_exists(true, present(name))
+}
+
 pub fn replacement_exists(declared: bool, found: bool) -> (out: Result<(), &'static str>)
     ensures if declared && !found {
         out matches Err(message) && message@ == "E_RETIREMENT: replacement identity missing"@
@@ -129,7 +149,7 @@ pub fn query(root: &std::path::Path, input: impl std::io::Read) -> Result<Value,
 
 #[cfg(not(verus_keep_ghost))]
 /// Defer individual declaration errors until workflow reaches the corresponding obligation.
-// verus-boundary fb93a705d41d6cd3ca817b37fe3dc2129524b90de7be316419feb21bca6ec4dc Enumerate native registry maps, supply JSON identities to test_reports and owner_report, and serialize their independent results.
+// verus-boundary a0a260b89f8d60d0f0f51323645622447c3ff9fe9d971db6e8c73e23a2413644 Supply owner keys and current registry rows to owner_node, first_match and replacement_present and serialize the workflow reports.
 fn tested_changes(old: &Registrations, current: &Registrations) -> Value {
     let before = old.node_data();
     let after = current.node_data();
@@ -162,7 +182,7 @@ fn tested_changes(old: &Registrations, current: &Registrations) -> Value {
             |kind, prefix, collection| {
                 let definitions: Vec<_> = before
                     .iter()
-                    .filter(|(id, _)| id.starts_with(prefix))
+                    .filter(|(id, _)| owner_node(id.as_bytes(), prefix.as_bytes()))
                     .flat_map(|(_, node)| node.definitions.iter().map(|d| d.value))
                     .collect();
                 (kind, definitions, &current.projects()[collection])
@@ -177,16 +197,14 @@ fn tested_changes(old: &Registrations, current: &Registrations) -> Value {
             let id = row["id"].as_str().unwrap();
             removed_owners.extend(owner_report(
                 row.get("tests_for").is_some(),
-                rows.iter().any(|r| r["id"] == id),
+                crate::inputs::first_match(rows, |r| r["id"] == id).is_some(),
                 || {
                     let replacement = transition::retirement_declaration(current, kind, id)
                         .and_then(|decl| {
                             let replacement = decl["replacement"].as_str();
-                            replacement_exists(
-                                replacement.is_some(),
-                                replacement
-                                    .is_some_and(|name| rows.iter().any(|r| r["id"] == name)),
-                            )?;
+                            replacement_present(replacement, |name| {
+                                crate::inputs::first_match(rows, |r| r["id"] == name).is_some()
+                            })?;
                             Ok(replacement)
                         });
                     json!({"kind":kind,"id":id,"replacement":replacement})

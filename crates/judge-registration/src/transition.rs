@@ -411,6 +411,15 @@ fn fragment_kind(kind: &str) -> (out: Option<(&'static str, bool)>)
 
 enum FragmentConflict { Survives, WrongSource }
 
+fn previous_owner(origin: Option<Option<&str>>, source: &str) -> (out: Option<bool>)
+    ensures match origin {
+        None => out.is_none(),
+        Some(path) => out == Some(path matches Some(name) && name@ == source@),
+    },
+{
+    match origin { None => None, Some(path) => Some(path == Some(source)) }
+}
+
 fn fragment_owner<F: FnOnce() -> bool>(survives: bool, previous: Option<bool>, retained: F)
     -> (out: Result<(), FragmentConflict>)
     requires retained.requires(()),
@@ -471,6 +480,54 @@ fn distinct_request(duplicate: bool, requests: bool) -> (out: Result<(), &'stati
     else { Err("E_REQUIRED_TEST_REMOVED: ambiguous replacement") }
 }
 
+// A second match is enough to reject a supposedly unique declaration.
+pub(crate) fn matching_rows<T, F: Fn(&T) -> bool>(rows: &[T], matches_row: F)
+    -> (out: (Option<&T>, bool))
+    requires forall|row: &T| #[trigger] matches_row.requires((row,)),
+    ensures match out.0 {
+        None => !out.1 && forall|j: int| 0 <= j < rows.len() ==>
+            matches_row.ensures((&#[trigger] rows@[j],), false),
+        Some(row) => exists|k: int| 0 <= k < rows.len() && row == &rows@[k]
+            && matches_row.ensures((&#[trigger] rows@[k],), true)
+            && (forall|j: int| 0 <= j < k ==> matches_row.ensures((&#[trigger] rows@[j],), false))
+            && (if out.1 {
+                exists|j: int| k < j < rows.len() && matches_row.ensures((&#[trigger] rows@[j],), true)
+            } else {
+                forall|j: int| k < j < rows.len() ==> matches_row.ensures((&#[trigger] rows@[j],), false)
+            }),
+    },
+{
+    let mut first: Option<usize> = None;
+    for i in 0..rows.len()
+        invariant
+            forall|row: &T| #[trigger] matches_row.requires((row,)),
+            first matches Some(k) ==> k < i,
+            forall|j: int| 0 <= j < i ==> matches_row.ensures((&#[trigger] rows@[j],), first == Some(j as usize)),
+    {
+        if matches_row(&rows[i]) {
+            if let Some(k) = first {
+                assert(matches_row.ensures((&rows@[k as int],), true));
+                assert(exists|j: int| k < j < rows.len() && matches_row.ensures((&#[trigger] rows@[j],), true));
+                return (Some(&rows[k]), true);
+            }
+            first = Some(i);
+        }
+    }
+    match first {
+        None => (None, false),
+        Some(k) => {
+            assert(matches_row.ensures((&rows@[k as int],), true));
+            (Some(&rows[k]), false)
+        },
+    }
+}
+
+fn unique_match<T>(result: (Option<T>, bool)) -> (row: Option<T>)
+    ensures row == if result.1 { None } else { result.0 },
+{
+    if result.1 { None } else { result.0 }
+}
+
 fn only_row<T>(rows: &[T]) -> (out: Option<&T>)
     ensures if rows.len() == 1 { out == Some(&rows@[0]) } else { out == None::<&T> },
 {
@@ -478,13 +535,21 @@ fn only_row<T>(rows: &[T]) -> (out: Option<&T>)
     Some(&rows[0])
 }
 
-fn repaired<F: FnOnce() -> bool>(same_definitions: bool, unique: bool, node: &str, to: &str, mapped: F)
-    -> (ok: bool)
-    requires mapped.requires(()),
-    ensures if !same_definitions || !unique { !ok }
-        else if node@ == to@ { ok } else { mapped.ensures((), ok) },
+fn repair_target<U: FnOnce(&str) -> bool, M: FnOnce(&str) -> bool>(
+    same: bool, node: &str, target: Option<&str>, unique: U, mapped: M,
+) -> (ok: bool)
+    requires forall|name: &str| #[trigger] unique.requires((name,)),
+        forall|name: &str| #[trigger] mapped.requires((name,)),
+    ensures match target {
+        None => !ok,
+        Some(to) => exists|valid: bool| #[trigger] unique.ensures((to,), valid) &&
+            (if !same || !valid { !ok } else if node@ == to@ { ok } else { mapped.ensures((to,), ok) }),
+    },
 {
-    same_definitions && unique && (node == to || mapped())
+    let Some(to) = target else { return false; };
+    let valid = unique(to);
+    assert(unique.ensures((to,), valid));
+    same && valid && (node == to || mapped(to))
 }
 
 fn removed_test<T>(old: Option<T>, test: bool, survives: bool) -> (out: Option<T>)
@@ -528,15 +593,23 @@ fn owner_identity<'a>(owner: Option<&'a str>, id: Option<&str>, defining: &str)
     Ok(value)
 }
 
+fn previous_pair(producer: bool, paired: bool) -> (found: bool)
+    ensures found == (producer && paired),
+{ producer && paired }
+
+fn pair_survives(producer: bool, test: bool) -> (found: bool)
+    ensures found == (producer || test),
+{ producer || test }
+
 fn joint_pair<S: FnOnce() -> bool, D: FnOnce() -> Result<bool, String>>(
-    originals: usize, survives: S, declaration: D,
+    unique: bool, survives: S, declaration: D,
 ) -> (out: Result<bool, String>)
     requires survives.requires(()), declaration.requires(()),
-    ensures if originals != 1 { out == Ok(false) }
+    ensures if !unique { out == Ok(false) }
         else { (survives.ensures((), true) && out == Ok(false)) ||
             (survives.ensures((), false) && declaration.ensures((), out)) },
 {
-    if originals != 1 || survives() { return Ok(false); }
+    if !unique || survives() { return Ok(false); }
     declaration()
 }
 
@@ -693,6 +766,14 @@ fn keep_document(path: &str, effective: &str, projects: &str, judges: &str) -> (
     ensures yes == (path@ == effective@ || path@ == projects@ || path@ == judges@),
 {
     path == effective || path == projects || path == judges
+}
+
+fn fold_shared<T, K, F: FnOnce(T, Vec<K>) -> T>(view: T, paths: Vec<K>, fold: F) -> (out: T)
+    requires fold.requires((view, paths)),
+    ensures if paths.len() == 0 { out == view } else { fold.ensures((view, paths), out) },
+{
+    if paths.is_empty() { return view; }
+    fold(view, paths)
 }
 
 fn shared_path<'a>(path: &'a str, identical: bool) -> (out: Option<&'a str>)
@@ -985,8 +1066,8 @@ fn config_binding_selected(
     )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d69529cd3c0111ff9befb819850ae22ce48e681e9e2d442244a22904c032f1db Use native JSON document equality and map removal for the keys admitted by shareable and shared_path.
-pub(crate) fn shared_base_documents(mut view: Value) -> Value {
+// verus-boundary 1da0efe52edb317455feeeefdd30ce8ecedd81ff7e4015c8c2e1e8d96ba927f8 Supply equal JSON document paths to shared_path and fold_shared and update the base map and shared field together.
+pub(crate) fn shared_base_documents(view: Value) -> Value {
     if !shareable(
         view["schema"] == "chrono-registration-view/v2",
         !view["conversion"].is_null(),
@@ -1002,7 +1083,7 @@ pub(crate) fn shared_base_documents(mut view: Value) -> Value {
         })
         .map(str::to_owned)
         .collect();
-    if !shared.is_empty() {
+    fold_shared(view, shared, |mut view, shared| {
         let base = view["base"]
             .as_object_mut()
             .expect("registered base documents");
@@ -1010,8 +1091,8 @@ pub(crate) fn shared_base_documents(mut view: Value) -> Value {
             base.remove(path);
         }
         view["base_from_candidate"] = value!(shared);
-    }
-    view
+        view
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -2073,16 +2154,15 @@ pub fn replacements(r: &Registrations) -> Result<BTreeMap<String, String>, Strin
     Ok(out)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f2f325090e929730430e9c8160cb897bf36907fb786ad93dfcf514a89d4db1c2 Obtain repair rows, definition sets and replacement lookups for only_row and repaired.
+// verus-boundary 0c08d0091e70759e753d6cab49abd639a9b7f7e2ea36d36b8bbe362c840256db Flatten historical profile records for matching_rows, compare native definition sets and supply node and mapping lookups to repair_target.
 pub fn ambiguity_repaired(r: &Registrations, node: &str, definitions: &[String]) -> bool {
     let repairs: Vec<_> = r.workflow()["historical_profiles"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|p| p["ambiguities"].as_array().into_iter().flatten())
-        .filter(|p| p["node"] == node)
         .collect();
-    let Some(&repair) = only_row(&repairs) else {
+    let Some(&repair) = unique_match(matching_rows(&repairs, |p| p["node"] == node)) else {
         return false;
     };
     let declared: BTreeSet<_> = repair["definitions"]
@@ -2092,15 +2172,12 @@ pub fn ambiguity_repaired(r: &Registrations, node: &str, definitions: &[String])
         .filter_map(Value::as_str)
         .collect();
     let actual: BTreeSet<_> = definitions.iter().map(String::as_str).collect();
-    let Some(to) = repair["replacement"].as_str() else {
-        return false;
-    };
-    repaired(
+    repair_target(
         declared == actual,
-        r.node_data().get(to).is_some_and(|n| n.unique().is_some()),
         node,
-        to,
-        || {
+        repair["replacement"].as_str(),
+        |to| r.node_data().get(to).is_some_and(|n| n.unique().is_some()),
+        |to| {
             replacements(r)
                 .ok()
                 .is_some_and(|m| m.get(node).is_some_and(|v| v == to))
@@ -2124,27 +2201,23 @@ pub fn retirement_requests(r: &Registrations) -> Result<BTreeMap<String, Option<
     Ok(out)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f9f0c243dd58a4b7b7041230bf716a825fc266a890a706dcfeeeee79b5ae3743 Filter native workflow rows by kind and identity and require only_row before returning the declaration.
+// verus-boundary 4bed999cd137d3657fd64a3e0dfec84e9f4eff4bb8db9ccba24ec0810d6455d8 Read retirement kinds and identifiers for retirement_match and return the unique matching_rows result or the located error.
 pub fn retirement_declaration<'a>(
     r: &'a Registrations,
     kind: &str,
     id: &str,
 ) -> Result<&'a Value, String> {
-    let rows: Vec<_> = r.workflow()["retirements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["kind"] == kind && row["id"] == id)
-        .collect();
-    only_row(&rows)
-        .copied()
-        .ok_or_else(|| format!("E_RETIREMENT: missing/ambiguous {kind}:{id}"))
+    let rows = r.workflow()["retirements"].as_array().unwrap();
+    unique_match(matching_rows(rows, |row| {
+        crate::registrations::retirement_match(row["kind"].as_str(), row["id"].as_str(), kind, id)
+    }))
+    .ok_or_else(|| format!("E_RETIREMENT: missing/ambiguous {kind}:{id}"))
 }
 
 #[cfg(not(verus_keep_ghost))]
 /// Validate the registration structure of a removed test, never its execution.
 /// Callers must retain its old costs and require a replacement's actual success.
-// verus-boundary 7418a5d0343e0907396b47a059a211b8691cd97b136d3d174fc1126209c1f59b Supply node and producer maps to removed_test, decide_retirement, check_definitions, owner_identity and joint_pair, formatting native identifiers in errors.
+// verus-boundary 8ac037bee0361e23e0134164582d63ff3a817eb710f3b58c5ef4932ac90c887c Read retained owner fields and pass candidate and baseline rows to previous_pair, pair_survives, matching_rows and joint_pair.
 pub fn validate_test_retirement(
     a: &Registrations,
     b: &Registrations,
@@ -2180,15 +2253,12 @@ pub fn validate_test_retirement(
                         OwnerError::Missing => "E_RETIREMENT: retired test has no producer".to_string(),
                         OwnerError::Mismatch => format!("E_RETIREMENT: defining owner identity/value mismatch: {node}"),
                     })?;
-                let originals: Vec<_> = a.projects()[collection]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|p| p["id"] == owner && p[pair] == defining_id)
-                    .collect();
-                let joint = joint_pair(originals.len(),
-                    || b.projects()[collection].as_array().unwrap().iter()
-                        .any(|p| p["id"] == owner || p["id"] == defining_id),
+                let originals = matching_rows(a.projects()[collection].as_array().unwrap(), |p| {
+                    previous_pair(p["id"] == owner, p[pair] == defining_id)
+                });
+                let joint = joint_pair(unique_match(originals).is_some(),
+                    || crate::inputs::first_match(b.projects()[collection].as_array().unwrap(),
+                        |p| pair_survives(p["id"] == owner, p["id"] == defining_id)).is_some(),
                     || Ok(retirement_declaration(b, kind, owner).map_err(|_| {
                         format!("E_REQUIRED_TEST_REMOVED: missing/ambiguous {kind}:{owner} for {node}")
                     })?["replacement"].is_null()))?;
@@ -2235,7 +2305,7 @@ pub fn downstream_validator(r: &Registrations, id: &str) -> bool {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4bfc4f8fafeafd3f3389c8bedc28e6949be3a32cd4bcf2d1cf2577e989170d34 Read fixed origin pointers and declaration equality and report fragment_kind and fragment_owner conflicts at the original source.
+// verus-boundary 96279d10a00cad45461a32a32badd9fc2e384233b6ef3b4f175622fe1bd067fa Split registered origin pointers for previous_owner and supply candidate presence and retained declaration equality to fragment_owner.
 pub(crate) fn validate_fragment_retirements(
     old: &Registrations,
     current: &Registrations,
@@ -2245,11 +2315,12 @@ pub(crate) fn validate_fragment_retirements(
         let (section, test) = fragment_kind(kind)
             .ok_or_else(|| format!("invalid fragment retirement {kind}:{id}"))?;
         let key = (section.to_owned(), target_name(id, !test));
-        let previous = old.fragment_definitions.get(&key).map(|origin| {
-            origin
-                .rsplit_once("#/")
-                .is_some_and(|(path, _)| path == source)
-        });
+        let previous = previous_owner(
+            old.fragment_definitions
+                .get(&key)
+                .map(|origin| origin.rsplit_once("#/").map(|(path, _)| path)),
+            source,
+        );
         fragment_owner(
             current.fragment_definitions.contains_key(&key),
             previous,
