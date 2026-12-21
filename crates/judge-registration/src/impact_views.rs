@@ -129,6 +129,75 @@ fn finish_endpoints<T, F, E>(projection: Result<T, E>, facts: Result<Result<Opti
     Ok((projection?, closed?))
 }
 
+fn selected<T>(enabled: bool, value: T) -> (out: Option<T>)
+    ensures out == if enabled { Some(value) } else { None },
+{
+    if enabled { Some(value) } else { None }
+}
+
+fn ordered_pair<T, E, L, R>(left: L, right: R) -> (out: Result<(T, T), E>)
+    where L: FnOnce() -> Result<T, E>, R: FnOnce() -> Result<T, E>,
+    requires left.requires(()), right.requires(()),
+    ensures match out {
+        Ok((a,b)) => left.ensures((), Ok(a)) && right.ensures((), Ok(b)),
+        Err(e) => left.ensures((), Err(e))
+            || ((exists|a: T| left.ensures((), Ok(a))) && right.ensures((), Err(e))),
+    },
+{
+    let a = left()?;
+    let b = right()?;
+    Ok((a,b))
+}
+
+fn endpoint_facts<R, T, E, F>(reader: Option<Result<R, E>>, close: F)
+    -> (out: Result<Result<Option<T>, E>, E>)
+    where F: FnOnce(R) -> Result<T, E>,
+    requires forall|r: R| close.requires((r,)),
+    ensures match reader {
+        None => out == Ok(Ok(None)),
+        Some(Err(e)) => out == Err(e),
+        Some(Ok(r)) => match out {
+            Ok(Ok(Some(t))) => close.ensures((r,), Ok(t)),
+            Ok(Err(e)) => close.ensures((r,), Err(e)),
+            _ => false,
+        },
+    },
+{
+    match reader {
+        Some(Err(e)) => Err(e),
+        other => Ok(request_facts(other, close)),
+    }
+}
+
+fn claim_table<V, P, T, E, D, B>(raw: Option<V>, empty: T, decode: D, build: B)
+    -> (out: Result<T,E>)
+    where D: FnOnce(V) -> Result<P,E>, B: FnOnce(P) -> T,
+    requires forall|v: V| decode.requires((v,)),
+        forall|p: P| build.requires((p,)),
+    ensures match raw {
+        None => out == Ok(empty),
+        Some(v) => match out {
+            Err(e) => decode.ensures((v,), Err(e)),
+            Ok(t) => exists|p: P| decode.ensures((v,), Ok(p)) && build.ensures((p,),t),
+        },
+    },
+{
+    match raw {
+        Some(v) => Ok(build(decode(v)?)),
+        None => Ok(empty),
+    }
+}
+
+fn include_claim<'a>(operation: &str, other: &'a str, conflicts: impl FnOnce() -> bool)
+    -> (out: Option<&'a str>)
+    requires conflicts.requires(()),
+    ensures if operation@ == other@ { out == Some(other) }
+        else { (out == Some(other) && conflicts.ensures((), true))
+            || (out.is_none() && conflicts.ensures((), false)) },
+{
+    if related_claim(operation, other, conflicts) { Some(other) } else { None }
+}
+
 fn related_claim(operation: &str, other: &str, conflicts: impl FnOnce() -> bool) -> (related: bool)
     requires conflicts.requires(()),
     ensures if operation@ == other@ { related } else { conflicts.ensures((), related) },
@@ -330,56 +399,61 @@ pub(crate) fn selected_snapshot(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d5da5f6c2fca14457bde5fb7be36452a33be386cfb7d66774bfa27ff4210d37c Serialize registry nodes and ordered aliases, using related_claim for each scheduling edge.
+// verus-boundary 0ecf2cbc3f8d2a1ee9e92545ba4fd79a1f5061272df4a394b5686628b96a05a4 Observe native bindings, schedule bytes and file origins. Project owner aliases in visit_rows order and filter claim_table entries with include_claim.
 fn endpoint(registry: &Registrations) -> Result<Value, String> {
     let nodes = registry.node_data();
-    let mut aliases = BTreeMap::<String, BTreeSet<String>>::new();
-    for (test, bindings) in crate::execution::test_bindings(registry.projects())? {
-        for binding in bindings {
-            aliases
-                .entry(binding.owner)
-                .or_default()
-                .insert(test.clone());
-        }
-    }
-    let conflicts = registry
-        .filemap()
-        .get("execution_scheduling")
-        .map(|value| serde_json::from_value::<Scheduling>(value.clone()))
-        .transpose()
-        .map_err(|error| error.to_string())?
-        .map(|policy| {
-            policy
-                .claims
-                .keys()
-                .map(|operation| {
-                    let related: Vec<_> = policy
-                        .claims
-                        .keys()
-                        .filter(|other| {
-                            related_claim(operation, other, || policy.conflicts(operation, other))
-                        })
-                        .cloned()
-                        .collect();
-                    (operation.clone(), related)
-                })
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
-    let mut endpoint = json!({
+    let bindings = crate::execution::test_bindings(registry.projects())?;
+    let aliases = super::visit_rows(
+        &bindings.iter().collect::<Vec<_>>(),
+        BTreeMap::<String, BTreeSet<String>>::new(),
+        |aliases, _, &(test, owners)| {
+            super::visit_rows(owners, aliases, |mut aliases, _, binding| {
+                aliases
+                    .entry(binding.owner.clone())
+                    .or_default()
+                    .insert(test.clone());
+                aliases
+            })
+        },
+    );
+    let conflicts = claim_table(
+        registry.filemap().get("execution_scheduling"),
+        BTreeMap::new(),
+        |value| serde_json::from_value::<Scheduling>(value.clone()).map_err(|e| e.to_string()),
+        |policy| {
+            let claims = policy.claims.keys().collect::<Vec<_>>();
+            super::visit_rows(&claims, BTreeMap::new(), |mut table, _, &operation| {
+                let related = super::visit_rows(&claims, Vec::new(), |related, _, &other| {
+                    let key =
+                        include_claim(operation, other, || policy.conflicts(operation, other));
+                    super::write_optional(related, key, |mut related, key| {
+                        related.push(key.to_owned());
+                        related
+                    })
+                });
+                table.insert(operation.clone(), related);
+                table
+            })
+        },
+    )?;
+    let endpoint = json!({
         "config":registry.config(), "effective_config_path":registry.effective_config_path(),
         "filemap":registry.filemap(), "projects":registry.projects(), "judges":registry.judges(),
         "workflow":registry.workflow(), "original_schemas":registry.original_schemas(),
         "nodes":nodes, "active_test_aliases":aliases, "claim_conflicts":conflicts,
     });
-    if !registry.file_origins.is_empty() {
-        endpoint["file_origins"] = json!(registry.file_origins);
-    }
-    Ok(endpoint)
+    Ok(super::apply_if(
+        endpoint,
+        !registry.file_origins.is_empty(),
+        |mut endpoint| {
+            endpoint["file_origins"] = json!(registry.file_origins);
+            endpoint
+        },
+    ))
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c63603fd7afca3ab88e50efd3d954d3fdc23388d341bf84b29c193dacb7c3b92 Iterate original definitions through repaired_node and encode both endpoints with their repaired identifiers.
+// verus-boundary 3729ed90a7c796a224282eb94ff212b7b5f8091b084bbf13d1b3302d7ad871cf Iterate original definitions through repaired_node and serialize the ordered_pair with its repaired identifiers.
 fn pair(old: &Registrations, current: &Registrations) -> Result<Value, String> {
     let repaired: BTreeSet<_> = old
         .node_data()
@@ -393,7 +467,8 @@ fn pair(old: &Registrations, current: &Registrations) -> Result<Value, String> {
             .then_some(id)
         })
         .collect();
-    Ok(json!({"base":endpoint(old)?, "candidate":endpoint(current)?, "repaired":repaired}))
+    let (base, candidate) = ordered_pair(|| endpoint(old), || endpoint(current))?;
+    Ok(json!({"base":base, "candidate":candidate, "repaired":repaired}))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -483,14 +558,13 @@ pub(crate) fn projects(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4995950be45e8b354bef8cc8dd3826af719dfe034097a9c7dadc0f048b347e31 Provide registry, Git and JSON operations to dispatch, choose, finish_endpoints, request_scope, migration_source, render, publish and request_facts.
+// verus-boundary 042404aac85aa6e65031fb2a7e7da2541aa29ed7fc710911f2541d0ce1b666e7 Supply registry, Git and JSON operations to dispatch, ordered_pair, choose, endpoint_facts, finish_endpoints, request_scope, migration_source, render, publish and request_facts.
 fn project(root: &Path, query: Query) -> Result<Value, String> {
     dispatch(
         query.operation,
         query.originals,
         |originals, config, base, candidate, scheduling| {
-            facts::full_oid(&base)?;
-            facts::full_oid(&candidate)?;
+            ordered_pair(|| facts::full_oid(&base), || facts::full_oid(&candidate))?;
             let (before, after) = interpret_pair(originals, &config)?;
             let (before, after) = (before.values, after.values);
             let installed = std::cell::OnceCell::new();
@@ -516,30 +590,35 @@ fn project(root: &Path, query: Query) -> Result<Value, String> {
                     Ok((old, current))
                 },
                 |(before, after)| {
-                    let old = Registrations::load_selected(&before, &config, None, || {
-                        get_reader()?.tree_modes("base")
-                    })?;
-                    let current = Registrations::load_selected(&after, &config, None, || {
-                        get_reader()?.tree_modes("candidate")
-                    })?;
+                    let (old, current) = ordered_pair(
+                        || {
+                            Registrations::load_selected(&before, &config, None, || {
+                                get_reader()?.tree_modes("base")
+                            })
+                        },
+                        || {
+                            Registrations::load_selected(&after, &config, None, || {
+                                get_reader()?.tree_modes("candidate")
+                            })
+                        },
+                    )?;
                     old.validate_reservation_delta(&current, || {
                         get_reader()?.query(json!({"op":"delta"}))
                     })?;
                     Ok((old, current))
                 },
             );
-            let facts = installed.into_inner().transpose().map(|reader| {
-                reader
-                    .map(crate::historical_git::InstalledGit::finish)
-                    .transpose()
-            });
+            let facts = endpoint_facts(
+                installed.into_inner(),
+                crate::historical_git::InstalledGit::finish,
+            );
             let ((old, current), facts) = finish_endpoints(result, facts)?;
             let mut reply = pair(&old, &current)?;
             reply["commits"] = json!([base, candidate]);
-            if let Some(facts) = facts {
+            Ok(super::write_optional(reply, facts, |mut reply, facts| {
                 reply["git_facts"] = facts;
-            }
-            Ok(reply)
+                reply
+            }))
         },
         |originals, request, migration, route| {
             request.validate()?;
@@ -563,9 +642,14 @@ fn project(root: &Path, query: Query) -> Result<Value, String> {
                 migration_source(ci_collection, units, supplied)
                     .cloned()
                     .map_err(|request_units| {
-                        if request_units {
-                            needed.replace(Some(units.to_vec()));
-                        }
+                        super::write_optional(
+                            &needed,
+                            selected(request_units, units),
+                            |needed, units| {
+                                needed.replace(Some(units.to_vec()));
+                                needed
+                            },
+                        );
                         "missing original migration inputs for the selected units".to_owned()
                     })
             };
@@ -575,7 +659,7 @@ fn project(root: &Path, query: Query) -> Result<Value, String> {
                     &request,
                     before,
                     after,
-                    collection.then_some(&load),
+                    selected(collection, &load),
                     get_reader,
                     !ci_collection,
                 )?;
@@ -590,11 +674,11 @@ fn project(root: &Path, query: Query) -> Result<Value, String> {
                     |view| crate::workflow_views::project(&request, &old, &current, view),
                     |view| {
                         let inputs = crate::inputs::validate(&request, &old, &current)?;
-                        let mut out = with_environments(&old, &current, &inputs)?;
-                        if let Some(view) = view {
+                        let out = with_environments(&old, &current, &inputs)?;
+                        Ok(super::write_optional(out, view, |mut out, view| {
                             out["registration_view"] = view;
-                        }
-                        Ok(out)
+                            out
+                        }))
                     },
                 )
             };
@@ -608,13 +692,14 @@ fn project(root: &Path, query: Query) -> Result<Value, String> {
             );
             reply["request_id"] = json!(request.request_id);
             reply["commits"] = json!([request.base.commit, request.candidate.commit]);
-            if let Some(facts) = request_facts(
+            let facts = request_facts(
                 installed.into_inner(),
                 crate::historical_git::InstalledGit::finish,
-            )? {
+            )?;
+            Ok(super::write_optional(reply, facts, |mut reply, facts| {
                 reply["git_facts"] = facts;
-            }
-            Ok(reply)
+                reply
+            }))
         },
     )
 }
