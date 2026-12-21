@@ -676,16 +676,17 @@ mod native {
         )
     }
 
-    // verus-boundary 32908baae24cf019b4841a6c34f0914bc69c9122d2be1a53851a9ad2e813d38a Read Tree-sitter named children and token facts through first_selected and selected_child.
+    // verus-boundary 6a8b7b01d0a70b02842b1a73eb470c645be961d579e016c0470948c858c29ca8 Read Tree-sitter named children and token facts through first_selected and selected_child.
     fn native_postcondition(node: Node<'_>, source: &str) -> bool {
-        super::first_selected(node.named_child_count(), |i| {
-            let q = node.named_child(i)?;
+        super::first_selected(node.child_count(), |i| {
+            let q = node.child(i).filter(|n| n.is_named())?;
             super::selected_child(q.kind(), super::Part::Qualifier, || {
-                super::first_selected(q.named_child_count(), |j| {
-                    let clause = q.named_child(j)?;
+                super::first_selected(q.child_count(), |j| {
+                    let clause = q.child(j).filter(|n| n.is_named())?;
                     super::selected_child(clause.kind(), super::Part::Ensures, || {
-                        super::first_selected(clause.named_child_count(), |k| {
-                            substantive(clause.named_child(k)?, source).then_some(())
+                        super::first_selected(clause.child_count(), |k| {
+                            substantive(clause.child(k).filter(|n| n.is_named())?, source)
+                                .then_some(())
                         })
                         .is_some()
                     })
@@ -696,10 +697,10 @@ mod native {
         .is_some()
     }
 
-    // verus-boundary aea6a53a1c5b8ac381bf19decd4a32ba10a723a8bc6d6b027e20a6512ddd501e Read native function mode tokens through first_selected, selected_child and ghost_mode.
+    // verus-boundary 3963d9f76cc16bc1f5d2c58e7c32f1a0ce9cc3334c4822c27da00b89f8c7e639 Read native function mode tokens through first_selected, selected_child and ghost_mode.
     fn ghost_function(node: Node<'_>, source: &str) -> bool {
-        super::first_selected(node.named_child_count(), |i| {
-            let mode = node.named_child(i)?;
+        super::first_selected(node.child_count(), |i| {
+            let mode = node.child(i).filter(|n| n.is_named())?;
             super::selected_child(mode.kind(), super::Part::Mode, || {
                 let mut ghost = false;
                 tokens(mode, source, &mut |t| ghost |= super::ghost_mode(t));
