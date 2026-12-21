@@ -215,36 +215,101 @@ fn token_action(kind: &str, children: u32, literal: bool) -> (out: TokenAction)
     else { TokenAction::Descend }
 }
 
-fn configured_spec<T>(name: &str, args: Option<(&str, &str, &str, &str, T)>) -> (out: Option<T>)
-    ensures out == match args {
-        Some((g, c, s, k, value)) => if name@ == "cfg_attr"@ && g@ == "verus_keep_ghost"@
-            && c@ == ","@ && s@ == "verus_spec"@ && k@ == "token_tree"@ { Some(value) } else { None },
-        None => None,
+// A parser child can contribute a result or be skipped. Never inspect past a decision.
+fn first_selected<T, F: Fn(u32) -> Option<T>>(count: u32, select: F) -> (out: Option<T>)
+    requires forall|i:u32| i < count ==> #[trigger] select.requires((i,)),
+    ensures match out {
+        None => forall|i:u32| i < count ==> #[trigger] select.ensures((i,), None),
+        Some(_) => exists|i:u32| i < count && #[trigger] select.ensures((i,), out)
+            && forall|j:u32| j < i ==> #[trigger] select.ensures((j,), None),
     },
 {
-    if name != "cfg_attr" { return None; }
-    let (guard, comma, spec_name, kind, node) = args?;
-    if spec_arguments(guard, comma, spec_name, kind) { Some(node) } else { None }
+    for i in 0..count
+        invariant
+            forall|j:u32| j < count ==> #[trigger] select.requires((j,)),
+            forall|j:u32| j < i ==> #[trigger] select.ensures((j,), None),
+    {
+        let choice = select(i);
+        assert(select.ensures((i,), choice));
+        if choice.is_some() { return choice; }
+    }
+    None
 }
 
-enum Clause { Before, Ensures, Accept, Reject }
-
-fn clause_step<F: FnOnce() -> bool>(scanning: bool, word: &str, previous: Option<&str>, content: F)
-    -> (out: Clause)
-    requires content.requires(()),
-    ensures if !scanning {
-        out == if word@ == "ensures"@ && match previous {
-            None => true, Some(p) => p@ == "=>"@ || p@ == ","@,
-        } { Clause::Ensures } else { Clause::Before }
-    } else if word@ == "decreases"@ || word@ == "opens_invariants"@ ||
-        word@ == "no_unwind"@ || word@ == "returns"@ { out == Clause::Reject }
-    else { (content.ensures((), true) && out == Clause::Accept)
-        || (content.ensures((), false) && out == Clause::Ensures) },
+fn configured_spec<'a, T, F>(name: &str, args: &'a [T], matches_spec: F) -> (out: Option<&'a T>)
+    where F: FnOnce(&T, &T, &T, &T) -> bool,
+    requires args.len() == 4 ==> matches_spec.requires((&args[0], &args[1], &args[2], &args[3])),
+    ensures if name@ == "cfg_attr"@ && args.len() == 4 {
+        exists|ok:bool| #[trigger] matches_spec.ensures((&args[0], &args[1], &args[2], &args[3]), ok)
+            && out == if ok { Some(&args[3]) } else { None }
+    } else { out.is_none() },
 {
-    if !scanning {
-        if begins_ensures(word, previous) { Clause::Ensures } else { Clause::Before }
-    } else if next_clause(word) { Clause::Reject }
-    else if content() { Clause::Accept } else { Clause::Ensures }
+    if name != "cfg_attr" || args.len() != 4 { return None; }
+    let ok = matches_spec(&args[0], &args[1], &args[2], &args[3]);
+    if ok { Some(&args[3]) } else { None }
+}
+
+fn sole_argument<'a, T>(args: &'a [T]) -> (out: Option<&'a T>)
+    ensures out == if args.len() == 1 { Some(&args[0]) } else { None },
+{
+    if args.len() == 1 { Some(&args[0]) } else { None }
+}
+
+#[verifier::prophetic]
+spec fn starts_at<T, F: Fn(Option<&T>, &T) -> bool>(args: &[T], start: F, i: int, yes: bool) -> bool {
+    start.ensures((if i == 0 { None } else { Some(&args[i-1]) }, &args[i]), yes)
+}
+
+// The first delimiter opens the scan. The first decisive token after it wins.
+fn after_delimiter<T, F, G>(args: &[T], start: F, decide: G) -> (yes: bool)
+    where F: Fn(Option<&T>, &T) -> bool, G: Fn(&T) -> Option<bool>,
+    requires
+        forall|p:Option<&T>, n:&T| #[trigger] start.requires((p,n)),
+        forall|n:&T| #[trigger] decide.requires((n,)),
+    ensures
+        (!yes && forall|j:int| 0 <= j < args.len() ==> #[trigger] starts_at(args,start,j,false))
+        || exists|i:int| 0 <= i < args.len() && #[trigger] starts_at(args,start,i,true)
+            && (forall|j:int| 0 <= j < i ==> #[trigger] starts_at(args,start,j,false))
+            && ((!yes && forall|j:int| i < j < args.len() ==> #[trigger] decide.ensures((&args[j],), None))
+                || exists|k:int| i < k < args.len() && #[trigger] decide.ensures((&args[k],), Some(yes))
+                    && forall|j:int| i < j < k ==> #[trigger] decide.ensures((&args[j],), None)),
+{
+    for i in 0..args.len()
+        invariant
+            forall|p:Option<&T>, n:&T| #[trigger] start.requires((p,n)),
+            forall|n:&T| #[trigger] decide.requires((n,)),
+            forall|j:int| 0 <= j < i ==> #[trigger] starts_at(args,start,j,false),
+    {
+        let previous = if i == 0 { None } else { Some(&args[i-1]) };
+        let opened = start(previous, &args[i]);
+        assert(starts_at(args,start,i as int,opened));
+        if !opened { continue; }
+        for k in (i+1)..args.len()
+            invariant
+                i < args.len(),
+                forall|n:&T| #[trigger] decide.requires((n,)),
+                starts_at(args,start,i as int,true),
+                forall|j:int| 0 <= j < i ==> #[trigger] starts_at(args,start,j,false),
+                forall|j:int| i < j < k ==> #[trigger] decide.ensures((&args[j],), None),
+        {
+            let decision = decide(&args[k]);
+            assert(decide.ensures((&args[k as int],), decision));
+            if let Some(value) = decision { return value; }
+        }
+        return false;
+    }
+    false
+}
+
+fn clause_token<F: FnOnce() -> bool>(word: &str, content: F) -> (out: Option<bool>)
+    requires content.requires(()),
+    ensures if word@ == "decreases"@ || word@ == "opens_invariants"@ ||
+        word@ == "no_unwind"@ || word@ == "returns"@ { out == Some(false) }
+    else { (content.ensures((), true) && out == Some(true))
+        || (content.ensures((), false) && out == None) },
+{
+    if next_clause(word) { Some(false) }
+    else if content() { Some(true) } else { None }
 }
 
 fn excluded_attribute<F: FnOnce() -> bool>(name: &str, test_guard: bool, conditional: F)
@@ -259,10 +324,100 @@ fn excluded_attribute<F: FnOnce() -> bool>(name: &str, test_guard: bool, conditi
         || name == "verifier::external_body" || name == "verifier::verify"
 }
 
-fn native_clause(kind: &str, qualifier: bool) -> (selected: bool)
-    ensures selected == if qualifier { kind@ == "fn_qualifier"@ } else { kind@ == "ensures_clause"@ },
+enum Part { Qualifier, Ensures, Mode }
+
+fn selected_child<F: FnOnce() -> bool>(kind: &str, part: Part, inspect: F) -> (hit: Option<()>)
+    requires inspect.requires(()),
+    ensures if match part {
+        Part::Qualifier => kind@ == "fn_qualifier"@,
+        Part::Ensures => kind@ == "ensures_clause"@,
+        Part::Mode => kind@ == "function_mode"@,
+    } { inspect.ensures((), hit.is_some()) } else { hit.is_none() },
 {
-    if qualifier { kind == "fn_qualifier" } else { kind == "ensures_clause" }
+    let selected = match part {
+        Part::Qualifier => kind == "fn_qualifier",
+        Part::Ensures => kind == "ensures_clause",
+        Part::Mode => kind == "function_mode",
+    };
+    if selected && inspect() { Some(()) } else { None }
+}
+
+fn error_child<T>(node: T, failed: bool) -> (out: Option<T>)
+    ensures out == if failed { Some(node) } else { None },
+{
+    if failed { Some(node) } else { None }
+}
+
+fn rust_child<V, R>(invocation: bool, name: &str, kind: &str, parse_block: V, rust: R)
+    -> (out: Result<(), String>)
+    where V: FnOnce() -> Result<(), String>, R: FnOnce() -> Result<(), String>,
+    requires parse_block.requires(()), rust.requires(()),
+    ensures if invocation && name@ == "verus"@ && kind@ == "token_tree"@ {
+        parse_block.ensures((), out)
+    } else { rust.ensures((), out) },
+{
+    if verus_child(invocation, name, kind) { parse_block() } else { rust() }
+}
+
+#[verifier::prophetic]
+spec fn child_passed<C: Fn(u32) -> Result<(), String>>(child: C, i: u32) -> bool {
+    exists|result:Result<(),String>| result.is_ok() && #[trigger] child.ensures((i,), result)
+}
+
+fn rust_errors<F, C>(error: bool, missing: bool, report: F, count: u32, child: C)
+    -> (out: Result<(), String>)
+    where F: FnOnce() -> Result<(), String>, C: Fn(u32) -> Result<(), String>,
+    requires report.requires(()), forall|i:u32| i < count ==> #[trigger] child.requires((i,)),
+    ensures if error || missing { report.ensures((), out) } else {
+        match out {
+            Ok(()) => forall|j:u32| j < count ==> #[trigger] child_passed(child,j),
+            Err(_) => exists|i:u32| i < count && #[trigger] child.ensures((i,), out)
+                && forall|j:u32| j < i ==> #[trigger] child_passed(child,j),
+        }
+    },
+{
+    if error || missing { return report(); }
+    for i in 0..count
+        invariant
+            !error && !missing,
+            forall|j:u32| j < count ==> #[trigger] child.requires((j,)),
+            forall|j:u32| j < i ==> #[trigger] child_passed(child,j),
+    {
+        let result = child(i);
+        assert(child.ensures((i,), result));
+        if result.is_err() { return result; }
+        assert(child_passed(child,i));
+    }
+    Ok(())
+}
+
+fn attribute_errors<F, C>(kind: &str, configured: F, count: u32, child: C) -> (ok: bool)
+    where F: FnOnce() -> bool, C: Fn(u32) -> Option<bool>,
+    requires configured.requires(()), forall|i:u32| i < count ==> #[trigger] child.requires((i,)),
+    ensures if kind@ == "attribute"@ { configured.ensures((), ok) }
+        else if ok {
+            (exists|i:u32| i < count && #[trigger] child.ensures((i,), Some(true))) &&
+            forall|j:u32| j < count ==> #[trigger] child.ensures((j,), None) || child.ensures((j,), Some(true))
+        } else {
+            (forall|j:u32| j < count ==> #[trigger] child.ensures((j,), None)) ||
+            exists|i:u32| i < count && #[trigger] child.ensures((i,), Some(false))
+        },
+{
+    if kind == "attribute" { return configured(); }
+    let mut seen = false;
+    for i in 0..count
+        invariant
+            kind@ != "attribute"@,
+            forall|j:u32| j < count ==> #[trigger] child.requires((j,)),
+            forall|j:u32| j < i ==> #[trigger] child.ensures((j,), None) || child.ensures((j,), Some(true)),
+            seen ==> exists|j:u32| j < i && #[trigger] child.ensures((j,), Some(true)),
+            !seen ==> forall|j:u32| j < i ==> #[trigger] child.ensures((j,), None),
+    {
+        let result = child(i);
+        assert(child.ensures((i,), result));
+        match result { Some(false) => return false, Some(true) => seen = true, None => () }
+    }
+    seen
 }
 
 enum Scope { Named, Impl, Other }
@@ -274,6 +429,31 @@ fn scope_kind(kind: &str) -> (out: Scope)
 {
     if kind == "function_item" || kind == "mod_item" || kind == "trait_item" { Scope::Named }
     else if kind == "impl_item" { Scope::Impl } else { Scope::Other }
+}
+
+fn qualified_scope<T, N, I, Q>(scope: Scope, named: N, implementation: I, qualify: Q)
+    -> (out: Option<T>)
+    where N: FnOnce() -> Option<T>, I: FnOnce() -> Option<(T, Option<T>)>, Q: FnOnce(T, T) -> T,
+    requires named.requires(()), implementation.requires(()),
+        forall|ty:T, tr:T| #[trigger] qualify.requires((ty, tr)),
+    ensures match scope {
+        Scope::Other => out.is_none(),
+        Scope::Named => named.ensures((), out),
+        Scope::Impl =>
+            (implementation.ensures((), None) && out.is_none()) ||
+            (exists|ty:T| #[trigger] implementation.ensures((), Some((ty, None))) && out == Some(ty)) ||
+            (exists|ty:T, tr:T| #[trigger] implementation.ensures((), Some((ty, Some(tr))))
+                && (out matches Some(name) && qualify.ensures((ty, tr), name))),
+    },
+{
+    match scope {
+        Scope::Other => None,
+        Scope::Named => named(),
+        Scope::Impl => {
+            let (ty, tr) = implementation()?;
+            Some(match tr { Some(t) => qualify(ty, t), None => ty })
+        }
+    }
 }
 
 /// Decide which production declarations meet this host's contract policy.
@@ -427,20 +607,21 @@ mod native {
             .unwrap_or_default()
     }
 
-    // verus-boundary 0e03d883ad1a01713f179b7fa45ee4391dccaf599200a914c0dcda2e36f9a62d Project a four-node attribute argument list and its syntax kinds into configured_spec.
+    // verus-boundary 5eb795e4924e55dd3e96c6a578a2931373dba0e45b9d1383729e77b6a555d645 Pass parser arguments by index to configured_spec and their spellings to spec_arguments.
     fn config_spec<'a>(attr: Node<'a>, source: &str) -> Option<Node<'a>> {
-        let args = attr_args(attr);
-        let fields = match args.as_slice() {
-            [guard, comma, spec, rest] => Some((
-                spelling(*guard, source),
-                spelling(*comma, source),
-                spelling(*spec, source),
-                rest.kind(),
-                *rest,
-            )),
-            _ => None,
-        };
-        super::configured_spec(&attr_name(attr, source), fields)
+        super::configured_spec(
+            &attr_name(attr, source),
+            &attr_args(attr),
+            |g, c, s, body| {
+                super::spec_arguments(
+                    spelling(*g, source),
+                    spelling(*c, source),
+                    spelling(*s, source),
+                    body.kind(),
+                )
+            },
+        )
+        .copied()
     }
 
     // verus-boundary 370dffdb1ef3ce9af17559a629ed7d74bcc66efa1e4fed89ed5bc99d455134d6 Fold substantive_token over the native token callback.
@@ -450,93 +631,100 @@ mod native {
         found
     }
 
-    // verus-boundary 5371ffedde2d4a8e4053519d0d7dc568387b7b271ccdfccecd8717c80ed34064 Scan parser arguments in order and feed substantive token observations to clause_step.
+    // verus-boundary 84f674a8af3c5bae42ae6170cfee684188da46cd132a865bd2226d459d7fd93c Supply ordered parser nodes and token content to after_delimiter and clause_token.
     fn postcondition(attr: Node<'_>, source: &str) -> bool {
         let Some(spec) = config_spec(attr, source) else {
             return false;
         };
-        let mut scanning = false;
-        let mut previous = None;
-        for node in arguments(spec) {
-            let word = spelling(node, source);
-            match super::clause_step(scanning, word, previous, || substantive(node, source)) {
-                super::Clause::Before => (),
-                super::Clause::Ensures => scanning = true,
-                super::Clause::Accept => return true,
-                super::Clause::Reject => return false,
-            }
-            previous = Some(word);
-        }
-        false
+        super::after_delimiter(
+            &arguments(spec),
+            |previous, node| {
+                super::begins_ensures(
+                    spelling(*node, source),
+                    previous.map(|p| spelling(*p, source)),
+                )
+            },
+            |node| super::clause_token(spelling(*node, source), || substantive(*node, source)),
+        )
     }
 
-    // verus-boundary c1ca8272cdcf1e09f19d539fb2aff22d833cb33f4041118781be78ecc7a889f4 Project the native attribute name and sole argument spelling into nonproduction.
+    // verus-boundary 65e50fab6c2f2a371c31d09d2f95b8bdbca490a32143c089102a983704c8f2fd Supply the name and spelling selected by sole_argument to nonproduction.
     fn ghost_or_test(attr: Node<'_>, source: &str) -> bool {
-        let single = match attr_args(attr).as_slice() {
-            [arg] => Some(spelling(*arg, source)),
-            _ => None,
-        };
+        let single = super::sole_argument(&attr_args(attr)).map(|arg| spelling(*arg, source));
         super::nonproduction(&attr_name(attr, source), single)
     }
 
-    // verus-boundary 41188e724c4195b12556165796dca8bb964e6d519b48129569976180616d5689 Supply cfg spelling and the token stream after the first comma to excluded_attribute and excludes_token.
+    // verus-boundary 380299b44c9a220c6870708081c79d5c6abb9444c0f89712efd8cbd328195f32 Supply attribute spellings and native token folds to excluded_attribute and after_delimiter.
     fn can_exclude(attr: Node<'_>, source: &str) -> bool {
         let name = attr_name(attr, source);
         super::excluded_attribute(
             &name,
             name == "cfg" && joined(attr, source) == "cfg(not(test))",
             || {
-                let args = attr_args(attr);
-                args.iter()
-                    .skip_while(|n| spelling(**n, source) != ",")
-                    .skip(1)
-                    .any(|node| {
+                super::after_delimiter(
+                    &attr_args(attr),
+                    |_, node| spelling(*node, source) == ",",
+                    |node| {
                         let mut excludes = false;
                         tokens(*node, source, &mut |token| {
                             excludes |= super::excludes_token(token)
                         });
-                        excludes
-                    })
+                        excludes.then_some(true)
+                    },
+                )
             },
         )
     }
 
-    // verus-boundary 61d7791fdb7a78e2efd9e8359e0f2cd09ba3fe355f59305c9f74ea797e293696 Project named parser children through native_clause and the substantive token fold.
+    // verus-boundary 6a8b7b01d0a70b02842b1a73eb470c645be961d579e016c0470948c858c29ca8 Read Tree-sitter named children and token facts through first_selected and selected_child.
     fn native_postcondition(node: Node<'_>, source: &str) -> bool {
-        named(node)
-            .filter(|q| super::native_clause(q.kind(), true))
-            .flat_map(named)
-            .filter(|clause| super::native_clause(clause.kind(), false))
-            .flat_map(named)
-            .any(|n| substantive(n, source))
+        super::first_selected(node.child_count(), |i| {
+            let q = node.child(i).filter(|n| n.is_named())?;
+            super::selected_child(q.kind(), super::Part::Qualifier, || {
+                super::first_selected(q.child_count(), |j| {
+                    let clause = q.child(j).filter(|n| n.is_named())?;
+                    super::selected_child(clause.kind(), super::Part::Ensures, || {
+                        super::first_selected(clause.child_count(), |k| {
+                            substantive(clause.child(k).filter(|n| n.is_named())?, source)
+                                .then_some(())
+                        })
+                        .is_some()
+                    })
+                })
+                .is_some()
+            })
+        })
+        .is_some()
     }
 
-    // verus-boundary cd86f48b022f2d2cbd2b6436e1177bec86b5938178bc5b57adf214c2138b31e3 Read parser function modes and fold ghost_mode over their tokens.
+    // verus-boundary 3963d9f76cc16bc1f5d2c58e7c32f1a0ce9cc3334c4822c27da00b89f8c7e639 Read native function mode tokens through first_selected, selected_child and ghost_mode.
     fn ghost_function(node: Node<'_>, source: &str) -> bool {
-        named(node)
-            .filter(|n| n.kind() == "function_mode")
-            .any(|mode| {
+        super::first_selected(node.child_count(), |i| {
+            let mode = node.child(i).filter(|n| n.is_named())?;
+            super::selected_child(mode.kind(), super::Part::Mode, || {
                 let mut ghost = false;
                 tokens(mode, source, &mut |t| ghost |= super::ghost_mode(t));
                 ghost
             })
+        })
+        .is_some()
     }
 
-    // verus-boundary 3edcc4e4cb1378fefcf411747dadc66124c3692326e15464b6d62600809f0816 Read named fields and join the path selected by scope_kind from original tokens.
+    // verus-boundary 3f152295a182335c2c82e7f87de183464103f8612baa833b58620b3fbf6ed182 Provide native fields and formatting to qualified_scope and scope_kind.
     fn scope_name(node: Node<'_>, source: &str) -> Option<String> {
-        match super::scope_kind(node.kind()) {
-            super::Scope::Named => node
-                .child_by_field_name("name")
-                .map(|n| spelling(n, source).into()),
-            super::Scope::Impl => {
+        super::qualified_scope(
+            super::scope_kind(node.kind()),
+            || {
+                node.child_by_field_name("name")
+                    .map(|n| spelling(n, source).into())
+            },
+            || {
                 let ty = joined(node.child_by_field_name("type")?, source);
-                Some(match node.child_by_field_name("trait") {
-                    Some(tr) => format!("<{ty} as {}>", joined(tr, source)),
-                    None => ty,
-                })
-            }
-            super::Scope::Other => None,
-        }
+                let tr = node.child_by_field_name("trait").map(|t| joined(t, source));
+                Some((ty, tr))
+            },
+            |ty, tr| format!("<{ty} as {tr}>"),
+        )
     }
 
     // verus-boundary 7e245a82a8a163d42b8a242a9ba655b9d3b09f44a3a03a82e854ee16ca8c6173 Initialize the Tree-sitter language and pass the optional native parse result to parsed_tree.
@@ -546,10 +734,13 @@ mod native {
         Ok(super::parsed_tree(parser.parse(source, None))?)
     }
 
-    // verus-boundary 2a74205151e60dd26e9b9797dc7bf5aca5fa95517bbe137834e466dacecea5f5 Provide the native error bit and descend to the first failing child for the parse_result diagnostic.
+    // verus-boundary 9d947e28e3dd17af61d35157bc8c7379a93f8afd5cf3b129f26d0d8db23dfdf1 Read the Tree-sitter error bit and coordinates at each first_selected failing child for parse_result.
     fn verify_parse(mut node: Node<'_>, path: &str, offset: usize) -> Result<(), String> {
         super::parse_result(node.has_error(), || {
-            while let Some(error) = children(node).find(|n| n.has_error()) {
+            while let Some(error) = super::first_selected(node.child_count(), |i| {
+                let child = node.child(i)?;
+                super::error_child(child, child.has_error())
+            }) {
                 node = error;
             }
             format!(
@@ -684,37 +875,52 @@ mod native {
         Ok((block, tree))
     }
 
-    // verus-boundary 55015b8de265948fd23743536d154a7f818d2b731299cd75c704e2377ca40345 Walk native error nodes and dispatch verus_child token trees to the Verus grammar.
+    // verus-boundary 34b6af9e7bae25d3e3f7cfa470152dbcf848a5acb9ad76549088571700faabd7 Supply Tree-sitter flags, children and recursive grammar readers to rust_errors and rust_child.
     fn verify_rust_parse(node: Node<'_>, source: &str, path: &str) -> Result<(), String> {
-        if node.is_error() || node.is_missing() {
-            return verify_parse(node, path, 0);
-        }
-        let invocation = node.kind() == "macro_invocation";
-        let name = if invocation {
-            macro_name(node, source)
-        } else {
-            ""
-        };
-        for child in children(node).filter(|child| child.has_error()) {
-            // The Rust lexer can reject Verus-only tokens in an otherwise delimited macro body.
-            if super::verus_child(invocation, name, child.kind()) {
-                parse_verus_body(child, source, path, child.start_position().row)?;
-            } else {
-                verify_rust_parse(child, source, path)?;
-            }
-        }
-        Ok(())
+        super::rust_errors(
+            node.is_error(),
+            node.is_missing(),
+            || verify_parse(node, path, 0),
+            node.child_count(),
+            |i| {
+                let Some(child) = node
+                    .child(i)
+                    .and_then(|n| super::error_child(n, n.has_error()))
+                else {
+                    return Ok(());
+                };
+                let invocation = node.kind() == "macro_invocation";
+                let name = if invocation {
+                    macro_name(node, source)
+                } else {
+                    ""
+                };
+                super::rust_child(
+                    invocation,
+                    name,
+                    child.kind(),
+                    || {
+                        parse_verus_body(child, source, path, child.start_position().row)
+                            .map(|_| ())
+                    },
+                    || verify_rust_parse(child, source, path),
+                )
+            },
+        )
     }
 
-    // verus-boundary c35725f39a866aefc79f52ccf04d02750365f7f852cf6e5b8b7fa986343b78b0 Read parser errors and require a complete_list of configured specification attributes.
+    // verus-boundary b7b6d56bf3da48ff6a00ba3e5c0fc8b973180dfd7a9e77cc78438d9472b5733e Read parser child errors and recursively provide configured attribute observations to attribute_errors.
     fn verus_attribute_errors(node: Node<'_>, source: &str) -> bool {
-        if node.kind() == "attribute" {
-            return config_spec(node, source).is_some();
-        }
-        let mut errors = children(node).filter(|n| n.has_error()).peekable();
-        super::complete_list(false, errors.peek().is_some(), || {
-            errors.all(|n| verus_attribute_errors(n, source))
-        })
+        super::attribute_errors(
+            node.kind(),
+            || config_spec(node, source).is_some(),
+            node.child_count(),
+            |i| {
+                let child = node.child(i)?;
+                super::error_child(child, child.has_error())
+                    .map(|n| verus_attribute_errors(n, source))
+            },
+        )
     }
 
     // verus-boundary ebbacdc2aea02a8b1b1062afdd8b4a7735387d7384d360fc7f43316a92e3e77c Observe the line comment prefix and spelling for boundary_marker.
