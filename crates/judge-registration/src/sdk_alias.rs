@@ -281,7 +281,12 @@ mod native {
         }
 
         // verus-boundary 1077f3a3dba0d5e6b1cdaa4b8aedd64fc92ea935f8450463ef59ed575f57df55 Supply OS path components to sdk_member and expand relative SDK paths under select_root.
-        fn at_root(self, location: &str, selected: &str, current: bool) -> Result<(Self, String), String> {
+        fn at_root(
+            self,
+            location: &str,
+            selected: &str,
+            current: bool,
+        ) -> Result<(Self, String), String> {
             super::require_sdk((), absolute(selected) && selected.ends_with(".sdk"), || {
                 format!("invalid selected SDK: {selected}")
             })?;
@@ -327,8 +332,11 @@ mod native {
             current: bool,
         ) -> Result<bool, String> {
             let selected = Self::observation(observed)?;
-            let (expected, actual_location) =
-                Self::declaration(declared, location)?.at_root(location, &selected.sdk_root, current)?;
+            let (expected, actual_location) = Self::declaration(declared, location)?.at_root(
+                location,
+                &selected.sdk_root,
+                current,
+            )?;
             expected.walk(&actual_location, |_, _, _| Ok(()))?;
             Ok(serde_json::json!(expected) == *observed)
         }
@@ -468,7 +476,8 @@ mod native {
                 alias.bind_platform(Some(&platform))?;
                 super::cached_sdk(&mut self.0, || selected_sdk(root, config, environment))?;
                 let selected = self.0.as_deref().unwrap();
-                let (alias, location) = alias.at_root(location, selected, config["schema_version"] == 5)?;
+                let (alias, location) =
+                    alias.at_root(location, selected, config["schema_version"] == 5)?;
                 let path = alias.resolve(&location)?;
                 let (digest, length) = inputs::observe_file(&path)?
                     .ok_or_else(|| format!("missing SDK input: {}", path.display()))?;

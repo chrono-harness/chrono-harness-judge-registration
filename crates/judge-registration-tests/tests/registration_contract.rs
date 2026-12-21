@@ -6640,11 +6640,16 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
         old["location"] = json!("Old.sdk/usr/lib.tbd");
         old["sdk_alias"]["sdk_root"] = json!("Old.sdk");
         old["sdk_alias"]["links"][0]["path"] = json!("Old.sdk");
-        assert!(collect(&historical).unwrap_err().contains("selected SDK differs"));
+        assert!(
+            collect(&historical)
+                .unwrap_err()
+                .contains("selected SDK differs")
+        );
 
         let mut current = current_documents();
         current.insert(config.into(), request["documents"][config].clone());
-        let mut prior = historical["documents"][support::CONFIG]["environment"]["inputs"][0].clone();
+        let mut prior =
+            historical["documents"][support::CONFIG]["environment"]["inputs"][0].clone();
         prior.as_object_mut().unwrap().remove("sha256");
         current.get_mut(support::CONFIG).unwrap()["environment"] = json!({
             "inherit":["DEVELOPER_DIR","SDKROOT"],"values":{},"inputs":[prior]
@@ -6658,11 +6663,19 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
         let mut wrong_end = portable.clone();
         wrong_end["documents"][support::CONFIG]["environment"]["inputs"][0]["sdk_alias"]["resolved"] =
             json!("Current.sdk/usr/wrong.tbd");
-        assert!(collect(&wrong_end).unwrap_err().contains("SDK resolved path differs"));
+        assert!(
+            collect(&wrong_end)
+                .unwrap_err()
+                .contains("SDK resolved path differs")
+        );
         let mut similar = portable.clone();
         similar["documents"][support::CONFIG]["environment"]["inputs"][0]["location"] =
             json!("Old.sdkOther.sdk/usr/lib.tbd");
-        assert!(collect(&similar).unwrap_err().contains("outside selected SDK"));
+        assert!(
+            collect(&similar)
+                .unwrap_err()
+                .contains("outside selected SDK")
+        );
         let mut absolute = portable.clone();
         let declaration = &mut absolute["documents"][support::CONFIG]["environment"]["inputs"][0];
         declaration["location"] = json!("/SDKs/Old.sdk/usr/lib.tbd");
@@ -6670,7 +6683,11 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
         declaration["sdk_alias"]["links"][0]["path"] = json!("/SDKs/Old.sdk");
         declaration["sdk_alias"]["links"][1]["path"] = json!("/SDKs/Current.sdk/usr/lib.tbd");
         declaration["sdk_alias"]["resolved"] = json!("/SDKs/Current.sdk/usr/real.tbd");
-        assert!(collect(&absolute).unwrap_err().contains("selected SDK differs"));
+        assert!(
+            collect(&absolute)
+                .unwrap_err()
+                .contains("selected SDK differs")
+        );
 
         symlink("lib.tbd", sdk.join("usr/entry.tbd")).unwrap();
         let mut chained = request.clone();
@@ -6719,7 +6736,11 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
         fs::write(sdk.join("usr/other.tbd"), b"library").unwrap();
         fs::remove_file(sdk.join("usr/lib.tbd")).unwrap();
         symlink("other.tbd", sdk.join("usr/lib.tbd")).unwrap();
-        assert!(collect(&portable).unwrap_err().contains("SDK alias target differs"));
+        assert!(
+            collect(&portable)
+                .unwrap_err()
+                .contains("SDK alias target differs")
+        );
         assert!(
             collect(&request)
                 .unwrap_err()
