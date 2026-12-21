@@ -570,7 +570,7 @@ pub fn baseline_capture_plan_at(input: impl std::io::Read, root: &Path) -> Resul
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e51547b0fa32e7abb3a07372dbe768a92241405678336ba27e7dc57044a56762 Project ordered registration sets, platform selectors and environment into capture_set and capture_source and serialize observed paths and aliases.
+// verus-boundary 90d987eac03836314e5eeb04506130704978c0a46457d41bb914c141f3e017ee Pass requested sets and JSON to capture_set and input_stage. Resolve physical files and aliases via resolve_source using the ordered environment and compiler caches.
 fn resolve_capture(
     query: CaptureQuery,
     root: &Path,
@@ -584,10 +584,13 @@ fn resolve_capture(
         || required_files(&endpoint, scope.as_ref()),
         |requested| {
             let declared = required_files(&endpoint, None)?;
-            if let Some(unknown) = requested.difference(&declared).next() {
-                return Err(format!("E_CAPTURE_PLAN: unknown endpoint input {unknown}"));
-            }
-            Ok(())
+            let unknown = requested.difference(&declared).next();
+            admit_observation(unknown.is_none(), || {
+                format!(
+                    "E_CAPTURE_PLAN: unknown endpoint input {}",
+                    unknown.unwrap()
+                )
+            })
         },
     )?;
     let ids = query.endpoint.as_ref().map(|id| {
@@ -598,103 +601,129 @@ fn resolve_capture(
             facts::valid_oid(&id.base, false) && facts::valid_oid(&id.candidate, false),
         )
     });
-    if crate::verified_readiness::capture_projection(query.baseline, ids)? {
-        baseline_files(&endpoint, &mut required);
-    }
-    let mut installed_paths = BTreeMap::new();
-    let mut sysroots = Sysroots::default();
-    let mut sdk = crate::sdk_alias::SdkLookup::default();
-    let mut sdk_aliases = BTreeMap::new();
-    let mut system_aliases = BTreeMap::new();
-    let mut effective = None;
-    for declaration in endpoint.config()["environment"]["inputs"]
+    let baseline = crate::verified_readiness::capture_projection(query.baseline, ids)?;
+    super::apply_if(&mut required, baseline, |required| {
+        baseline_files(&endpoint, required);
+        required
+    });
+    let declarations = endpoint.config()["environment"]["inputs"]
         .as_array()
-        .ok_or("missing inputs")?
-    {
-        let id = declaration["id"].as_str().ok_or("missing input ID")?;
-        if required.contains(id) {
-            let sysroot = declaration.get("relative_to_sysroot").is_some();
-            let sdk_alias = declaration.get("sdk_alias").is_some();
-            let xcrun_tool = declaration.get("xcrun_tool").is_some();
-            let (source, load) = capture_source(
-                sysroot,
-                sdk_alias,
-                xcrun_tool,
-                declaration.get("system_alias"),
-                release_toolchains.is_some(),
-                effective.is_some(),
-                query.inherited_environment.is_object(),
+        .ok_or("missing inputs")?;
+    let (installed_paths, system_aliases, sdk_aliases, _, _, _) = super::transition::ordered_rows(
+        declarations,
+        (
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Sysroots::default(),
+            crate::sdk_alias::SdkLookup::default(),
+            None,
+        ),
+        |declaration, state| {
+            let id = declaration["id"].as_str().ok_or("missing input ID")?;
+            input_stage(
+                state,
+                required.contains(id),
+                |(paths, systems, sdks, mut sysroots, mut sdk, effective)| {
+                    let sysroot = declaration.get("relative_to_sysroot").is_some();
+                    let sdk_alias = declaration.get("sdk_alias").is_some();
+                    let xcrun_tool = declaration.get("xcrun_tool").is_some();
+                    let (source, load) = capture_source(
+                        sysroot,
+                        sdk_alias,
+                        xcrun_tool,
+                        declaration.get("system_alias"),
+                        release_toolchains.is_some(),
+                        effective.is_some(),
+                        query.inherited_environment.is_object(),
+                    )
+                    .map_err(|code| {
+                        format!(
+                            "{code}: {}: capture requires inherited_environment",
+                            declaration["location"]
+                        )
+                    })?;
+                    let effective = input_stage(effective, load, |_| {
+                        environment(endpoint.config(), &query.inherited_environment).map(Some)
+                    })?;
+                    let (paths, systems, sdks) = resolve_source(
+                        source,
+                        (paths, systems, sdks),
+                        |(mut paths, systems, sdks)| {
+                            let origin = release_toolchains
+                                .map(SysrootOrigin::Release)
+                                .unwrap_or_else(|| {
+                                    SysrootOrigin::Compiler(effective.as_ref().unwrap())
+                                });
+                            let (path, _) =
+                                sysroots.member(root, &endpoint, declaration, origin)?;
+                            paths.insert(id, path);
+                            Ok((paths, systems, sdks))
+                        },
+                        |(mut paths, systems, sdks)| {
+                            let (path, _) = crate::sdk_alias::selected_tool(
+                                root,
+                                endpoint.config(),
+                                declaration,
+                                effective.as_ref().unwrap(),
+                            )?;
+                            paths.insert(id, path);
+                            Ok((paths, systems, sdks))
+                        },
+                        |(paths, mut systems, sdks), alias| {
+                            let (digest, length) = crate::system_alias::observe(declaration)?;
+                            systems
+                                .insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
+                            Ok((paths, systems, sdks))
+                        },
+                        |(paths, systems, mut sdks)| {
+                            let (alias, (digest, length)) = sdk.observe(
+                                root,
+                                endpoint.config(),
+                                declaration,
+                                effective.as_ref().unwrap(),
+                            )?;
+                            sdks.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
+                            Ok((paths, systems, sdks))
+                        },
+                        |(paths, systems, sdks)| {
+                            let found = installed_input(root, endpoint.config(), declaration)?;
+                            let paths =
+                                super::write_optional(paths, found, |mut paths, (path, _)| {
+                                    paths.insert(id, path);
+                                    paths
+                                });
+                            Ok((paths, systems, sdks))
+                        },
+                    )?;
+                    Ok((paths, systems, sdks, sysroots, sdk, effective))
+                },
             )
-            .map_err(|code| {
-                format!(
-                    "{code}: {}: capture requires inherited_environment",
-                    declaration["location"]
-                )
-            })?;
-            if load {
-                effective = Some(environment(
-                    endpoint.config(),
-                    &query.inherited_environment,
-                )?);
-            }
-            match source {
-                CaptureSource::Sysroot => {
-                    let origin = match release_toolchains {
-                        Some(directory) => SysrootOrigin::Release(directory),
-                        None => SysrootOrigin::Compiler(effective.as_ref().unwrap()),
-                    };
-                    let (path, _) = sysroots.member(root, &endpoint, declaration, origin)?;
-                    installed_paths.insert(id, path);
-                }
-                CaptureSource::Xcrun => {
-                    let (path, _) = crate::sdk_alias::selected_tool(
-                        root,
-                        endpoint.config(),
-                        declaration,
-                        effective.as_ref().unwrap(),
-                    )?;
-                    installed_paths.insert(id, path);
-                }
-                CaptureSource::System(alias) => {
-                    let (digest, length) = crate::system_alias::observe(declaration)?;
-                    system_aliases
-                        .insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
-                }
-                CaptureSource::Sdk => {
-                    let (alias, (digest, length)) = sdk.observe(
-                        root,
-                        endpoint.config(),
-                        declaration,
-                        effective.as_ref().unwrap(),
-                    )?;
-                    sdk_aliases.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
-                }
-                CaptureSource::Installed => {
-                    if let Some((path, _)) = installed_input(root, endpoint.config(), declaration)?
-                    {
-                        installed_paths.insert(id, path);
-                    }
-                }
-            }
-        }
-    }
-    let mut plan = serde_json::json!({
+        },
+    )?;
+    let plan = serde_json::json!({
         "effective_config": endpoint.effective_config_path(),
         "selection": endpoint.selection(),
         "schema": snapshot_schema_for(&endpoint),
         "required": required,
     });
-    if !installed_paths.is_empty() {
+    let plan = input_stage(plan, !installed_paths.is_empty(), |mut plan| {
         plan["installed_paths"] =
             serde_json::to_value(installed_paths).map_err(|error| error.to_string())?;
-    }
-    if !system_aliases.is_empty() {
+        Ok(plan)
+    })?;
+    let plan = super::apply_if(plan, !system_aliases.is_empty(), |mut plan| {
         plan["system_aliases"] = json!(system_aliases);
-    }
-    if !sdk_aliases.is_empty() {
-        plan["sdk_aliases"] = json!(sdk_aliases);
-    }
-    Ok(plan)
+        plan
+    });
+    Ok(super::apply_if(
+        plan,
+        !sdk_aliases.is_empty(),
+        |mut plan| {
+            plan["sdk_aliases"] = json!(sdk_aliases);
+            plan
+        },
+    ))
 }
 
 #[path = "verified_snapshot_header.rs"]
@@ -744,7 +773,7 @@ pub fn retained_shape(value: &Value) -> Result<Retained<'_>, String> {
 
 /// Snapshot format shared by the producer and consumer; endpoint policy is separate.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3e07390e63348db9f5aabf2f86df99f9ef9832c3a9e47a15f9aeadd70ecb5de3 Decode JSON fields for header and selector checks, snapshot_variable, retained parsing and snapshot_origin and invoke the selected platform parser.
+// verus-boundary 551b36afd43274b551a3743fb76520af469fd2bf2fdeecf049e7e261c7d5a700 Supply snapshot JSON, path and platform observations to ordered_rows, input_stage, snapshot_origin and check_alias_record.
 pub fn snapshot_shape(value: &Value) -> Result<(), String> {
     crate::schema::object(
         value,
@@ -765,7 +794,7 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
         value.get("selection").is_some(),
     )
     .map_err(str::to_string)?;
-    if snapshot_uses_selector(value["schema"].as_str()) {
+    input_stage((), snapshot_uses_selector(value["schema"].as_str()), |()| {
         let effective = value["effective_config_path"]
             .as_str()
             .ok_or("E_INPUT_SNAPSHOT: missing effective config path")?;
@@ -786,19 +815,21 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
             selection["path"] == selection["config_path"],
         )
         .map_err(str::to_string)?;
-        for key in ["path", "config_path"] {
+        super::transition::ordered_rows(&["path", "config_path"], (), |&key, ()| {
             let path = selection[key]
                 .as_str()
                 .ok_or("E_INPUT_SNAPSHOT: selector path must be a string")?;
-            relative_path(path)?;
-        }
-        if let Some(path) = selection.get("registry_path") {
+            relative_path(path)
+        })?;
+        let registry = selection.get("registry_path");
+        input_stage((), registry.is_some(), |()| {
+            let path = registry.unwrap();
             relative_path(
                 path.as_str()
                     .ok_or("E_INPUT_SNAPSHOT: selector registry path must be a string")?,
-            )?;
-        }
-    }
+            )
+        })
+    })?;
     facts::full_oid(
         value["commit"]
             .as_str()
@@ -809,46 +840,46 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
             .as_str()
             .ok_or("E_INPUT_SNAPSHOT: invalid config path")?,
     )?;
-    if !value["config_digest"].as_str().is_some_and(wire::is_digest) {
-        return Err("E_INPUT_SNAPSHOT: invalid config digest".into());
-    }
+    admit_observation(
+        value["config_digest"].as_str().is_some_and(wire::is_digest),
+        || "E_INPUT_SNAPSHOT: invalid config digest".into(),
+    )?;
     let environment = value["environment"]
         .as_object()
-        .ok_or("E_INPUT_SNAPSHOT: invalid environment")?;
-    if environment
+        .ok_or("E_INPUT_SNAPSHOT: invalid environment")?
         .iter()
-        .any(|(name, v)| !snapshot_variable(name, v.is_null(), v.is_string()))
-    {
-        return Err("E_INPUT_SNAPSHOT: environment values must be strings or null".into());
-    }
-    for (id, file) in value["files"]
+        .collect::<Vec<_>>();
+    super::transition::ordered_rows(&environment, (), |&(name, v), ()| {
+        admit_observation(snapshot_variable(name, v.is_null(), v.is_string()), || {
+            "E_INPUT_SNAPSHOT: environment values must be strings or null".into()
+        })
+    })?;
+    let files = value["files"]
         .as_object()
         .ok_or("E_INPUT_SNAPSHOT: invalid files")?
-    {
-        if id.is_empty() {
-            return Err("E_INPUT_SNAPSHOT: empty file ID".into());
-        }
+        .iter()
+        .collect::<Vec<_>>();
+    super::transition::ordered_rows(&files, (), |&(id, file), ()| {
+        admit_observation(!id.is_empty(), || "E_INPUT_SNAPSHOT: empty file ID".into())?;
         admit_snapshot_retained(value["schema"].as_str(), &retained_shape(file)?)
             .map_err(str::to_string)?;
         let platform = value["selection"]["platform"].as_str();
-        match snapshot_origin(
+        let origin = snapshot_origin(
             value["schema"].as_str(),
             file.get("system_alias"),
             file.get("sdk_alias"),
-        )? {
-            Alias::System(alias) => {
-                crate::system_alias::SystemAlias::parse(alias, platform)
-                    .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
-            }
-            Alias::Sdk(alias) => {
+        )?;
+        check_alias_record(
+            origin,
+            |alias| crate::system_alias::SystemAlias::parse(alias, platform).map(|_| ()),
+            |alias| {
                 crate::sdk_alias::SdkAlias::observation(alias)
                     .and_then(|alias| alias.bind_platform(platform))
-                    .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
-            }
-            Alias::None => (),
-        }
-    }
-    Ok(())
+                    .map(|_| ())
+            },
+        )
+        .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -912,9 +943,8 @@ impl RetainedInputs<'_> {
     }
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 520df34161c0791ce691cb79b7881e7a2fed4437b96046bb70b3b734d1a05da4 Iterate the registered JSON keys in order, use credential_keys, environment_key and retained_variable and overlay the declared strings.
+// verus-boundary ffd21313374668615ab44d32e03577cba7ace275d697b7fe72d1b203173d809e Read credential and JSON observations for merge_environment. Materialize ordered retained_variable and fixed entries in a native map.
 pub fn environment(config: &Value, snapshot: &Value) -> Result<BTreeMap<String, String>, String> {
-    let mut out = BTreeMap::new();
     let credentials = credential_keys(
         config["schema_version"].as_u64(),
         || {
@@ -924,46 +954,61 @@ pub fn environment(config: &Value, snapshot: &Value) -> Result<BTreeMap<String, 
         },
         Default::default,
     )?;
-    if let Some(values) = snapshot.as_object() {
-        for key in values.keys() {
-            if !environment_key(
-                config["environment"]["inherit"]
-                    .as_array()
-                    .ok_or("inherit missing")?
-                    .contains(&json!(key)),
-                config["environment"]["values"].get(key).is_some(),
-            ) {
-                return Err(format!("unregistered retained environment variable {key}"));
-            }
-        }
-    }
-    for key in config["environment"]["inherit"]
-        .as_array()
-        .ok_or("inherit missing")?
-    {
-        let key = key.as_str().ok_or("inherit key")?;
-        let observed = match snapshot.get(key) {
-            None => Inherited::Missing,
-            Some(Value::Null) => Inherited::Null,
-            Some(Value::String(value)) => Inherited::Text(value),
-            Some(_) => Inherited::Invalid,
-        };
-        if let Some(value) = retained_variable(credentials.contains(key), observed, || {
-            format!("missing retained environment variable {key}")
-        })? {
-            out.insert(key.into(), value.to_owned());
-        }
-    }
-    for (key, value) in config["environment"]["values"]
-        .as_object()
-        .ok_or("environment values")?
-    {
-        out.insert(
-            key.clone(),
-            value.as_str().ok_or("environment value")?.into(),
-        );
-    }
-    Ok(out)
+    let inherited = || {
+        config["environment"]["inherit"]
+            .as_array()
+            .ok_or("inherit missing")
+    };
+    merge_environment(
+        || {
+            let keys = snapshot
+                .as_object()
+                .into_iter()
+                .flat_map(|v| v.keys())
+                .collect::<Vec<_>>();
+            super::transition::ordered_rows(&keys, (), |&key, ()| {
+                admit_observation(
+                    environment_key(
+                        inherited()?.contains(&json!(key)),
+                        config["environment"]["values"].get(key).is_some(),
+                    ),
+                    || format!("unregistered retained environment variable {key}"),
+                )
+            })
+        },
+        || {
+            super::transition::ordered_rows(inherited()?, BTreeMap::new(), |key, out| {
+                let key = key.as_str().ok_or("inherit key")?;
+                let observed = match snapshot.get(key) {
+                    None => Inherited::Missing,
+                    Some(Value::Null) => Inherited::Null,
+                    Some(Value::String(value)) => Inherited::Text(value),
+                    Some(_) => Inherited::Invalid,
+                };
+                let retained = retained_variable(credentials.contains(key), observed, || {
+                    format!("missing retained environment variable {key}")
+                })?;
+                Ok(super::write_optional(out, retained, |mut out, value| {
+                    out.insert(key.to_owned(), value.to_owned());
+                    out
+                }))
+            })
+        },
+        |out| {
+            let fixed = config["environment"]["values"]
+                .as_object()
+                .ok_or("environment values")?
+                .iter()
+                .collect::<Vec<_>>();
+            super::transition::ordered_rows(&fixed, out, |&(key, value), mut out| {
+                out.insert(
+                    key.clone(),
+                    value.as_str().ok_or("environment value")?.into(),
+                );
+                Ok(out)
+            })
+        },
+    )
 }
 /// Validate the running entry against its declared inherited values. An original
 /// unit report also binds its entry to its captured candidate environment.
@@ -1019,58 +1064,73 @@ fn assigned_plans(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6fd8c28c8152115f20fb1897d74350203c55a8d935a198dc399caead01b60dea Iterate registered nodes and edges for plan_selection, sole_method, declared_edge and the verified input_closure.
+// verus-boundary 965a5cc21518e47627d7d920defc0dcf99ac1656967055c364fb1b10ef7e2db6 Read declared nodes, actions and edges for ordered_rows, sole_method and declared_edge. Materialize only the inputs selected by input_closure.
 pub fn required_plan_files(
     r: &Registrations,
     selected: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<std::collections::BTreeSet<String>, String> {
+    use super::transition::ordered_rows;
     use crate::NodeKind;
     use std::collections::BTreeSet;
-    let mut all = BTreeSet::new();
-    for input in r.config()["environment"]["inputs"]
+    let inputs = r.config()["environment"]["inputs"]
         .as_array()
-        .ok_or("inputs missing")?
-    {
+        .ok_or("inputs missing")?;
+    let all = ordered_rows(inputs, BTreeSet::new(), |input, mut all| {
         all.insert(input["id"].as_str().ok_or("input id missing")?.to_owned());
-    }
+        Ok(all)
+    })?;
     plan_selection(selected, all, |selected, all| {
-        if let Some(finding) = crate::input_closure_findings(r).first() {
-            return Err(format!("{}: {}", finding.code, finding.message));
-        }
+        let findings = crate::input_closure_findings(r);
+        admit_observation(findings.is_empty(), || {
+            let finding = &findings[0];
+            format!("{}: {}", finding.code, finding.message)
+        })?;
         let plans = crate::execution::plans(r.filemap())?;
         let methods = crate::execution::methods(r.projects())?;
         let nodes = r.node_data();
-        let mut needed = vstd::hash_set::StringHashSet::new();
-        for test in selected {
-            needed.insert(test.clone());
-            let definition = nodes
-                .get(test)
-                .and_then(|n| n.unique())
-                .ok_or_else(|| format!("E_REFERENCE: missing/ambiguous input consumer {test}"))?;
-            needed.insert(definition.identity.clone());
-            for operation in &plans[test].operations {
-                let method =
-                    sole_method(methods.get(operation).map(Vec::as_slice)).ok_or_else(|| {
-                        format!("E_REFERENCE: missing/ambiguous operation {operation}")
-                    })?;
-                needed.insert(method.owner.clone());
-                needed.insert(format!("tool:{}", method.tool));
-            }
-        }
-        for (id, node) in &nodes {
-            if node.kind == NodeKind::Judge {
-                needed.insert(id.clone());
-            }
-        }
-        if let Some(id) = r.config()["facts_git"]["input"].as_str() {
-            needed.insert(format!("input:{id}"));
-        }
-        // The whitelist carries dependencies only in their declared direction.
-        // Reverse it to obtain the prerequisites of the chosen consumers.
-        let mut edges = Vec::new();
-        let mut declared = |source: &str, edge: &Value| -> Result<(), String> {
+        let tests = selected.iter().collect::<Vec<_>>();
+        let needed = ordered_rows(
+            &tests,
+            vstd::hash_set::StringHashSet::new(),
+            |&test, mut needed| {
+                needed.insert(test.clone());
+                let definition = nodes.get(test).and_then(|n| n.unique()).ok_or_else(|| {
+                    format!("E_REFERENCE: missing/ambiguous input consumer {test}")
+                })?;
+                needed.insert(definition.identity.clone());
+                ordered_rows(&plans[test].operations, needed, |operation, mut needed| {
+                    let method = sole_method(methods.get(operation).map(Vec::as_slice))
+                        .ok_or_else(|| {
+                            format!("E_REFERENCE: missing/ambiguous operation {operation}")
+                        })?;
+                    needed.insert(method.owner.clone());
+                    needed.insert(format!("tool:{}", method.tool));
+                    Ok(needed)
+                })
+            },
+        )?;
+        let needed = super::visit_rows(
+            &nodes.iter().collect::<Vec<_>>(),
+            needed,
+            |needed, _, &(id, node)| {
+                super::apply_if(needed, node.kind == NodeKind::Judge, |mut needed| {
+                    needed.insert(id.clone());
+                    needed
+                })
+            },
+        );
+        let needed = super::write_optional(
+            needed,
+            r.config()["facts_git"]["input"].as_str(),
+            |mut needed, id| {
+                needed.insert(format!("input:{id}"));
+                needed
+            },
+        );
+        // Reverse only declared input-carrying edges to recover prerequisites.
+        let declared = |source: &str, edge: &Value, edges: Vec<(String, String)>| {
             let consumer = edge["to"].as_str().unwrap();
-            if declared_edge(
+            let carries = declared_edge(
                 source,
                 consumer,
                 nodes.contains_key(source),
@@ -1079,36 +1139,57 @@ pub fn required_plan_files(
                     .as_str()
                     .is_some_and(crate::verified_input_coverage::carries_input),
             )
-            .map_err(|node| format!("E_REFERENCE: unknown input dependency {node}"))?
-            {
+            .map_err(|node| format!("E_REFERENCE: unknown input dependency {node}"))?;
+            Ok(super::apply_if(edges, carries, |mut edges| {
                 edges.push((source.to_owned(), consumer.to_owned()));
-            }
-            Ok(())
+                edges
+            }))
         };
-        for file in r.filemap()["files"].as_array().unwrap() {
-            let source = format!("file:{}", file["path"].as_str().unwrap());
-            for edge in file["edges"].as_array().unwrap() {
-                declared(&source, edge)?;
-            }
-        }
-        for edge in r.filemap()["project_edges"].as_array().unwrap() {
-            declared(edge["from"].as_str().unwrap(), edge)?;
-        }
-        for binding in r.config()["input_closure"]["bindings"]
+        let edges = ordered_rows(
+            r.filemap()["files"].as_array().unwrap(),
+            Vec::new(),
+            |file, edges| {
+                let source = format!("file:{}", file["path"].as_str().unwrap());
+                ordered_rows(file["edges"].as_array().unwrap(), edges, |edge, edges| {
+                    declared(&source, edge, edges)
+                })
+            },
+        )?;
+        let edges = ordered_rows(
+            r.filemap()["project_edges"].as_array().unwrap(),
+            edges,
+            |edge, edges| declared(edge["from"].as_str().unwrap(), edge, edges),
+        )?;
+        let bindings = r.config()["input_closure"]["bindings"]
             .as_array()
-            .into_iter()
-            .flatten()
-        {
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let edges = super::visit_rows(bindings, edges, |edges, _, binding| {
             let consumer = binding["consumer"].as_str().unwrap();
-            for input in binding["inputs"].as_array().unwrap() {
-                edges.push((input.as_str().unwrap().to_owned(), consumer.to_owned()));
-            }
-        }
+            super::visit_rows(
+                binding["inputs"].as_array().unwrap(),
+                edges,
+                |mut edges, _, input| {
+                    edges.push((input.as_str().unwrap().to_owned(), consumer.to_owned()));
+                    edges
+                },
+            )
+        });
         let needed = crate::verified_input_coverage::input_closure(&edges, needed);
-        Ok(all
-            .into_iter()
-            .filter(|id| needed.contains(format!("input:{id}").as_str()))
-            .collect())
+        Ok(super::visit_rows(
+            &all.into_iter().collect::<Vec<_>>(),
+            BTreeSet::new(),
+            |out, _, id| {
+                super::apply_if(
+                    out,
+                    needed.contains(format!("input:{id}").as_str()),
+                    |mut out| {
+                        out.insert(id.clone());
+                        out
+                    },
+                )
+            },
+        ))
     })
 }
 
@@ -1300,6 +1381,99 @@ pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, S
 }
 
 verus! {
+pub(crate) fn input_stage<S, F: FnOnce(S) -> Result<S, String>>(state: S, needed: bool, run: F)
+    -> (out: Result<S, String>)
+    requires needed ==> run.requires((state,)),
+    ensures if needed { run.ensures((state,), out) } else { out == Ok(state) },
+{
+    if needed { run(state) } else { Ok(state) }
+}
+
+fn admit_observation<F: FnOnce() -> String>(valid: bool, error: F) -> (out: Result<(),String>)
+    requires !valid ==> error.requires(()),
+    ensures if valid { out == Ok(()) } else { out matches Err(e) && error.ensures((),e) },
+{
+    if valid { Ok(()) } else { Err(error()) }
+}
+
+fn merge_environment<S, C, I, F>(validate: C, inherited: I, fixed: F)
+    -> (out: Result<S, String>)
+    where C: FnOnce() -> Result<(), String>, I: FnOnce() -> Result<S, String>,
+        F: FnOnce(S) -> Result<S, String>,
+    requires validate.requires(()), inherited.requires(()),
+        forall|s:S| #[trigger] fixed.requires((s,)),
+    ensures (out matches Err(e) && validate.ensures((), Err(e))) ||
+        (validate.ensures((), Ok(())) && (
+            (out matches Err(e) && inherited.ensures((), Err(e))) ||
+            (exists|s:S| inherited.ensures((), Ok(s)) && fixed.ensures((s,), out)))),
+{
+    validate()?;
+    let state = inherited()?;
+    fixed(state)
+}
+
+fn check_alias_record<S,D,A,B>(origin: Alias<S,D>, system: A, sdk: B)
+    -> (out: Result<(),String>)
+    where A: FnOnce(S) -> Result<(),String>, B: FnOnce(D) -> Result<(),String>,
+    requires forall|s:S| #[trigger] system.requires((s,)),
+        forall|d:D| #[trigger] sdk.requires((d,)),
+    ensures match origin {
+        Alias::System(s) => system.ensures((s,),out),
+        Alias::Sdk(d) => sdk.ensures((d,),out),
+        Alias::None => out == Ok(()),
+    },
+{
+    match origin {
+        Alias::System(s) => system(s),
+        Alias::Sdk(d) => sdk(d),
+        Alias::None => Ok(()),
+    }
+}
+
+fn project_endpoints<S, E, F, I>(validated: Option<S>, empty: E, endpoint: F, identity: I)
+    -> (out: Result<S, String>)
+    where F: Fn(S, &'static str, bool) -> Result<S, String>, I: FnOnce(S) -> Result<S,String>,
+        E: FnOnce() -> S,
+    requires empty.requires(()), forall|s:S| #[trigger] endpoint.requires((s,"base",true)),
+        forall|s:S| #[trigger] endpoint.requires((s,"candidate",false)),
+        forall|s:S| #[trigger] identity.requires((s,)),
+    ensures match validated {
+        None => out matches Ok(s) && empty.ensures((),s),
+        Some(input) => (out matches Err(e) && endpoint.ensures((input,"base",true),Err(e))) ||
+            (exists|a:S| endpoint.ensures((input,"base",true),Ok(a)) && (
+                (out matches Err(e) && endpoint.ensures((a,"candidate",false),Err(e))) ||
+                (exists|b:S| endpoint.ensures((a,"candidate",false),Ok(b)) && identity.ensures((b,),out)))),
+    },
+{
+    let Some(s) = validated else { return Ok(empty()); };
+    let base = endpoint(s,"base",true)?;
+    let current = endpoint(base,"candidate",false)?;
+    identity(current)
+}
+
+fn resolve_source<T,S,R,X,Y,D,I>(source: CaptureSource<T>, state:S,
+    sysroot:R, xcrun:X, system:Y, sdk:D, installed:I) -> (out:Result<S,String>)
+    where R:FnOnce(S)->Result<S,String>, X:FnOnce(S)->Result<S,String>,
+        Y:FnOnce(S,T)->Result<S,String>, D:FnOnce(S)->Result<S,String>, I:FnOnce(S)->Result<S,String>,
+    requires sysroot.requires((state,)), xcrun.requires((state,)), sdk.requires((state,)),
+        installed.requires((state,)), forall|t:T| #[trigger] system.requires((state,t)),
+    ensures match source {
+        CaptureSource::Sysroot => sysroot.ensures((state,),out),
+        CaptureSource::Xcrun => xcrun.ensures((state,),out),
+        CaptureSource::System(t) => system.ensures((state,t),out),
+        CaptureSource::Sdk => sdk.ensures((state,),out),
+        CaptureSource::Installed => installed.ensures((state,),out),
+    },
+{
+    match source {
+        CaptureSource::Sysroot => sysroot(state),
+        CaptureSource::Xcrun => xcrun(state),
+        CaptureSource::System(alias) => system(state,alias),
+        CaptureSource::Sdk => sdk(state),
+        CaptureSource::Installed => installed(state),
+    }
+}
+
 fn read_blob<S, M, A, B>(store: S, originals: Option<M>, imported: A, local: B)
     -> (out: Result<(String, u64), String>)
     where A: FnOnce(S, M) -> Result<(String, u64), String>, B: FnOnce(S) -> Result<(String, u64), String>,
@@ -2417,50 +2591,52 @@ fn effective_identity(schema: &str, endpoints: &Value, exact: bool) -> Result<St
 /// Compare original per-unit evidence with the same projection of the current
 /// collection obligations, retaining exact environment and endpoint bindings.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c8c86a75d73af41b810e285ebc29105086fad6770a3c6d63140d6f6530868232 Load native endpoint obligations, project the JSON maps using the validated selection, and serialize the recomputed identity.
+// verus-boundary 7c495357d4daa8c2448ee92927b441ccb3a90d8e9218d1b406e8097ea3253365 Apply project_endpoints to native evidence, checking required keys in order, retaining project_file decisions and serializing the refreshed identity.
 pub fn project_effective(
     evidence: &Value,
     old: &Registrations,
     new: &Registrations,
     scope: Option<&crate::wire::Scope>,
 ) -> Result<Value, String> {
-    let Some(mut projected) = start_projection(!evidence.is_null(), || {
+    let input = start_projection(!evidence.is_null(), || {
         check_effective_identity(evidence).map(|()| evidence.clone())
-    })?
-    else {
-        return Ok(Value::Null);
-    };
-    let retired = retired_machine_inputs(old, new);
-    for endpoint in ["base", "candidate"] {
-        let required = endpoint_required_files(endpoint, old, new, scope)?;
-        let files = projected["endpoints"][endpoint]["files"]
-            .as_object_mut()
-            .ok_or("effective input files missing")?;
-        for id in &required {
-            if missing_required_file(
-                files.contains_key(id),
-                endpoint == "base",
-                retired.contains(id.as_str()),
-            ) {
-                return Err(format!("missing effective input {endpoint}: {id}"));
-            }
-        }
-        files.retain(|id, _| {
-            project_file(
-                required.contains(id),
-                endpoint == "base",
-                retired.contains(id.as_str()),
-            )
-        });
-    }
-    projected["identity"] = json!(effective_identity(
-        projected["schema"]
-            .as_str()
-            .ok_or("missing effective input schema")?,
-        &projected["endpoints"],
-        projected.get("identity_schema").is_some(),
-    )?);
-    Ok(projected)
+    })?;
+    let retired = std::cell::LazyCell::new(|| retired_machine_inputs(old, new));
+    project_endpoints(
+        input,
+        || Value::Null,
+        |mut projected, endpoint, base| {
+            let required = endpoint_required_files(endpoint, old, new, scope)?;
+            let files = projected["endpoints"][endpoint]["files"]
+                .as_object_mut()
+                .ok_or("effective input files missing")?;
+            let keys = required.iter().collect::<Vec<_>>();
+            super::transition::ordered_rows(&keys, (), |&id, ()| {
+                admit_observation(
+                    !missing_required_file(
+                        files.contains_key(id),
+                        base,
+                        retired.contains(id.as_str()),
+                    ),
+                    || format!("missing effective input {endpoint}: {id}"),
+                )
+            })?;
+            files.retain(|id, _| {
+                project_file(required.contains(id), base, retired.contains(id.as_str()))
+            });
+            Ok(projected)
+        },
+        |mut projected| {
+            projected["identity"] = json!(effective_identity(
+                projected["schema"]
+                    .as_str()
+                    .ok_or("missing effective input schema")?,
+                &projected["endpoints"],
+                projected.get("identity_schema").is_some(),
+            )?);
+            Ok(projected)
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

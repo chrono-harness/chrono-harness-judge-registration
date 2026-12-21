@@ -5243,7 +5243,10 @@ fn worktree_input_queries_preserve_selected_views_and_path_boundaries() {
     snapshot["tree"]["Optional.lean"] = json!("120000");
     assert!(request(snapshot.clone()).is_err());
     snapshot["tree"] = json!({"../outside": "100644"});
-    assert!(request(snapshot).is_err());
+    let invalid_tree = request(snapshot.clone()).unwrap_err();
+    assert!(invalid_tree.starts_with("tree: "), "{invalid_tree}");
+    snapshot["documents"] = json!({});
+    assert_eq!(request(snapshot).unwrap_err(), invalid_tree);
 
     let paths = [
         ".chrono-harness/state/report",
@@ -7019,6 +7022,22 @@ fn input_profile_keeps_credentials_out_of_snapshots_and_validates_optional_units
     );
     assert!(query(&config, true).is_err());
     let environment = |observed| chrono_judge_registration::inputs::environment(&config, &observed);
+    let mut overlap = config.clone();
+    overlap["environment"]["values"] = json!({"PATH":"fixed"});
+    let merge =
+        |snapshot: Value| chrono_judge_registration::inputs::environment(&overlap, &snapshot);
+    assert_eq!(
+        merge(json!({"PATH":"inherited", "TOKEN":null})).unwrap()["PATH"],
+        "fixed"
+    );
+    assert_eq!(
+        merge(json!({"TOKEN":null})).unwrap_err(),
+        "missing retained environment variable PATH"
+    );
+    assert_eq!(
+        merge(json!({"EXTRA":"", "PATH":false})).unwrap_err(),
+        "unregistered retained environment variable EXTRA"
+    );
     let empty = environment(json!({"PATH":"", "TOKEN":null})).unwrap();
     assert_eq!(empty["PATH"], "");
     assert!(!empty.contains_key("TOKEN"));
@@ -7562,6 +7581,25 @@ fn sdk_alias_records_require_a_selected_v3_blob() {
             "sha256":digest,"length":7,"sdk_alias":alias}}
     });
     assert!(snapshot_shape(&snapshot).is_ok());
+
+    let mut faults = snapshot.clone();
+    faults["config_digest"] = json!("broken");
+    faults["environment"] = json!({"PATH":false});
+    faults["files"][""] = json!(null);
+    assert_eq!(
+        snapshot_shape(&faults).unwrap_err(),
+        "E_INPUT_SNAPSHOT: invalid config digest"
+    );
+    faults["config_digest"] = snapshot["config_digest"].clone();
+    assert_eq!(
+        snapshot_shape(&faults).unwrap_err(),
+        "E_INPUT_SNAPSHOT: environment values must be strings or null"
+    );
+    faults["environment"] = json!({});
+    assert_eq!(
+        snapshot_shape(&faults).unwrap_err(),
+        "E_INPUT_SNAPSHOT: empty file ID"
+    );
 
     let mut both = snapshot.clone();
     both["files"]["sdk"]["system_alias"] = json!({});

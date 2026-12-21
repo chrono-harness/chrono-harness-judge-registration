@@ -227,7 +227,7 @@ pub fn documents(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 14ec2348098a7f8ea9bb938f1b14800885a127a7a9bc0d976cf13e4589803f3b Read the installed Git views and selector process, then pass semantic fields and both document readers through semantic_document, selected_blob and endpoint_documents.
+// verus-boundary ea2af88fe470e67b87e786e506e13268dafcda9fcc0da542f8caf904fc903735 Supply selector process and JSON observations to selector_plan. Collect prior outputs and semantic_document paths via visit_rows and index_rows before selected_blob and endpoint_documents.
 fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Value, String> {
     let (a, b, _) = installed_views(req, reader, None)?;
     let changed = req.delta.iter().map(|d| d.path.as_str()).collect();
@@ -239,11 +239,19 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
         .map_err(|e| e.to_string())?;
     let (timeout, output_bytes) = crate::schema::protocol_limits(protocol)?;
     let limit = usize::try_from(output_bytes).map_err(|e| e.to_string())?;
+    let prior = |field: &str| {
+        super::visit_rows(&req.prior_results, Vec::new(), |values, _, row| {
+            super::write_optional(values, row.outputs.get(field), |mut values, value| {
+                values.push(value);
+                values
+            })
+        })
+    };
     let input = json!({
         "base": base["endpoint"], "candidate":candidate["endpoint"], "delta":req.delta,
         "impact":req.impact,
-        "prior_impacts":req.prior_results.iter().filter_map(|r|r.outputs.get("impact")).collect::<Vec<_>>(),
-        "prior_costs":req.prior_results.iter().filter_map(|r|r.outputs.get("costs")).collect::<Vec<_>>(),
+        "prior_impacts":prior("impact"),
+        "prior_costs":prior("costs"),
         "binding":{"base":req.base.commit,"candidate":req.candidate.commit,"candidate_tree":req.candidate.tree,
                    "registry_digest":req.registries.digest,"context_digest":req.context.sha256}
     });
@@ -266,29 +274,35 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
         || crate::wire::decode(&result.stdout_bytes),
         |code| format!("classification selector exited {code}"),
     )?;
-    let named: BTreeSet<_> = [&a, &b]
-        .iter()
-        .flat_map(|endpoint| endpoint.config()["semantic_fields"].as_array().unwrap())
-        .filter_map(|rule| {
-            semantic_document(
-                rule["pointers"].as_array().unwrap().len(),
-                rule["path"].as_str(),
-            )
-        })
-        .collect();
-    let present = |candidate: bool| {
-        req.delta
-            .iter()
-            .filter(|d| {
-                selected_blob(
-                    named.contains(d.path.as_str()),
-                    candidate,
-                    d.old_blob.is_some(),
-                    d.new_blob.is_some(),
+    let named = super::visit_rows(&[&a, &b], BTreeSet::new(), |named, _, &endpoint| {
+        super::index_rows(
+            Some(endpoint.config()["semantic_fields"].as_array().unwrap()),
+            named,
+            |rule| {
+                semantic_document(
+                    rule["pointers"].as_array().unwrap().len(),
+                    rule["path"].as_str(),
                 )
+            },
+            |mut named, path, _| {
+                named.insert(path);
+                named
+            },
+        )
+    });
+    let present = |candidate: bool| {
+        super::visit_rows(&req.delta, BTreeSet::new(), |paths, _, d| {
+            let present = selected_blob(
+                named.contains(d.path.as_str()),
+                candidate,
+                d.old_blob.is_some(),
+                d.new_blob.is_some(),
+            );
+            super::apply_if(paths, present, |mut paths| {
+                paths.insert(d.path.as_str());
+                paths
             })
-            .map(|d| d.path.as_str())
-            .collect()
+        })
     };
     let read = |commit: &str, path: &str| reader.blob(&req.candidate.root, commit, path);
     let (before, after) = endpoint_documents(

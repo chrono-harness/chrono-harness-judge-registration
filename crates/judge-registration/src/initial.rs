@@ -184,7 +184,7 @@ pub fn judge(req: &Request) -> Response {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d67aa67667e70ccf061fd9955f5dbc466634271a24641ef38440f5b16f3089d3 Bind filesystem, Git and protocol observations to check_origin, profile_bytes, initial_binding, initial_state, initial_checkout and initial_inventory and serialize inventory_output.
+// verus-boundary c58aabec75b21dd4596793f01f4d19a993e68d8bffb5fa5b3b6cf096b766af6d Supply native Git, checkout and profile observations to ordered_rows and first_match before inventory_output gates publication.
 fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> crate::Result<()> {
     req.validate()?;
     let root = &req.candidate.root;
@@ -220,26 +220,22 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> cr
             req.profile_path
         )
     })?;
-    for (index, binding) in profile["judges"]
+    let judges = profile["judges"]
         .as_array()
-        .ok_or("initial judge bindings")?
-        .iter()
-        .enumerate()
-    {
+        .ok_or("initial judge bindings")?;
+    let bindings = judges.iter().enumerate().collect::<Vec<_>>();
+    super::transition::ordered_rows(&bindings, (), |&(index, binding), ()| {
         crate::schema::judge_fields(binding)
-            .map_err(|e| format!("{}#/judges/{index}: {e}", req.profile_path))?;
-    }
+            .map_err(|e| format!("{}#/judges/{index}: {e}", req.profile_path))
+    })?;
     wire::evidence::<()>(json!({"operation":"validate-initial-profile","profile":profile}))?;
     require_initial(
         profile["host_config"] == req.config_path,
         || "initial host config mismatch",
     )?;
-    let binding = profile["judges"]
-        .as_array()
-        .ok_or("initial judge bindings")?
-        .iter()
-        .find(|b| b["id"] == req.judge_id)
+    let index = crate::inputs::first_match(judges, |b| b["id"] == req.judge_id)
         .ok_or("initial judge unregistered")?;
+    let binding = &judges[index];
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let image = wire::bound_judge_path(root, binding)?;
     require_initial(
@@ -253,15 +249,16 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> cr
         wire::digest(&values)? == req.registry_digest,
         || "initial registry digest mismatch",
     )?;
-    for (path, original) in &snapshot.bytes {
+    let originals = snapshot.bytes.iter().collect::<Vec<_>>();
+    super::transition::ordered_rows(&originals, (), |&(path, original), ()| {
         require_initial(
             super::registry_bytes_match(
                 original,
                 &fs::read(checked_path(root, path)?).map_err(|e| e.to_string())?,
             ),
             || format!("checkout registry differs from candidate: {path}"),
-        )?;
-    }
+        )
+    })?;
     let binding = &req.observations["registry_binding"];
     initial_binding(
         snapshot.selection.is_some(),
@@ -310,7 +307,10 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> cr
     let inventory = reader.inventory()?;
     let tree = inventory.entries;
     initial_inventory(inventory.delta.is_some(), || {
-        tree.values().any(|e| !inventory_entry(&e.kind, &e.mode))
+        crate::inputs::first_match(&tree.values().collect::<Vec<_>>(), |e| {
+            !inventory_entry(&e.kind, &e.mode)
+        })
+        .is_some()
     })?;
     crate::references(
         reader,
@@ -322,14 +322,16 @@ fn evaluate(req: &Request, response: &mut Response, reader: &InstalledGit) -> cr
         &tree,
         response,
     )?;
-    if let Some(output) = inventory_output(response.status == Status::Pass, || {
+    let output = inventory_output(response.status == Status::Pass, || {
         json!({"scope":"schema-references-checkout",
             "candidate":req.candidate.commit,"tree":req.candidate.tree,"files":tree.len(),
             "registry_digest":req.registry_digest,"profile_sha256":req.profile_sha256,
             "governance":"not-evaluated","input_closure":r.config()["input_closure"],
             "remaining":["activation","judge execution for a real DELTA","complete input declarations and observations"]})
-    }) {
-        response.outputs.insert("inventory".into(), output);
-    }
+    });
+    super::write_optional(&mut response.outputs, output, |outputs, value| {
+        outputs.insert("inventory".into(), value);
+        outputs
+    });
     Ok(())
 }
