@@ -294,9 +294,9 @@ fn artifact_output<'a,T,F:Fn(&'a T)->Option<&'a str>>(rows:&'a [T], output:&str,
     }
     match found {
         None => registered_output(None,false,output),
-        Some((k,path)) => {
-            assert(matching.ensures((&rows[k as int],),Some(path)));
-            assert forall|j:int| 0 <= j < rows.len() && j!=k implies
+        Some((_k,path)) => {
+            assert(matching.ensures((&rows[_k as int],),Some(path)));
+            assert forall|j:int| 0 <= j < rows.len() && j!=_k implies
                 #[trigger] matching.ensures((&rows[j],),None) by {}
             registered_output(Some(path),false,output)
         },
@@ -1004,7 +1004,7 @@ pub fn append_declaration<T>(values: &mut Vec<T>, declaration: T)
 
 /// Shared by full and scoped consumers. Legacy scripts retain their single execute alias.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 29927f7f09f8710262d7b4eb5ac7f698bc7e7fb1ef3fd599d2eedca46a675151 Read group and action maps and register owners using binding_source, selected_groups, test_action, bound_operation and register_identity.
+// verus-boundary eecce871c212a04b08d6e87acf6744fa077ed9f042a0ae1a14f67c4a8cc1c9f7 Read group and action maps and register owners using binding_source, selected_groups, test_action, bound_operation and register_identity.
 pub fn test_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBinding>>, String> {
     let mut out: BTreeMap<String, Vec<TestBinding>> = BTreeMap::new();
     let mut explicit = BTreeSet::new();
@@ -1047,7 +1047,7 @@ pub fn test_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBindin
                                 .map_err(|()| "E_TEST_BINDING: action key must be a string")?,
                         ))
                     })
-                    .collect::<Result<Vec<_>, String>>()?
+                    .collect::<Result<Vec<_>, String>>()
             })?;
             let mut selected = BTreeSet::new();
             for (test, key) in groups {
