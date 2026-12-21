@@ -236,6 +236,39 @@ fn retirement_structure_requires_a_declared_unique_current_replacement() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn repair_requires_one_matching_record_and_the_exact_definition_set() {
+    use chrono_judge_registration::ambiguity_repaired;
+    let mut docs = support::values();
+    support::script_pair(&mut docs, "st");
+    let workflow = docs.get_mut(support::WORKFLOW).unwrap();
+    workflow["schema_version"] = json!(3);
+    let repair =
+        json!({"node":"test:t","definitions":["project:t","script:old"],"replacement":"test:t"});
+    workflow["historical_profiles"] = json!([{
+        "id":"test","script":"s","test":"st","mappings":[],"legacy_records":[],
+        "ambiguities":[{"node":"test:unrelated","definitions":["other"],"replacement":"test:st"},repair],
+        "from_versions":{"config":1,"projects":1,"workflow":1,"filemap":1,"judges":1},
+        "to_versions":{"config":5,"projects":1,"workflow":3,"filemap":1,"judges":2}
+    }]);
+    let ids = ["script:old".to_owned(), "project:t".to_owned()];
+    let run = |docs: &support::Values, definitions: &[String]| {
+        ambiguity_repaired(&support::load(docs), "test:t", definitions)
+    };
+    assert!(run(&docs, &ids));
+    assert!(!run(&docs, &ids[..1]));
+    let mut missing = docs.clone();
+    missing.get_mut(support::WORKFLOW).unwrap()["historical_profiles"][0]["ambiguities"][1]["replacement"] =
+        json!("test:st");
+    assert!(!run(&missing, &ids));
+    docs.get_mut(support::WORKFLOW).unwrap()["historical_profiles"][0]["ambiguities"]
+        .as_array_mut()
+        .unwrap()
+        .push(repair);
+    assert!(!run(&docs, &ids));
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn retirement_query_binds_each_requested_test_to_its_original_decision() {
     let old = support::values();
     let mut candidate = old.clone();
@@ -332,6 +365,11 @@ fn scoped_ci_receives_only_requested_retirements_with_the_old_cost_and_definitio
         schedule(&altered, &[], "schedule")["result"]["Ok"]["retirements"],
         json!({})
     );
+    let mut unrelated = cost.clone();
+    unrelated["test"] = json!("other");
+    altered.get_mut(support::FM).unwrap()["test_costs"] = json!([unrelated, cost]);
+    let later = schedule(&altered, &["test:t"], "schedule");
+    assert_eq!(later["result"]["Ok"]["retirements"]["test:t"], *row);
     altered.get_mut(support::FM).unwrap()["test_costs"] = json!([cost, cost]);
     for selected in [&["test:t"][..], &[]] {
         assert_eq!(

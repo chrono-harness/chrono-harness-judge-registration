@@ -197,7 +197,7 @@ struct Binding {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 48056fea476eb22447218abe6394a0782e56eb9434f5db86eb30c81dac5cfaa4 Traverse sorted test names, pass the matching JSON cost rows to old_cost after retirement validation, and serialize definitions.
+// verus-boundary 0858f51e981f74e828274f71b7d6aff6d54c66efafbc5520055ae2d13ff490a2 Read old cost rows and strip the test prefix for matching_rows, then resolve the unique old_cost model and serialize definitions.
 fn retirements(
     old: &Registrations,
     new: &Registrations,
@@ -206,14 +206,14 @@ fn retirements(
     let mut rows = BTreeMap::new();
     for test in tests {
         let replacement = transition::validate_test_retirement(old, new, test)?;
-        let mut costs = old.filemap()["test_costs"]
+        let costs = old.filemap()["test_costs"]
             .as_array()
-            .ok_or("E_RETIREMENT: old test costs missing")?
-            .iter()
-            .filter(|row| row["test"].as_str() == test.strip_prefix("test:"));
+            .ok_or("E_RETIREMENT: old test costs missing")?;
+        let name = test.strip_prefix("test:");
+        let (first, another) = transition::matching_rows(costs, |row| row["test"].as_str() == name);
         let (reference, model) = old_cost(
-            costs.next(),
-            costs.next().is_some(),
+            first,
+            another,
             |row| row["cost"].as_str(),
             |reference| old.filemap()["cost_models"].get(*reference),
             || format!("E_RETIREMENT: old test cost missing/ambiguous: {test}"),
