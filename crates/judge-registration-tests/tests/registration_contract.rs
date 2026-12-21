@@ -2661,6 +2661,31 @@ fn rename_is_delete_add_and_no_delta_still_checks_inputs() {
     assert!(finding(&h.run().1, "E_SNAPSHOT_DIRTY"));
 }
 #[test]
+fn checkout_accumulates_dirty_and_hidden_flags_without_publishing() {
+    let h = Host::new();
+    let checkout = json!({"head":h.candidate,"tracked":["document.txt"],"untracked":[],
+        "index_flags":[{"tag":"h","path":"document.txt"},{"tag":"S","path":"second.txt"}]});
+    write(
+        h.root(),
+        ".chrono-harness/state/fixture-checkout.json",
+        &checkout,
+    );
+    let (exit, report) = h.run();
+    assert_eq!(exit, 2, "{report:#}");
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings[0]["code"], "E_SNAPSHOT_DIRTY", "{report:#}");
+    assert_eq!(
+        findings[1]["message"],
+        "unsupported index flag h: document.txt"
+    );
+    assert_eq!(
+        findings[2]["message"],
+        "unsupported index flag S: second.txt"
+    );
+    assert!(report["outputs"].get("registration_view").is_none());
+}
+
+#[test]
 fn hidden_index_flags_and_submodules_are_visible_errors() {
     for flag in ["--assume-unchanged", "--skip-worktree"] {
         let h = Host::new();
