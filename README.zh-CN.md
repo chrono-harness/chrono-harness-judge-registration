@@ -1,6 +1,6 @@
 # chrono-harness-judge-registration
 
-新采集基线时，Inputs 向登记器传入 `baseline: true` 和带 `base`、`candidate`、`commit` 的 `endpoint`。采集提交必须等于基线且与候选不同。投影省去已登记的安装程序及相对安装成员，普通文件仍按原范围采集。复用旧结果仍须提供原始证据。
+新采集基线时，Inputs 向登记器传入 `baseline: true` 和带 `base`、`candidate`、`commit` 的 `endpoint`。采集提交必须等于基线且与候选不同。采集和 DELTA 查询保留检出内的普通文件，结果可以为空。二者跳过绝对路径（含系统别名）、SDK 和 Xcode 输入、sysroot 成员、已登记的安装程序及相对安装成员。候选仍实测所选机器输入。复用旧结果仍须提供原始证据。
 
 [English](README.md) · [安装与检查](.chrono-harness/USAGE.zh-CN.md) · [中文规范](spec/catalog.zh-CN.json)
 

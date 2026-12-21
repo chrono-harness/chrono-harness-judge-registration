@@ -45,6 +45,18 @@ fn installed_program_link_requires_each_registration_condition(digest: &str)
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn fresh_baseline_preserves_checkout_files_and_skips_machine_origins() {
+    use policy::omit_baseline_input;
+    expect(omit_baseline_input(true, false, false, false, false, false));
+    expect(omit_baseline_input(false, true, false, true, false, false));
+    expect(omit_baseline_input(false, false, true, true, false, false));
+    expect(omit_baseline_input(false, false, false, true, true, true));
+    expect(!omit_baseline_input(false, false, false, true, true, false));
+    expect(!omit_baseline_input(false, false, false, true, false, true));
+    expect(!omit_baseline_input(false, false, false, false, true, true));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn installed_program_target_must_be_external_and_digest_equal() {
     expect(policy::admit_installed_input_location(false).is_ok());
     expect(policy::admit_installed_input_location(true).is_err());
