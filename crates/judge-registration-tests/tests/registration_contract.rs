@@ -4058,12 +4058,23 @@ fn filemap_tree_view_validates_reservation_schema_even_with_no_matches() {
         ("surface", json!("invalid-surface")),
         ("cost", json!(17)),
         ("edges", json!([{"kind":"unknown-edge","to":"project:p"}])),
+        ("edges", json!([{"kind":"compile","to":""}])),
+        ("edges", json!([{"from":"a","kind":"compile","to":"b"}])),
         ("symlink", json!("dir/other.lean")),
     ] {
         query["documents"][support::FM]["reserved_files"] = json!([valid]);
         query["documents"][support::FM]["reserved_files"][0][field] = value;
         assert_tree_filemap_rejected(&query);
     }
+    query["documents"][support::FM]["reserved_files"] = json!([valid]);
+    query["documents"][support::FM]["reserved_files"][0]["edges"] = json!([
+        {"kind":"bad-first","to":"p"}, {"kind":"bad-second","to":"q"}
+    ]);
+    let failed = filemap_cli("filemap-tree-view-v1", &query);
+    assert!(!failed.status.success());
+    let diagnostic = String::from_utf8_lossy(&failed.stderr);
+    assert!(diagnostic.contains("bad-first"), "{diagnostic}");
+    assert!(!diagnostic.contains("bad-second"), "{diagnostic}");
     query["documents"][support::FM]
         .as_object_mut()
         .unwrap()
