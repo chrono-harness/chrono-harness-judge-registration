@@ -126,6 +126,65 @@ fn finish_evaluation<S,T,R,F,P>(state: S, previous: Option<&str>, readiness: R, 
     Ok(())
 }
 
+fn closure_passes<B,S,T,F,G>(bindings: Option<B>, version: Option<u64>, complete: bool, scoped: bool,
+    inspect: F, omissions: G) -> (out: Vec<T>)
+    where F: FnOnce(B) -> (Vec<T>,S), G: FnOnce(Vec<T>,S) -> Vec<T>,
+    requires forall|b:B| bindings == Some(b) ==> #[trigger] inspect.requires((b,)),
+        forall|v:Vec<T>,s:S| #[trigger] omissions.requires((v,s)),
+    ensures match bindings {
+        None => out.len() == 0,
+        Some(b) => exists|v:Vec<T>,s:S| #[trigger] inspect.ensures((b,), (v,s)) &&
+            if (version matches Some(n) && 3 <= n <= 5) && (complete || scoped) {
+                omissions.ensures((v,s),out)
+            } else { out == v },
+    },
+{
+    let Some(rows) = bindings else { return Vec::new(); };
+    let (findings, state) = inspect(rows);
+    assert(inspect.ensures((rows,), (findings,state)));
+    if check_all_inputs(version, complete, scoped) { omissions(findings, state) }
+    else { findings }
+}
+
+#[verifier::prophetic]
+spec fn role_reported<T,W,M>(before: Seq<T>, role: InputRole, wrong: W, missing: M, after: Seq<T>) -> bool
+    where W: FnOnce() -> T, M: FnOnce() -> T,
+{
+    match role {
+        InputRole::Valid => after == before,
+        InputRole::Wrong => exists|e:T| #[trigger] wrong.ensures((),e) && after == before.push(e),
+        InputRole::Missing => exists|e:T| #[trigger] missing.ensures((),e) && after == before.push(e),
+    }
+}
+
+fn report_role<T,W,M>(mut findings: Vec<T>, role: InputRole, wrong: W, missing: M)
+    -> (out: Vec<T>)
+    where W: FnOnce() -> T, M: FnOnce() -> T,
+    requires wrong.requires(()), missing.requires(()),
+    ensures role_reported(findings@,role,wrong,missing,out@),
+{
+    match role {
+        InputRole::Valid => {},
+        InputRole::Wrong => findings.push(wrong()),
+        InputRole::Missing => findings.push(missing()),
+    }
+    findings
+}
+
+fn report_input<T,W,M,E>(findings: Vec<T>, role: InputRole, missing_edge: bool,
+    wrong: W, missing: M, edge: E) -> (out: Vec<T>)
+    where W: FnOnce() -> T, M: FnOnce() -> T, E: FnOnce() -> T,
+    requires wrong.requires(()), missing.requires(()), edge.requires(()),
+    ensures exists|prior:Seq<T>| #[trigger] role_reported(findings@,role,wrong,missing,prior)
+        && if missing_edge {
+        exists|e:T| #[trigger] edge.ensures((),e) && out@ == prior.push(e)
+    } else { out@ == prior },
+{
+    let mut result = report_role(findings, role, wrong, missing);
+    if missing_edge { result.push(edge()); }
+    result
+}
+
 fn closure_input(allowed: Option<bool>, edge: bool) -> (out: (InputRole, bool))
     ensures out.0 == match allowed {
         None => InputRole::Missing, Some(false) => InputRole::Wrong, Some(true) => InputRole::Valid,
@@ -630,6 +689,102 @@ fn context_route(v2: bool, kind: Option<&str>) -> (push: std::result::Result<boo
 fn evidence_digest(null: bool, text: Option<&str>) -> (ok: bool)
     ensures ok == (null || (text matches Some(s) && wire::digest_text(s@))),
 { null || match text { Some(value) => wire::is_digest(value), None => false } }
+
+fn selected_checkout<A,T,F,G>(bound: bool, artifacts: F, checkout: G)
+    -> (out: Result<Option<(A,T)>>)
+    where F: FnOnce() -> Result<A>, G: FnOnce(&A) -> Result<T>,
+    requires artifacts.requires(()), forall|a:&A| #[trigger] checkout.requires((a,)),
+    ensures if !bound { out == Ok(None) } else {
+        (out matches Err(e) && artifacts.ensures((), Err(e))) ||
+        exists|a:A| #[trigger] artifacts.ensures((), Ok(a)) && match out {
+            Err(e) => checkout.ensures((&a,), Err(e)),
+            Ok(Some((b,t))) => b == a && checkout.ensures((&a,), Ok(t)),
+            _ => false,
+        }
+    },
+{
+    if !bound { return Ok(None); }
+    let dirs = artifacts()?;
+    let observed = checkout(&dirs)?;
+    Ok(Some((dirs, observed)))
+}
+
+// Apply diagnostics and declarations to the state returned by the preceding step.
+#[verifier::prophetic]
+spec fn applied<S,F: FnOnce(S) -> S>(state: S, enabled: bool, apply: F, out: S) -> bool {
+    if enabled { apply.ensures((state,), out) } else { out == state }
+}
+
+fn apply_if<S,F: FnOnce(S) -> S>(state: S, enabled: bool, apply: F) -> (out: S)
+    requires enabled ==> apply.requires((state,)),
+    ensures applied(state, enabled, apply, out),
+{
+    if enabled { apply(state) } else { state }
+}
+
+fn write_optional<S,T,F: FnOnce(S,T) -> S>(state: S, field: Option<T>, write: F) -> (out: S)
+    requires forall|v:T| field == Some(v) ==> #[trigger] write.requires((state,v)),
+    ensures match field {
+        None => out == state, Some(v) => write.ensures((state,v), out),
+    },
+{
+    match field { None => state, Some(v) => write(state,v) }
+}
+
+fn visit_rows<'a,T,S,F>(rows: &'a [T], initial: S, visit: F) -> (out: S)
+    where F: Fn(S, usize, &'a T) -> S,
+    requires forall|s:S,i:usize,t:&'a T| #[trigger] visit.requires((s,i,t)),
+    ensures exists|states:Seq<S>| states.len() == rows.len()+1 &&
+        states[0] == initial && states.last() == out &&
+        forall|j:int| 0 <= j < rows.len() ==>
+            #[trigger] visit.ensures((states[j],j as usize,&rows@[j]), states[j+1]),
+{
+    let mut state = initial;
+    let ghost mut states = seq![initial];
+    for i in 0..rows.len()
+        invariant
+            forall|s:S,k:usize,t:&'a T| #[trigger] visit.requires((s,k,t)),
+            states.len() == i+1, states[0] == initial, states.last() == state,
+            forall|j:int| 0 <= j < i ==>
+                #[trigger] visit.ensures((states[j],j as usize,&rows@[j]), states[j+1]),
+    {
+        state = visit(state, i, &rows[i]);
+        proof {
+            assert forall|j:int| 0 <= j <= i implies #[trigger] visit.ensures(
+                (states.push(state)[j],j as usize,&rows@[j]), states.push(state)[j+1]) by {
+                if j < i { assert(visit.ensures((states[j],j as usize,&rows@[j]), states[j+1])); }
+            }
+            states = states.push(state);
+        }
+    }
+    state
+}
+
+fn checkout_diagnostics<S,C,D,F,U>(state: S, same: bool, dirty: bool,
+    changed: C, modified: D, flags: F, entries: U) -> (out: S)
+    where C: FnOnce(S) -> S, D: FnOnce(S) -> S, F: FnOnce(S) -> S, U: FnOnce(S) -> S,
+    requires changed.requires((state,)),
+        forall|s:S| #[trigger] modified.requires((s,)),
+        forall|s:S| #[trigger] flags.requires((s,)),
+        forall|s:S| #[trigger] entries.requires((s,)),
+    ensures exists|a:S,b:S,c:S|
+        applied(state, !same, changed, a) &&
+        #[trigger] applied(a, dirty, modified, b) &&
+        #[trigger] flags.ensures((b,),c) && entries.ensures((c,),out),
+{
+    let a = apply_if(state, !same, changed);
+    let b = apply_if(a, dirty, modified);
+    let c = flags(b);
+    entries(c)
+}
+
+fn unsupported_path<'a,T>(path: &'a T, kind: &str, mode: &str) -> (out: Option<&'a T>)
+    ensures out == if kind@ == "blob"@ && (mode@ == "100644"@ || mode@ == "100755"@ || mode@ == "120000"@) {
+        None
+    } else { Some(path) },
+{
+    if supported_entry(kind,mode) { None } else { Some(path) }
+}
 
 fn checkout_matches(head: &str, expected: &str, same_tracked: bool, paths: bool, flags: bool) -> (ok: bool)
     ensures ok == (head@ == expected@ && same_tracked && paths && flags),
@@ -1434,7 +1589,7 @@ pub(crate) fn endpoint_bindings_match(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9c8b41e54ec51c86a60aacd98298a4e45bfcfd45ba7a4ecf556999b198e8cb39 Read request-bound Git, disk and context fields for check_endpoints, check_snapshots, context_checks and validate_origin. Render findings and materialize finish_evaluation outputs.
+// verus-boundary 90b8b7f6e93ccf94f11657a8ad890b60a1731f8fdaa7780a244bb9be61d2c7fa Supply Git, disk and JSON observations to the endpoint, selected_checkout, snapshot and context checks. Format checkout_diagnostics and write finish_evaluation outputs via write_optional.
 fn evaluate(
     req: &Request,
     r: &mut Response,
@@ -1500,11 +1655,21 @@ fn evaluate(
     let candidate_snapshot = reader.snapshot("candidate")?;
     let cv = &candidate_snapshot.values;
     let candidate_identity = facts::registry_identity(cv, &req.config_path)?;
-    if !endpoint_bindings_match(
-        &req.observations["registry_bindings"],
-        &base_snapshot,
-        &candidate_snapshot,
-    ) {
+    let Some((artifact_directories, observed)) = selected_checkout(
+        endpoint_bindings_match(
+            &req.observations["registry_bindings"],
+            &base_snapshot,
+            &candidate_snapshot,
+        ),
+        || {
+            facts::artifact_directories(
+                cv.get(&candidate_identity.effective_path)
+                    .ok_or("missing effective candidate config")?,
+            )
+        },
+        |dirs| reader.checkout_excluding(root, &req.candidate.commit, dirs),
+    )?
+    else {
         issue(
             r,
             "E_IDENTITY",
@@ -1513,12 +1678,7 @@ fn evaluate(
             true,
         );
         return Ok(());
-    }
-    let artifact_directories = facts::artifact_directories(
-        cv.get(&candidate_identity.effective_path)
-            .ok_or("missing effective candidate config")?,
-    )?;
-    let observed = reader.checkout_excluding(root, &req.candidate.commit, &artifact_directories)?;
+    };
     let compare = |root: &Path, p: &String, original: &Vec<u8>| {
         let disk = fs::read(checked_path(root, p)?).map_err(|e| e.to_string())?;
         Ok(registry_bytes_match(original, &disk))
@@ -1711,63 +1871,75 @@ fn evaluate(
         }
     };
     let observed_paths = outside_artifacts(&artifact_directories, &observed.untracked);
-    if !checkout_matches(
-        &observed.head,
-        &req.checkout.head,
-        observed.tracked == req.checkout.tracked,
-        observed_paths == outside_artifacts(&artifact_directories, &req.checkout.untracked),
-        observed.index_flags == req.checkout.index_flags,
-    ) {
-        issue(
-            r,
-            "E_IDENTITY",
-            "checkout observations changed since request",
-            "/checkout",
-            true,
-        );
-    }
-    if checkout_is_dirty(
-        &observed.head,
-        &req.candidate.commit,
-        observed.tracked.len(),
-        observed_paths.len(),
-    ) {
-        issue(
-            r,
-            "E_SNAPSHOT_DIRTY",
-            format!(
-                "head={}, tracked={:?}, nonartifact={:?}",
-                observed.head, observed.tracked, observed_paths
-            ),
-            "/checkout",
-            false,
-        );
-    }
-    for flag in &observed.index_flags {
-        if flag.hides_changes() {
+    let r = checkout_diagnostics(
+        r,
+        checkout_matches(
+            &observed.head,
+            &req.checkout.head,
+            observed.tracked == req.checkout.tracked,
+            observed_paths == outside_artifacts(&artifact_directories, &req.checkout.untracked),
+            observed.index_flags == req.checkout.index_flags,
+        ),
+        checkout_is_dirty(
+            &observed.head,
+            &req.candidate.commit,
+            observed.tracked.len(),
+            observed_paths.len(),
+        ),
+        |response| {
             issue(
-                r,
-                "E_INPUT_UNSUPPORTED",
-                format!("unsupported index flag {}: {}", flag.tag, flag.path),
-                "/checkout/index_flags",
+                response,
+                "E_IDENTITY",
+                "checkout observations changed since request",
+                "/checkout",
                 true,
             );
-        }
-    }
-    let unsupported: Vec<_> = ct
-        .iter()
-        .filter(|(_, e)| !supported_entry(&e.kind, &e.mode))
-        .map(|(path, _)| path)
-        .collect();
-    if !unsupported.is_empty() {
-        issue(
-            r,
-            "E_INPUT_UNSUPPORTED",
-            format!("unsupported entries: {:?}", unsupported),
-            "/candidate/tree",
-            true,
-        );
-    }
+            response
+        },
+        |response| {
+            issue(
+                response,
+                "E_SNAPSHOT_DIRTY",
+                format!(
+                    "head={}, tracked={:?}, nonartifact={:?}",
+                    observed.head, observed.tracked, observed_paths
+                ),
+                "/checkout",
+                false,
+            );
+            response
+        },
+        |response| {
+            visit_rows(&observed.index_flags, response, |response, _, flag| {
+                apply_if(response, flag.hides_changes(), |response| {
+                    issue(
+                        response,
+                        "E_INPUT_UNSUPPORTED",
+                        format!("unsupported index flag {}: {}", flag.tag, flag.path),
+                        "/checkout/index_flags",
+                        true,
+                    );
+                    response
+                })
+            })
+        },
+        |response| {
+            let unsupported: Vec<_> = ct
+                .iter()
+                .filter_map(|(path, e)| unsupported_path(path, &e.kind, &e.mode))
+                .collect();
+            apply_if(response, !unsupported.is_empty(), |response| {
+                issue(
+                    response,
+                    "E_INPUT_UNSUPPORTED",
+                    format!("unsupported entries: {:?}", unsupported),
+                    "/candidate/tree",
+                    true,
+                );
+                response
+            })
+        },
+    );
     finish_evaluation(
         (r, view),
         old.config["status"].as_str(),
@@ -1789,19 +1961,29 @@ fn evaluate(
             Ok((response.status == Status::Pass, view))
         },
         |view, enforcement| {
-            if let Some(coverage) = new.config["input_closure"].get("coverage") {
-                admitted.insert(
-                    "input_coverage".into(),
-                    value!({
-                        "schema": "chrono-input-coverage-result/v1",
-                        "scope": "declared-domains", "declaration": coverage,
-                        "completeness_proven": false
-                    }),
-                );
-            }
-            if let Some(units) = new.config().get("execution_units") {
-                admitted.insert("execution_units".into(), units.clone());
-            }
+            let admitted = write_optional(
+                admitted,
+                new.config["input_closure"].get("coverage"),
+                |admitted, coverage| {
+                    admitted.insert(
+                        "input_coverage".into(),
+                        value!({
+                            "schema": "chrono-input-coverage-result/v1",
+                            "scope": "declared-domains", "declaration": coverage,
+                            "completeness_proven": false
+                        }),
+                    );
+                    admitted
+                },
+            );
+            let admitted = write_optional(
+                admitted,
+                new.config().get("execution_units"),
+                |admitted, units| {
+                    admitted.insert("execution_units".into(), units.clone());
+                    admitted
+                },
+            );
             admitted.insert(
                 "registration_view".into(),
                 registration_output(
@@ -1965,116 +2147,130 @@ fn readiness(
 /// node inventory, but it never discovers additional dependencies from the
 /// filesystem, commands, language or directory layout.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 054dc516635faae9bed7ab0f5f42fb905b769fb7ae5fdf068f46a0fb01740512 Observe JSON fields and node/edge membership for index_rows, input_role, closure_input and unbound_input. Render diagnostics at the observed indexes.
+// verus-boundary bf66316a5ca1e255bfe9a03ae0aeba1ce891c92d712b2f3ebd7ee26823a5851a Supply JSON and BTreeMap observations to closure_passes and visit_rows, and format the role, edge and omission findings.
 pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    let mut issue = |code: &str, message: String, reference: String| {
-        findings.push(Finding {
-            code: code.into(),
-            level: "error".into(),
-            message,
-            delta_refs: vec![reference],
-            causes: vec![],
-        });
+    let issue = |code: &str, message: String, reference: String| Finding {
+        code: code.into(),
+        level: "error".into(),
+        message,
+        delta_refs: vec![reference],
+        causes: vec![],
     };
-    let Some(bindings) = n.config["input_closure"]
-        .get("bindings")
-        .and_then(Value::as_array)
-    else {
-        return findings;
-    };
-    let nodes = n.node_data();
-    // Input closure is a whitelist over the same explicit graph consumed by
-    // FILEMAP.  A binding by itself is only a free-form claim; every declared
-    // input must also have a registered incoming edge to its consumer.  Keep
-    // the edge kind independent from the binding's caller-defined `kind`:
-    // the latter names the closure interpretation, while FILEMAP records the
-    // graph operation that carries the dependency.
-    let project_edges = index_rows(
-        n.filemap["project_edges"].as_array(),
-        BTreeSet::new(),
-        |edge| edge["from"].as_str().zip(edge["to"].as_str()),
-        |mut set, (from, to), _| {
-            set.insert((from.to_owned(), to.to_owned()));
-            set
-        },
-    );
-    let mut bound_inputs = BTreeSet::new();
-    for (binding_index, binding) in bindings.iter().enumerate() {
-        let consumer = binding["consumer"].as_str().unwrap_or_default();
-        let consumer_reference = format!("/config/input_closure/bindings/{binding_index}/consumer");
-        match input_role(nodes.get(consumer).map(|view| view.kind.input_consumer())) {
-            InputRole::Valid => {}
-            InputRole::Wrong => issue(
-                "E_REFERENCE",
-                format!("input closure consumer is not an executable node: {consumer}"),
-                consumer_reference,
-            ),
-            InputRole::Missing => issue(
-                "E_REFERENCE",
-                format!("unknown input closure consumer {consumer}"),
-                consumer_reference,
-            ),
-        }
-        let inputs = index_rows(
-            binding["inputs"].as_array(),
-            Vec::new(),
-            Value::as_str,
-            |mut inputs, input, _| {
-                inputs.push(input);
-                inputs
-            },
-        );
-        for (input_index, input) in inputs.into_iter().enumerate() {
-            let reference =
-                format!("/config/input_closure/bindings/{binding_index}/inputs/{input_index}");
-            bound_inputs.insert(input.to_owned());
-            let (role, missing_edge) = closure_input(
-                nodes.get(input).map(|view| view.kind.external_input()),
-                project_edges.contains(&(input.to_owned(), consumer.to_owned())),
-            );
-            match role {
-                InputRole::Valid => {}
-                InputRole::Wrong => issue(
-                    "E_REFERENCE",
-                    format!("input closure reference is not an external input node: {input}"),
-                    reference.clone(),
-                ),
-                InputRole::Missing => issue(
-                    "E_REFERENCE",
-                    format!("unknown input closure reference {input}"),
-                    reference.clone(),
-                ),
-            }
-            if missing_edge {
-                issue(
-                    "E_REFERENCE",
-                    format!(
-                        "input closure binding lacks explicit project edge {input} -> {consumer}"
-                    ),
-                    reference,
-                );
-            }
-        }
-    }
-    if check_all_inputs(
+    let closure = &n.config["input_closure"];
+    closure_passes(
+        closure.get("bindings").and_then(Value::as_array),
         n.config["schema_version"].as_u64(),
-        n.config["input_closure"]["status"] == "declared-complete",
-        n.config["input_closure"]["scope"] == "selected-tests",
-    ) {
-        for (identity, view) in &nodes {
-            if unbound_input(view.kind.external_input(), || {
-                bound_inputs.contains(identity)
-            }) {
-                issue(
-                    "E_INPUT_UNDECLARED",
-                    format!("declared-complete input closure omits external input node {identity}"),
-                    "/config/input_closure/bindings".into(),
-                );
-            }
-        }
-    }
-    findings
+        closure["status"] == "declared-complete",
+        closure["scope"] == "selected-tests",
+        |bindings| {
+            let nodes = n.node_data();
+            // The explicit incoming edge is required independently of the binding's kind.
+            let project_edges = index_rows(
+                n.filemap["project_edges"].as_array(),
+                BTreeSet::new(),
+                |edge| edge["from"].as_str().zip(edge["to"].as_str()),
+                |mut set, (from, to), _| {
+                    set.insert((from.to_owned(), to.to_owned()));
+                    set
+                },
+            );
+            let (findings, bound) = visit_rows(
+                bindings,
+                (Vec::new(), BTreeSet::new()),
+                |(findings, bound), i, binding| {
+                    let consumer = binding["consumer"].as_str().unwrap_or_default();
+                    let reference = || format!("/config/input_closure/bindings/{i}/consumer");
+                    let findings = report_role(
+                        findings,
+                        input_role(nodes.get(consumer).map(|view| view.kind.input_consumer())),
+                        || {
+                            issue(
+                                "E_REFERENCE",
+                                format!(
+                                    "input closure consumer is not an executable node: {consumer}"
+                                ),
+                                reference(),
+                            )
+                        },
+                        || {
+                            issue(
+                                "E_REFERENCE",
+                                format!("unknown input closure consumer {consumer}"),
+                                reference(),
+                            )
+                        },
+                    );
+                    let inputs = index_rows(
+                        binding["inputs"].as_array(),
+                        Vec::new(),
+                        Value::as_str,
+                        |mut inputs, input, _| {
+                            inputs.push(input);
+                            inputs
+                        },
+                    );
+                    visit_rows(
+                        &inputs,
+                        (findings, bound),
+                        |(findings, mut bound), j, &input| {
+                            let reference =
+                                || format!("/config/input_closure/bindings/{i}/inputs/{j}");
+                            bound.insert(input.to_owned());
+                            let (role, missing_edge) = closure_input(
+                                nodes.get(input).map(|view| view.kind.external_input()),
+                                project_edges.contains(&(input.to_owned(), consumer.to_owned())),
+                            );
+                            let findings = report_input(
+                                findings,
+                                role,
+                                missing_edge,
+                                || {
+                                    issue(
+                                        "E_REFERENCE",
+                                        format!(
+                                            "input closure reference is not an external input node: {input}"
+                                        ),
+                                        reference(),
+                                    )
+                                },
+                                || {
+                                    issue(
+                                        "E_REFERENCE",
+                                        format!("unknown input closure reference {input}"),
+                                        reference(),
+                                    )
+                                },
+                                || {
+                                    issue(
+                                        "E_REFERENCE",
+                                        format!(
+                                            "input closure binding lacks explicit project edge {input} -> {consumer}"
+                                        ),
+                                        reference(),
+                                    )
+                                },
+                            );
+                            (findings, bound)
+                        },
+                    )
+                },
+            );
+            (findings, (nodes, bound))
+        },
+        |findings, (nodes, bound)| {
+            let entries = nodes.iter().collect::<Vec<_>>();
+            visit_rows(&entries, findings, |findings, _, &(identity, view)| {
+                apply_if(
+                    findings,
+                    unbound_input(view.kind.external_input(), || bound.contains(identity)),
+                    |mut findings| {
+                        findings.push(issue("E_INPUT_UNDECLARED", format!("declared-complete input closure omits external input node {identity}"), "/config/input_closure/bindings".into()));
+                        findings
+                    },
+                )
+            })
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

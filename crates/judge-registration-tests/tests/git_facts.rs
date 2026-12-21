@@ -313,6 +313,88 @@ fn input_closure_bindings_reject_unknown_nodes_without_discovery() {
 }
 
 #[test]
+fn binding_errors_keep_consumer_input_edge_and_omission_order() {
+    let mut h = BoundHost::new();
+    h.host.edit(CONFIG, |config| {
+        config["input_closure"]["bindings"] = json!([
+            {"id":"bad-consumer", "consumer":"project:absent", "kind":"git-facts",
+             "inputs":["input:absent", "tool:facts-git"]},
+            {"id":"bad-input", "consumer":"judge:registration", "kind":"git-facts",
+             "inputs":["input:second"]}
+        ]);
+    });
+    h.host.base = h.host.candidate.clone();
+    fs::write(h.host.root().join("document.txt"), "bad bindings").unwrap();
+    h.host.candidate = commit(h.host.root());
+    let (exit, report) = h.run();
+    assert_ne!(exit, 0);
+    let findings: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            f["delta_refs"][0]
+                .as_str()
+                .is_some_and(|p| p.starts_with("/config/input_closure/bindings"))
+        })
+        .collect();
+    let expected = [
+        (
+            "0/consumer",
+            "unknown input closure consumer project:absent",
+        ),
+        ("0/inputs/0", "unknown input closure reference input:absent"),
+        (
+            "0/inputs/0",
+            "input closure binding lacks explicit project edge input:absent -> project:absent",
+        ),
+        (
+            "0/inputs/1",
+            "input closure binding lacks explicit project edge tool:facts-git -> project:absent",
+        ),
+        ("1/inputs/0", "unknown input closure reference input:second"),
+        (
+            "1/inputs/0",
+            "input closure binding lacks explicit project edge input:second -> judge:registration",
+        ),
+    ];
+    assert!(findings.len() > expected.len(), "{report:#}");
+    for (finding, (path, message)) in findings.iter().zip(expected) {
+        assert_eq!(finding["code"], "E_REFERENCE");
+        assert_eq!(
+            finding["delta_refs"][0],
+            format!("/config/input_closure/bindings/{path}")
+        );
+        assert_eq!(finding["message"], message);
+    }
+    assert!(
+        findings[expected.len()..]
+            .iter()
+            .all(|f| f["code"] == "E_INPUT_UNDECLARED"
+                && !f["message"].as_str().unwrap().ends_with("tool:facts-git"))
+    );
+    let facts: Value = serde_json::from_slice(
+        &fs::read(
+            h.host
+                .root()
+                .join(".chrono-harness/state/fixture-facts.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let docs = serde_json::from_value(facts["after"]["values"].clone()).unwrap();
+    let registration = chrono_judge_registration::Registrations::load(&docs, CONFIG).unwrap();
+    let selected = std::collections::BTreeSet::new();
+    let error =
+        chrono_judge_registration::inputs::required_plan_files(&registration, Some(&selected))
+            .unwrap_err();
+    assert_eq!(
+        error,
+        "E_REFERENCE: unknown input closure consumer project:absent"
+    );
+}
+
+#[test]
 fn input_closure_bindings_require_explicit_project_edges() {
     let mut h = BoundHost::new();
     h.host.edit(CONFIG, |config| {
