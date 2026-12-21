@@ -2592,7 +2592,7 @@ impl Registrations {
         })
     }
 
-    // verus-boundary f82787aee78bf552c5f0e2b43abf193816b835a60ed5d7cd5188cb823b0bc92f Read platform alias fields, retirement rows and registries, update native maps and call schema validators through check_alias, platform_input, admit_retirement and check_registries.
+    // verus-boundary 07a254ca7ad31f27d01ebdca5d37def3327e963dcceeef593d3f4dc900967fac Read selected JSON registries and native tree modes. Use ordered_rows for platform_input and retirement admission before check_registries and scheduling.
     pub(crate) fn load_selected(
         v: &BTreeMap<String, Value>,
         config_path: &str,
@@ -2610,33 +2610,37 @@ impl Registrations {
             .selection
             .as_ref()
             .and_then(|s| s["platform"].as_str());
-        for input in config["environment"]["inputs"].as_array().unwrap() {
-            platform_input(
-                || {
-                    check_alias(input.get("system_alias"), |alias| {
-                        crate::system_alias::SystemAlias::parse(alias, platform)
-                            .map(|_| ())
-                            .map_err(|e| format!("config: {}: {e}", input["location"]))
-                    })
-                },
-                input.get("xcrun_tool").is_some(),
-                platform,
-                || {
-                    format!(
-                        "Xcode tool requires a selected macOS platform: {}",
-                        input["location"]
-                    )
-                },
-                || {
-                    check_alias(input.get("sdk_alias"), |alias| {
-                        crate::sdk_alias::SdkAlias::parse(alias)?
-                            .bind_platform(platform)
-                            .map(|_| ())
-                            .map_err(|e| format!("config: {}: {e}", input["location"]))
-                    })
-                },
-            )?;
-        }
+        super::transition::ordered_rows(
+            config["environment"]["inputs"].as_array().unwrap(),
+            (),
+            |input, ()| {
+                platform_input(
+                    || {
+                        check_alias(input.get("system_alias"), |alias| {
+                            crate::system_alias::SystemAlias::parse(alias, platform)
+                                .map(|_| ())
+                                .map_err(|e| format!("config: {}: {e}", input["location"]))
+                        })
+                    },
+                    input.get("xcrun_tool").is_some(),
+                    platform,
+                    || {
+                        format!(
+                            "Xcode tool requires a selected macOS platform: {}",
+                            input["location"]
+                        )
+                    },
+                    || {
+                        check_alias(input.get("sdk_alias"), |alias| {
+                            crate::sdk_alias::SdkAlias::parse(alias)?
+                                .bind_platform(platform)
+                                .map(|_| ())
+                                .map_err(|e| format!("config: {}: {e}", input["location"]))
+                        })
+                    },
+                )
+            },
+        )?;
         let get = |k: &str| -> Result<Value> {
             registered_document(config["registries"][k].as_str(), |path| v.get(path))
                 .cloned()
@@ -2676,21 +2680,32 @@ impl Registrations {
             )?;
             Ok(host)
         })?;
-        let mut workflow = get("workflow")?;
-        if !view.fragment_retirements.is_empty() {
-            let rows = workflow["retirements"]
-                .as_array_mut()
-                .ok_or("workflow retirements must be an array")?;
-            for ((kind, id), (_, row)) in &view.fragment_retirements {
-                let duplicate = crate::inputs::first_match(rows, |r| {
-                    retirement_match(r["kind"].as_str(), r["id"].as_str(), kind, id)
-                });
-                admit_retirement(duplicate, || {
-                    format!("duplicate workflow and fragment retirement {kind}:{id}")
-                })?;
-                rows.push(row.clone());
-            }
-        }
+        let workflow = get("workflow")?;
+        let workflow = crate::inputs::input_stage(
+            workflow,
+            !view.fragment_retirements.is_empty(),
+            |mut workflow| {
+                let rows = workflow["retirements"]
+                    .as_array_mut()
+                    .ok_or("workflow retirements must be an array")?;
+                let fragments = view.fragment_retirements.iter().collect::<Vec<_>>();
+                super::transition::ordered_rows(
+                    &fragments,
+                    rows,
+                    |&((kind, id), (_, row)), rows| {
+                        let duplicate = crate::inputs::first_match(rows, |r| {
+                            retirement_match(r["kind"].as_str(), r["id"].as_str(), kind, id)
+                        });
+                        admit_retirement(duplicate, || {
+                            format!("duplicate workflow and fragment retirement {kind}:{id}")
+                        })?;
+                        append_definition(rows, row.clone());
+                        Ok(rows)
+                    },
+                )?;
+                Ok(workflow)
+            },
+        )?;
         let mut s = Self {
             fragment_definitions: view.definitions,
             fragment_retirements: view.fragment_retirements,

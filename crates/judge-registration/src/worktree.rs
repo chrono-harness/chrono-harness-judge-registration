@@ -49,25 +49,38 @@ use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::collections::BTreeMap;
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize)]
-#[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
-enum Query {
-    Snapshot {
-        entry: String,
-        documents: BTreeMap<String, Value>,
-        tree: Option<BTreeMap<String, TreeMode>>,
+verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields))]
+enum Query<V,D,T> {
+    Snapshot { entry:String, documents:D, tree:Option<T> },
+    CustodyConfig { config:V },
+    CustodyFilemap { filemap:V },
+    NonartifactPaths { config:V, paths:Vec<String> },
+}
+
+fn dispatch<V,D,T,R,S,C,M,P>(request:Query<V,D,T>,snapshot:S,config:C,filemap:M,paths:P)
+    -> (out:R)
+    where S:FnOnce(String,D,Option<T>)->R, C:FnOnce(V)->R, M:FnOnce(V)->R,
+        P:FnOnce(V,Vec<String>)->R,
+    requires forall|e:String,d:D,t:Option<T>| #[trigger] snapshot.requires((e,d,t)),
+        forall|v:V| #[trigger] config.requires((v,)),
+        forall|v:V| #[trigger] filemap.requires((v,)),
+        forall|v:V,p:Vec<String>| #[trigger] paths.requires((v,p)),
+    ensures match request {
+        Query::Snapshot{entry,documents,tree} => snapshot.ensures((entry,documents,tree),out),
+        Query::CustodyConfig{config:v} => config.ensures((v,),out),
+        Query::CustodyFilemap{filemap:v} => filemap.ensures((v,),out),
+        Query::NonartifactPaths{config:v,paths:p} => paths.ensures((v,p),out),
     },
-    CustodyConfig {
-        config: Value,
-    },
-    CustodyFilemap {
-        filemap: Value,
-    },
-    NonartifactPaths {
-        config: Value,
-        paths: Vec<String>,
-    },
+{
+    match request {
+        Query::Snapshot{entry,documents,tree} => snapshot(entry,documents,tree),
+        Query::CustodyConfig{config:v} => config(v),
+        Query::CustodyFilemap{filemap:v} => filemap(v),
+        Query::NonartifactPaths{config:v,paths:p} => paths(v,p),
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -84,42 +97,39 @@ pub(super) fn validate_custody_filemap(filemap: &Value) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 47b189972bc9dd66149087d9593b30e507ef31a64c0eeb98dfe5e95c3856f9fb Decode the custody request and provide native JSON loaders and path validation to snapshot_source.
+// verus-boundary 61598bf49b10186c0d850f2123b87e8c49e6e342d7dfa5893fc3cfe93e2da130 Decode native worktree JSON and provide document, tree and custody adapters to dispatch, snapshot_source and ordered_rows.
 pub fn query(mut input: impl std::io::Read) -> Result<Value, String> {
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    match crate::wire::decode(&bytes)? {
-        Query::Snapshot {
-            entry,
-            documents,
-            tree,
-        } => {
+    let request: Query<Value, BTreeMap<String, Value>, BTreeMap<String, TreeMode>> =
+        crate::wire::decode(&bytes)?;
+    dispatch(
+        request,
+        |entry, documents, tree| {
             let admitted = snapshot_source(
                 tree,
                 |tree| {
-                    for path in tree.keys() {
-                        schema::literal_path(path).map_err(|e| format!("tree: {e}"))?;
-                    }
+                    super::transition::ordered_rows(
+                        &tree.keys().collect::<Vec<_>>(),
+                        (),
+                        |&path, ()| schema::literal_path(path).map_err(|e| format!("tree: {e}")),
+                    )?;
                     Registrations::load_selected(&documents, &entry, None, || Ok(tree))
                 },
                 || Registrations::load(&documents, &entry),
             )?;
-            // The caller already holds the source config, projects and workflow.
-            // Only FILEMAP is transformed by registration's configuration selection.
             Ok(
                 json!({"effective_config":admitted.effective_config_path(),"filemap":admitted.filemap()}),
             )
-        }
-        Query::CustodyConfig { config } => {
-            Ok(json!({"filemap_path":custody_filemap_path(&config)?}))
-        }
-        Query::CustodyFilemap { filemap } => {
+        },
+        |config| Ok(json!({"filemap_path":custody_filemap_path(&config)?})),
+        |filemap| {
             validate_custody_filemap(&filemap)?;
             Ok(json!({"valid":true}))
-        }
-        Query::NonartifactPaths { config, paths } => {
+        },
+        |config, paths| {
             let directories = facts::artifact_directories(&config)?;
             Ok(json!({"paths":super::outside_artifacts(&directories,&paths)}))
-        }
-    }
+        },
+    )
 }
