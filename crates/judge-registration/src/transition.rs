@@ -29,10 +29,59 @@ fn historical_node(found: bool) -> (out: Result<(), String>)
     Ok(())
 }
 
-fn original_method(count: usize, owner: bool, tool: bool, argv: bool) -> (ok: bool)
-    ensures ok == (count == 1 && owner && tool && argv),
+// Every definition must survive before any replacement can satisfy a use.
+fn history_passes<S, D, P, U, R>(definitions: D, replacements: P, uses: U, retirements: R)
+    -> (out: Result<(), String>)
+    where D: FnOnce() -> Result<(), String>, P: FnOnce() -> Result<S, String>,
+          U: FnOnce(S) -> Result<(), String>, R: FnOnce() -> Result<(), String>,
+    requires definitions.requires(()), replacements.requires(()),
+        forall|s: S| #[trigger] uses.requires((s,)), retirements.requires(()),
+    ensures (out.is_err() && definitions.ensures((), out))
+        || (definitions.ensures((), Ok(())) && (
+            (out matches Err(e) && replacements.ensures((), Err(e)))
+            || exists|s: S| #[trigger] replacements.ensures((), Ok(s)) && (
+                (out.is_err() && uses.ensures((s,), out))
+                || (uses.ensures((s,), Ok(())) && retirements.ensures((), out))))),
 {
-    count == 1 && owner && tool && argv
+    definitions()?;
+    let bound = replacements()?;
+    uses(bound)?;
+    retirements()
+}
+
+fn history_record<N, O, M>(nodes: N, owner: O, methods: M) -> (out: Result<(), String>)
+    where N: FnOnce() -> Result<(), String>, O: FnOnce() -> Result<(), String>,
+          M: FnOnce() -> Result<(), String>,
+    requires nodes.requires(()), owner.requires(()), methods.requires(()),
+    ensures (out.is_err() && nodes.ensures((), out))
+        || (nodes.ensures((), Ok(())) && (
+            (out.is_err() && owner.ensures((), out))
+            || (owner.ensures((), Ok(())) && methods.ensures((), out)))),
+{
+    nodes()?;
+    owner()?;
+    methods()
+}
+
+fn action_sources<T, F: FnOnce() -> Vec<T>>(count: usize, read: F) -> (out: Vec<T>)
+    requires count > 0 ==> read.requires(()),
+    ensures if count == 0 { out.len() == 0 } else { read.ensures((), out) },
+{
+    if count == 0 { Vec::new() } else { read() }
+}
+
+fn original_method<T, F: FnOnce(T) -> (bool, bool, bool)>(original: Option<T>, fields: F)
+    -> (ok: bool)
+    requires forall|t:T| original == Some(t) ==> #[trigger] fields.requires((t,)),
+    ensures match original {
+        None => !ok,
+        Some(t) => exists|owner:bool, tool:bool, argv:bool|
+            #[trigger] fields.ensures((t,), (owner,tool,argv)) && ok == (owner && tool && argv),
+    },
+{
+    let Some(row) = original else { return false; };
+    let (owner, tool, argv) = fields(row);
+    owner && tool && argv
 }
 
 fn replacement_method(original: bool, from: &str, to: &str, mapped: bool, target: bool)
@@ -46,18 +95,17 @@ fn replacement_method(original: bool, from: &str, to: &str, mapped: bool, target
     Ok(())
 }
 
-fn mapped_node<T, F: FnOnce(&T) -> bool>(rows: &[T], unique: F) -> (out: Result<(), &'static str>)
-    requires forall|r: &T| rows.len() == 1 && *r == rows@[0] ==> #[trigger] unique.requires((r,)),
+fn mapped_node<T, F: FnOnce(T) -> bool>(mapping: Option<T>, unique: F)
+    -> (out: Result<(), &'static str>)
+    requires forall|t:T| mapping == Some(t) ==> #[trigger] unique.requires((t,)),
     ensures match out {
-        Ok(()) => rows.len() == 1 && unique.ensures((&rows@[0],), true),
+        Ok(()) => mapping matches Some(t) && unique.ensures((t,), true),
         Err(e) => e@ == "E_MIGRATION: missing/ambiguous mapping to unique candidate identity"@
-            && (rows.len() != 1 || unique.ensures((&rows@[0],), false)),
+            && (mapping.is_none() || (mapping matches Some(t) && unique.ensures((t,), false))),
     },
 {
-    if rows.len() != 1 || !unique(&rows[0]) {
-        return Err("E_MIGRATION: missing/ambiguous mapping to unique candidate identity");
-    }
-    Ok(())
+    if let Some(t) = mapping { if unique(t) { return Ok(()); } }
+    Err("E_MIGRATION: missing/ambiguous mapping to unique candidate identity")
 }
 
 fn mapped_owner<F: FnOnce() -> bool>(present: bool, resolve: F) -> (out: Result<(), &'static str>)
@@ -2023,7 +2071,7 @@ pub(crate) fn interpret_ci_documents<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f4fe87b0d075e5b442be06c9ed37c079904fc5fe442b17d1aa761a980ca6f77a Bind JSON, Git, tool and runner observations to ordered_rows, profile_step, selected_profile, first_named, checked_receipts and original_output.
+// verus-boundary 9f85cd0d6a5c623d70f41fd597aa6cea30c3a98d6c4ba34886d6560719f76c66 Supply JSON, Git and runner values to profile selection, checked_receipts and history_passes. Bind ordered_rows, matching_rows and history_record to the original definitions, method table and candidate graph.
 fn interpret_mode<'a>(
     get_reader: impl Fn() -> Result<&'a InstalledGit<'a>, String>,
     root: &Path,
@@ -2294,115 +2342,145 @@ fn interpret_mode<'a>(
         || value!({"input":input,"input_digest":receipt.stdin_sha256,"output":output,"output_digest":receipt.stdout_sha256,"profile_path":path,"script":script_path,"script_sha256":sha256(&script_bytes),"tool_id":method.tool,"tool":tool,"process":receipt,"certification":"unresolved: workflow producer required"}),
     );
     let (old, _) = load_selected_view(&view, config, selections, get_reader)?;
-    // Every explicitly removed malformed definition must survive as its original bytes/value.
-    for record in profile["legacy_records"].as_array().unwrap() {
-        let raw_config =
-            facts::selected_registry_identity(&raw, config, selections.base)?.effective_path;
-        let original = raw[raw[&raw_config]["registries"]["projects"].as_str().unwrap()]
-            [record["collection"].as_str().unwrap()]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == record["id"]);
-        preserved_definition(original == Some(&record["definition"]), || {
-            let nodes = record["nodes"].as_array().unwrap();
-            check_definitions(nodes.len(), |index| {
-                historical_node(
-                    old.historical
-                        .get(nodes[index].as_str().unwrap())
-                        .is_some_and(|defs| defs.iter().any(|(_, v)| Some(v) == original)),
-                )
-            })
-        })?;
-    }
-    let nodes = new.node_data();
+    let records = profile["legacy_records"].as_array().unwrap();
     let mappings = profile["mappings"].as_array().unwrap();
-    // A replacement is an exact, same-operation declaration, not an inference
-    // from a renamed path or a waiver of the original execution obligation.
-    let mut replacements = BTreeSet::new();
-    for replacement in profile["method_replacements"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let from: execution::Method = serde_json::from_value(replacement["from"].clone())
-            .map_err(|e| format!("E_MIGRATION: {e}"))?;
-        let to: execution::Method = serde_json::from_value(replacement["to"].clone())
-            .map_err(|e| format!("E_MIGRATION: {e}"))?;
-        let originals: Vec<_> = profile["legacy_records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|record| {
-                record["definition"]["actions"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|actions| actions.values())
-                    .map(move |action| (record, action))
+    history_passes(
+        || {
+            ordered_rows(records, (), |record, ()| {
+                let raw_config = facts::selected_registry_identity(&raw, config, selections.base)?
+                    .effective_path;
+                let rows = raw[raw[&raw_config]["registries"]["projects"].as_str().unwrap()]
+                    [record["collection"].as_str().unwrap()]
+                .as_array()
+                .unwrap();
+                let original =
+                    first_named(rows, "E_MIGRATION: historical definition mismatch", |row| {
+                        row["id"] == record["id"]
+                    })?;
+                preserved_definition(original == &record["definition"], || {
+                    let identifiers = record["nodes"].as_array().unwrap();
+                    ordered_rows(identifiers, (), |id, ()| {
+                        let definitions = old
+                            .historical
+                            .get(id.as_str().unwrap())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        historical_node(
+                            matching_rows(definitions, |(_, value)| value == original)
+                                .0
+                                .is_some(),
+                        )
+                    })
+                })
             })
-            .filter(|(_, action)| action["operation"] == from.operation)
-            .collect();
-        let (owner, tool, argv) = originals
-            .first()
-            .map(|(record, action)| {
-                (
-                    from.owner == format!("script:{}", record["id"].as_str().unwrap()),
-                    action["tool"] == from.tool,
-                    action["argv"] == value!(from.argv),
+        },
+        || {
+            let nodes = new.node_data();
+            let table = profile["method_replacements"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let actions = action_sources(table.len(), || {
+                records
+                    .iter()
+                    .flat_map(|record| {
+                        record["definition"]["actions"]
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|entries| entries.values())
+                            .map(move |action| (record, action))
+                    })
+                    .collect()
+            });
+            let replacements =
+                ordered_rows(table, BTreeSet::new(), |replacement, mut accepted| {
+                    let from: execution::Method =
+                        serde_json::from_value(replacement["from"].clone())
+                            .map_err(|e| format!("E_MIGRATION: {e}"))?;
+                    let to: execution::Method = serde_json::from_value(replacement["to"].clone())
+                        .map_err(|e| format!("E_MIGRATION: {e}"))?;
+                    let original = unique_match(matching_rows(&actions, |(_, action)| {
+                        action["operation"] == from.operation
+                    }));
+                    let original_matches = original_method(original, |(record, action)| {
+                        (
+                            from.owner == format!("script:{}", record["id"].as_str().unwrap()),
+                            action["tool"] == from.tool,
+                            action["argv"] == value!(from.argv),
+                        )
+                    });
+                    let target = all.get(&to.operation).and_then(|methods| only_row(methods));
+                    let mapped =
+                        matching_rows(mappings, |m| m["from"] == from.owner && m["to"] == to.owner)
+                            .0
+                            .is_some();
+                    replacement_method(
+                        original_matches,
+                        &from.owner,
+                        &to.owner,
+                        mapped,
+                        target == Some(&to),
+                    )?;
+                    accepted.insert(from.operation);
+                    Ok(accepted)
+                })?;
+            Ok((nodes, replacements))
+        },
+        |(nodes, replacements)| {
+            ordered_rows(records, (), |record, ()| {
+                history_record(
+                    || {
+                        let identifiers = record["nodes"].as_array().unwrap();
+                        ordered_rows(identifiers, (), |node, ()| {
+                            let mapping =
+                                unique_match(matching_rows(mappings, |m| m["from"] == *node));
+                            mapped_node(mapping, |mapping| {
+                                nodes
+                                    .get(mapping["to"].as_str().unwrap())
+                                    .is_some_and(|n| n.unique().is_some())
+                            })
+                            .map_err(String::from)
+                        })
+                    },
+                    || {
+                        let owner = format!("owner:{}", record["id"].as_str().unwrap());
+                        let owners = new.projects()["owners"].as_array().unwrap();
+                        mapped_owner(owners.contains(&record["id"]), || {
+                            unique_match(matching_rows(mappings, |m| m["from"] == owner))
+                                .and_then(|m| m["to"].as_str())
+                                .and_then(|s| s.strip_prefix("owner:"))
+                                .is_some_and(|id| owners.contains(&value!(id)))
+                        })
+                        .map_err(String::from)
+                    },
+                    || {
+                        let actions: Vec<_> = record["definition"]["actions"]
+                            .as_object()
+                            .unwrap()
+                            .values()
+                            .collect();
+                        ordered_rows(&actions, (), |action, ()| {
+                            let operation = || action["operation"].as_str().unwrap();
+                            historical_method(
+                                deferred,
+                                || replacements.contains(operation()),
+                                || {
+                                    all.get(operation()).map(|methods| {
+                                        only_row(methods).is_some_and(|current| {
+                                            current.tool == action["tool"]
+                                                && value!(current.argv) == action["argv"]
+                                        })
+                                    })
+                                },
+                            )
+                            .map_err(String::from)
+                        })
+                    },
                 )
             })
-            .unwrap_or_default();
-        let original_matches = original_method(originals.len(), owner, tool, argv);
-        let target = all.get(&to.operation).and_then(|methods| only_row(methods));
-        replacement_method(
-            original_matches,
-            &from.owner,
-            &to.owner,
-            mappings
-                .iter()
-                .any(|m| m["from"] == from.owner && m["to"] == to.owner),
-            target == Some(&to),
-        )?;
-        replacements.insert(from.operation);
-    }
-    for record in profile["legacy_records"].as_array().unwrap() {
-        for node in record["nodes"].as_array().unwrap() {
-            let matches: Vec<_> = mappings.iter().filter(|m| m["from"] == *node).collect();
-            mapped_node(&matches, |mapping| {
-                nodes
-                    .get(mapping["to"].as_str().unwrap())
-                    .is_some_and(|n| n.unique().is_some())
-            })?;
-        }
-        let owner = format!("owner:{}", record["id"].as_str().unwrap());
-        let owners = new.projects()["owners"].as_array().unwrap();
-        mapped_owner(owners.contains(&record["id"]), || {
-            let rows: Vec<_> = mappings.iter().filter(|m| m["from"] == owner).collect();
-            only_row(&rows)
-                .and_then(|m| m["to"].as_str())
-                .and_then(|s| s.strip_prefix("owner:"))
-                .is_some_and(|id| owners.contains(&value!(id)))
-        })?;
-        for action in record["definition"]["actions"]
-            .as_object()
-            .unwrap()
-            .values()
-        {
-            let operation = || action["operation"].as_str().unwrap();
-            historical_method(
-                deferred,
-                || replacements.contains(operation()),
-                || {
-                    all.get(operation()).map(|methods| {
-                        only_row(methods).is_some_and(|current| {
-                            current.tool == action["tool"] && value!(current.argv) == action["argv"]
-                        })
-                    })
-                },
-            )?;
-        }
-    }
-    validate_fragment_retirements(&old, &new)?;
+        },
+        || validate_fragment_retirements(&old, &new),
+    )?;
     Ok((old, new, view))
 }
 #[cfg(not(verus_keep_ghost))]
