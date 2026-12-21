@@ -586,6 +586,64 @@ fn reserved_blob(index: Option<usize>, directory: bool, regular: bool, symlink: 
     Err(if symlink { "symlink" } else { "gitlink" })
 }
 
+#[verifier::prophetic]
+spec fn projection_result<'a,S,T,F:Fn(S,&'a str)->std::result::Result<(S,T),String>>(
+    read:F, state:S, path:Option<&'a str>, out:std::result::Result<(S,Option<T>),String>,
+) -> bool {
+    match path {
+        None => out==Ok((state,None)),
+        Some(p) => match out {
+            Ok((s,Some(value))) => read.ensures((state,p),Ok((s,value))),
+            Err(e) => read.ensures((state,p),Err(e)),
+            _ => false,
+        },
+    }
+}
+
+fn projected_read<'a,S,T,F:Fn(S,&'a str)->std::result::Result<(S,T),String>>(
+    state:S, path:Option<&'a str>, read:&F,
+) -> (out:std::result::Result<(S,Option<T>),String>)
+    requires forall|p:&'a str| #[trigger] read.requires((state,p)),
+    ensures projection_result(*read,state,path,out),
+{
+    let Some(p)=path else {return Ok((state,None));};
+    let (state,value)=read(state,p)?;
+    Ok((state,Some(value)))
+}
+
+fn projected_pair<'a,S,T,F:Fn(S,&'a str)->std::result::Result<(S,T),String>>(
+    state:S, projects:Option<&'a str>, config:Option<&'a str>, read:F,
+) -> (out:std::result::Result<(Option<T>,Option<T>),String>)
+    requires forall|s:S,p:&'a str| #[trigger] read.requires((s,p)),
+    ensures (out matches Err(e) && projection_result(read,state,projects,Err(e))) ||
+        exists|next:S, registry:Option<T>|
+            #[trigger] projection_result(read,state,projects,Ok((next,registry))) &&
+            match out {
+                Err(e) => projection_result(read,next,config,Err(e)),
+                Ok((r,value)) => r==registry && exists|end:S|
+                    #[trigger] projection_result(read,next,config,Ok((end,value))),
+            },
+{
+    let first = projected_read(state,projects,&read);
+    assert(projection_result(read,state,projects,first));
+    let (next,registry)=first?;
+    let second=projected_read(next,config,&read);
+    assert(projection_result(read,next,config,second));
+    let (_,value)=second?;
+    Ok((registry,value))
+}
+
+fn fragment_retirement<F:FnOnce()->String>(kind:&str,replacement:bool,error:F)
+    -> (out:std::result::Result<(),String>)
+    requires error.requires(()),
+    ensures if !replacement && kind@!="judge"@ {
+        out==Ok(())
+    } else { out matches Err(e) && error.ensures((),e) },
+{
+    if !fragment_removal(kind,replacement) { return Err(error()); }
+    Ok(())
+}
+
 fn compose_required(siblings: usize, tree: bool, reserved: bool) -> (yes: bool)
     ensures yes == (siblings != 0 || (tree && reserved)),
 { siblings > 0 || (tree && reserved) }
@@ -864,6 +922,53 @@ pub(crate) fn row_identity(key: &str) -> (identity: RowIdentity)
     }
 }
 
+fn row_fields<T>(identity:&RowIdentity, owner:T, test:T, id:T) -> (out:Option<(T,bool)>)
+    ensures match *identity {
+        RowIdentity::Edge => out.is_none(),
+        RowIdentity::Owner => out==Some((owner,false)),
+        RowIdentity::Test => out==Some((test,false)),
+        RowIdentity::Id{actions} => out==Some((id,actions)),
+    },
+{
+    match identity {
+        RowIdentity::Edge => None,
+        RowIdentity::Owner => Some((owner,false)),
+        RowIdentity::Test => Some((test,false)),
+        RowIdentity::Id{actions} => Some((id,*actions)),
+    }
+}
+
+fn assignment_target<T,L:FnOnce()->Option<T>,E:FnOnce()->String>(
+    absent:Option<String>, lookup:L, unknown:E,
+) -> (out:std::result::Result<T,String>)
+    requires lookup.requires(()), unknown.requires(()),
+    ensures match absent {
+        Some(e) => out==Err(e),
+        None => match out {
+            Ok(value) => lookup.ensures((),Some(value)),
+            Err(e) => lookup.ensures((),None) && unknown.ensures((),e),
+        },
+    },
+{
+    if let Some(e)=absent { return Err(e); }
+    match lookup() {
+        Some(value) => Ok(value),
+        None => Err(unknown()),
+    }
+}
+
+fn append_local<T,F:FnOnce()->std::result::Result<(),String>>(
+    dest:&mut Vec<T>, test:T, record:F,
+) -> (out:std::result::Result<(),String>)
+    requires record.requires(()),
+    ensures record.ensures((),out),
+        final(dest)@ == if out.is_ok() { old(dest)@.push(test) } else { old(dest)@ },
+{
+    record()?;
+    dest.push(test);
+    Ok(())
+}
+
 pub(crate) fn unit_section(schema: Option<&str>) -> (section: &'static str)
     ensures
         if schema matches Some(s) && s@ == "chrono-ci-check/v3"@ {
@@ -1099,7 +1204,7 @@ fn record(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6676f5d6de5507d8bf075b864a4596a52b121ead97f6e939da939cd0f2fd0aca Project JSON identities via row_identity and record origins of declarations, actions and decoded execution bindings.
+// verus-boundary e263a8c8379a41c92ca348df2dd2936952060357e98cad42e7f8f744c4ea2e32 Read JSON fields and origin maps for row_identity and row_fields. Record actions and test identities in native map order.
 fn record_rows(
     origins: &mut Origins,
     key: &str,
@@ -1110,16 +1215,11 @@ fn record_rows(
     let identity = row_identity(key);
     for (index, row) in rows.iter().enumerate() {
         let location = format!("{source}#/{key}/{index}");
-        let (field, actions) = match identity {
-            RowIdentity::Edge => {
-                schema::edge(row, true).map_err(|error| format!("{location}: {error}"))?;
-                let triple = serde_json::json!([row["from"], row["kind"], row["to"]]);
-                record(origins, key, &triple.to_string(), location, root)?;
-                continue;
-            }
-            RowIdentity::Owner => (row, false),
-            RowIdentity::Test => (&row["test"], false),
-            RowIdentity::Id { actions } => (&row["id"], actions),
+        let Some((field, actions)) = row_fields(&identity, row, &row["test"], &row["id"]) else {
+            schema::edge(row, true).map_err(|error| format!("{location}: {error}"))?;
+            let triple = serde_json::json!([row["from"], row["kind"], row["to"]]);
+            record(origins, key, &triple.to_string(), location, root)?;
+            continue;
         };
         let name = field
             .as_str()
@@ -1176,7 +1276,7 @@ fn extend_rows(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ca3720d28e371497008eb4323ae05723a6459688551746f6061184843f88d7f8 Resolve mutable JSON destinations with unit_section and missing_profile, then record and append each local_test.
+// verus-boundary 250f353a01aa1105eaad2aa90103c1971564ea93ff223b74444824bd04fe3a2b Supply JSON destinations and plan lookups to assignment_target, local_test and append_local. Record each origin before insertion.
 fn assign_unit_tests(
     config: &mut Value,
     source: &str,
@@ -1192,21 +1292,24 @@ fn assign_unit_tests(
     {
         let location = format!("{source}#/unit_tests/{}", pointer_key(unit));
         let section = unit_section(config["schema"].as_str());
-        if let Some(profile) = missing_profile(
+        let absent = missing_profile(
             section,
             config.get(section).is_some(),
             config["canonical_check"]["profile"].as_str(),
-        ) {
-            return Err(format!(
-                "{location}: missing registered standalone unit profile {profile} (chrono-ci-check/v3)"
-            ));
-        }
-        let dest = config
-            .get_mut(section)
-            .and_then(|block| block.get_mut("units"))
-            .and_then(|units| units.get_mut(unit))
-            .and_then(|row| row["tests"].as_array_mut())
-            .ok_or_else(|| format!("{location}: unknown execution unit {unit}"))?;
+        ).map(|profile| format!(
+            "{location}: missing registered standalone unit profile {profile} (chrono-ci-check/v3)"
+        ));
+        let dest = assignment_target(
+            absent,
+            || {
+                config
+                    .get_mut(section)
+                    .and_then(|block| block.get_mut("units"))
+                    .and_then(|units| units.get_mut(unit))
+                    .and_then(|row| row["tests"].as_array_mut())
+            },
+            || format!("{location}: unknown execution unit {unit}"),
+        )?;
         for (index, test) in tests
             .as_array()
             .ok_or_else(|| format!("{location} must be an array"))?
@@ -1222,21 +1325,22 @@ fn assign_unit_tests(
                     "{location}/{index}: missing execution plan {name} in the same fragment"
                 ),
             })?;
-            record(
-                origins,
-                "unit test",
-                name,
-                format!("{location}/{index}"),
-                false,
-            )?;
-            dest.push(test.clone());
+            append_local(dest, test.clone(), || {
+                record(
+                    origins,
+                    "unit test",
+                    name,
+                    format!("{location}/{index}"),
+                    false,
+                )
+            })?;
         }
     }
     Ok(())
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a91c17a947334525cd488d5b3abfb1551b52d944d3080a67c39e469d418f5c05 Merge JSON fragments and origins under compose_required, fragment_removal and apply_closures, passing the assembled view through finish_filemap.
+// verus-boundary 2991481382fc290fe1fa4c4c9fcf7250a3b161a1acd7a66252fa8af772afdeeb Read the root, optional projected_pair and sibling JSON, then compose fragments and origins under compose_required, fragment_retirement, apply_closures and finish_filemap.
 fn compose_filemap(
     path: &str,
     siblings: Vec<String>,
@@ -1250,8 +1354,11 @@ fn compose_filemap(
         schema::relative_path(projected)?;
     }
     let mut root = read(path)?;
-    let mut projects = projects_path.map(&mut read).transpose()?;
-    let mut config = config_path.map(&mut read).transpose()?;
+    let (mut projects, mut config) =
+        projected_pair(&mut read, projects_path, config_path, |reader, path| {
+            let document = reader(path)?;
+            Ok((reader, document))
+        })?;
     let mut origins = BTreeMap::new();
     let mut definitions = Origins::new();
     let mut fragment_retirements = BTreeMap::new();
@@ -1378,11 +1485,11 @@ fn compose_filemap(
                     schema::retirement(row)?;
                     let kind = schema::string(&row["kind"])?;
                     let id = schema::string(&row["id"])?;
-                    if !fragment_removal(kind, !row["replacement"].is_null()) {
-                        return Err(format!(
+                    fragment_retirement(kind, !row["replacement"].is_null(), || {
+                        format!(
                             "{source}: fragment retirement requires a jointly removed project, script or test: {kind}:{id}"
-                        ));
-                    }
+                        )
+                    })?;
                     let key = (kind.to_owned(), id.to_owned());
                     fresh_origin(
                         fragment_retirements.insert(key, (source.clone(), row.clone())),

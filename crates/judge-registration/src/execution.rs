@@ -259,6 +259,91 @@ fn registered_output(first: Option<&str>, repeated: bool, output: &str) -> (ok: 
     !repeated && path == output
 }
 
+// The path adapter returns only paths equal under the host's Path comparison.
+// A second equivalent spelling invalidates an otherwise exact declaration.
+fn artifact_output<'a,T,F:Fn(&'a T)->Option<&'a str>>(rows:&'a [T], output:&str, matching:F)
+    -> (ok:bool)
+    requires forall|r:&'a T| #[trigger] matching.requires((r,)),
+    ensures if ok {
+        exists|i:int,p:&str| 0 <= i < rows.len() && #[trigger] matching.ensures((&rows[i],),Some(p)) && p@==output@
+          && forall|j:int| 0 <= j < rows.len() && j!=i ==> #[trigger] matching.ensures((&rows[j],),None)
+    } else {
+        (forall|i:int| 0 <= i < rows.len() ==> #[trigger] matching.ensures((&rows[i],),None)) ||
+        (exists|i:int,path:&str| 0 <= i < rows.len() &&
+            #[trigger] matching.ensures((&rows[i],),Some(path)) && path@!=output@) ||
+        (exists|i:int,j:int,p:&str,q:&str| 0 <= i < j < rows.len() &&
+            #[trigger] matching.ensures((&rows[i],),Some(p)) &&
+            #[trigger] matching.ensures((&rows[j],),Some(q)))
+    },
+{
+    let mut found:Option<(usize,&str)> = None;
+    for i in 0..rows.len()
+        invariant
+            forall|r:&T| #[trigger] matching.requires((r,)),
+            found matches Some((k,p)) ==> k<i && matching.ensures((&rows[k as int],),Some(p)),
+            forall|j:int| 0 <= j < i && !(found matches Some((k,_)) && k==j) ==>
+                #[trigger] matching.ensures((&rows[j],),None),
+    {
+        if let Some(path) = matching(&rows[i]) {
+            assert(matching.ensures((&rows[i as int],),Some(path)));
+            if let Some((_,first)) = found {
+                return registered_output(Some(first),true,output);
+            }
+            found=Some((i,path));
+        }
+    }
+    match found {
+        None => registered_output(None,false,output),
+        Some((k,path)) => {
+            assert(matching.ensures((&rows[k as int],),Some(path)));
+            assert forall|j:int| 0 <= j < rows.len() && j!=k implies
+                #[trigger] matching.ensures((&rows[j],),None) by {}
+            registered_output(Some(path),false,output)
+        },
+    }
+}
+
+fn schedule_policy<T,P,D:FnOnce(T)->Result<P,String>,V:FnOnce(&P)->Result<(),String>>(
+    raw:Option<T>, decode:D, validate:V,
+) -> (out:Result<Option<P>,String>)
+    requires forall|t:T| #[trigger] decode.requires((t,)),
+        forall|p:&P| #[trigger] validate.requires((p,)),
+    ensures match raw {
+        None => out==Ok(None),
+        Some(value) => match out {
+            Ok(Some(p)) => decode.ensures((value,),Ok(p)) && validate.ensures((&p,),Ok(())),
+            Err(e) => decode.ensures((value,),Err(e)) ||
+                exists|p:P| #[trigger] decode.ensures((value,),Ok(p)) && validate.ensures((&p,),Err(e)),
+            _ => false,
+        },
+    },
+{
+    let Some(value) = raw else { return Ok(None); };
+    let policy = decode(value)?;
+    assert(decode.ensures((value,),Ok(policy)));
+    validate(&policy)?;
+    Ok(Some(policy))
+}
+
+fn selected_groups<'a,T,F:FnOnce(T)->Result<Vec<(&'a str,&'a str)>,String>>(
+    source:BindingSource<T>, id:&'a str, explicit:F,
+) -> (out:Result<Vec<(&'a str,&'a str)>,String>)
+    requires forall|t:T| #[trigger] explicit.requires((t,)),
+    ensures match source {
+        BindingSource::Explicit(v) => explicit.ensures((v,),out),
+        BindingSource::Skip => out matches Ok(v) && v.len()==0,
+        BindingSource::Default => out matches Ok(v) && v.len()==1 && v[0].0==id && v[0].1@=="execute"@,
+    },
+{
+    let mut groups=Vec::new();
+    match source {
+        BindingSource::Explicit(value) => return explicit(value),
+        BindingSource::Default => groups.push((id,"execute")),
+        BindingSource::Skip => (),
+    }
+    Ok(groups)
+}
+
 fn validate_outputs<F: Fn(usize) -> Option<bool>, E: Fn(usize) -> String>(
     count: usize, resolve: F, error: E,
 ) -> (out: Result<(), String>)
@@ -738,18 +823,23 @@ impl OutputPaths for NativePaths {
 
 /// Interpret the complete host policy before tool observation or operation effects.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d24b1aee31efc275dc3561cf3317b721c91605c936c26aeb84d283fcafd40e06 Decode optional JSON and pass plan entries, method counts and native Path matches to covered_schedule, validate_method and validate_outputs.
+// verus-boundary 2539957fce8781bdf0f009b279efb20849b96ab630fbd7ca7840c7335a8bb10f Decode scheduling JSON and supply Path-equivalent artifact names to schedule_policy, covered_schedule, validate_method, validate_outputs and artifact_output.
 pub fn scheduling(
     filemap: &Value,
     projects: &Value,
     artifacts: &Value,
 ) -> Result<Option<Scheduling>, String> {
-    let Some(value) = filemap.get("execution_scheduling") else {
+    let Some(policy) = schedule_policy(
+        filemap.get("execution_scheduling"),
+        |value| {
+            serde_json::from_value::<Scheduling>(value.clone())
+                .map_err(|e| format!("E_SCHEDULING: {e}"))
+        },
+        Scheduling::validate,
+    )?
+    else {
         return Ok(None);
     };
-    let policy: Scheduling =
-        serde_json::from_value(value.clone()).map_err(|e| format!("E_SCHEDULING: {e}"))?;
-    policy.validate()?;
     let plans = plans(filemap)?;
     let participating: Vec<_> = plans.values().flat_map(|plan| &plan.operations).collect();
     let claims: Vec<_> = policy.claims.keys().collect();
@@ -764,18 +854,11 @@ pub fn scheduling(
                     claims.outputs.len(),
                     |index| {
                         let output = &claims.outputs[index];
-                        let mut paths = artifacts
-                            .as_array()?
-                            .iter()
-                            .filter_map(|entry| entry["path"].as_str())
-                            .filter(|path| {
-                                std::path::Path::new(path) == std::path::Path::new(output)
-                            });
-                        Some(registered_output(
-                            paths.next(),
-                            paths.next().is_some(),
-                            output,
-                        ))
+                        Some(artifact_output(artifacts.as_array()?, output, |entry| {
+                            let path = entry["path"].as_str()?;
+                            (std::path::Path::new(path) == std::path::Path::new(output))
+                                .then_some(path)
+                        }))
                     },
                     |index| {
                         format!(
@@ -882,6 +965,29 @@ pub fn test_action<T>(test: &str, key: &str, new_key: bool, action: Option<T>)
     }
 }
 
+fn bound_operation<'a,T,F:FnOnce(T)->Option<&'a str>,E:FnOnce()->String,M:FnOnce()->String>(
+    action:Result<T,TestActionError>, operation:F, repeated:E, missing:M,
+) -> (out:Result<&'a str,String>)
+    requires forall|t:T| #[trigger] operation.requires((t,)), repeated.requires(()), missing.requires(()),
+    ensures match action {
+        Err(TestActionError::EmptyOrRepeated) => out matches Err(e) && repeated.ensures((),e),
+        Err(TestActionError::Missing) => out matches Err(e) && missing.ensures((),e),
+        Ok(value) => match out {
+            Err(e) => operation.ensures((value,),None) && e@=="E_TEST_BINDING: operation missing"@,
+            Ok(name) => operation.ensures((value,),Some(name)),
+        },
+    },
+{
+    match action {
+        Err(TestActionError::EmptyOrRepeated) => Err(repeated()),
+        Err(TestActionError::Missing) => Err(missing()),
+        Ok(value) => match operation(value) {
+            Some(name) => Ok(name),
+            None => Err("E_TEST_BINDING: operation missing".to_string()),
+        },
+    }
+}
+
 pub fn duplicate_test_identity(existing: bool, explicit: bool, earlier_explicit: bool)
     -> (reject: bool)
     ensures reject == (existing && (explicit || earlier_explicit)),
@@ -898,7 +1004,7 @@ pub fn append_declaration<T>(values: &mut Vec<T>, declaration: T)
 
 /// Shared by full and scoped consumers. Legacy scripts retain their single execute alias.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4f0155f085260d25744533e515f84aa3474cdb6b73098c282948a08ace3835c6 Project JSON groups and native map membership into binding_source, admit_group, test_action and register_identity and collect owner records.
+// verus-boundary 29927f7f09f8710262d7b4eb5ac7f698bc7e7fb1ef3fd599d2eedca46a675151 Read group and action maps and register owners using binding_source, selected_groups, test_action, bound_operation and register_identity.
 pub fn test_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBinding>>, String> {
     let mut out: BTreeMap<String, Vec<TestBinding>> = BTreeMap::new();
     let mut explicit = BTreeSet::new();
@@ -925,42 +1031,32 @@ pub fn test_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBindin
             .map_err(|()| {
                 format!("E_TEST_BINDING: test_groups requires a test project: {owner}")
             })?;
-            let groups = match source {
-                BindingSource::Explicit(groups) => {
-                    let groups = groups
-                        .as_object()
-                        .ok_or("E_TEST_BINDING: test_groups must be a mapping")?;
-                    admit_group(groups.len(), groups.contains_key(id), || {
-                        format!("E_TEST_BINDING: test_groups must include legacy identity {id}")
-                    })?;
-                    groups
-                        .iter()
-                        .map(|(test, action)| {
-                            Ok((
-                                test.as_str(),
-                                explicit_action_key(action.as_str())
-                                    .map_err(|()| "E_TEST_BINDING: action key must be a string")?,
-                            ))
-                        })
-                        .collect::<Result<Vec<_>, String>>()?
-                }
-                BindingSource::Default => vec![(id, "execute")],
-                BindingSource::Skip => continue,
-            };
+            let groups = selected_groups(source, id, |groups| {
+                let groups = groups
+                    .as_object()
+                    .ok_or("E_TEST_BINDING: test_groups must be a mapping")?;
+                admit_group(groups.len(), groups.contains_key(id), || {
+                    format!("E_TEST_BINDING: test_groups must include legacy identity {id}")
+                })?;
+                groups
+                    .iter()
+                    .map(|(test, action)| {
+                        Ok((
+                            test.as_str(),
+                            explicit_action_key(action.as_str())
+                                .map_err(|()| "E_TEST_BINDING: action key must be a string")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
+            })?;
             let mut selected = BTreeSet::new();
             for (test, key) in groups {
-                let action = test_action(test, key, selected.insert(key), actions.get(key))
-                    .map_err(|error| match error {
-                        TestActionError::EmptyOrRepeated => {
-                            format!("E_TEST_BINDING: empty or repeated action binding: {owner}")
-                        }
-                        TestActionError::Missing => {
-                            format!("E_TEST_BINDING: {owner} has no action {key}")
-                        }
-                    })?;
-                let operation = action["operation"]
-                    .as_str()
-                    .ok_or("E_TEST_BINDING: operation missing")?;
+                let operation = bound_operation(
+                    test_action(test, key, selected.insert(key), actions.get(key)),
+                    |action| action["operation"].as_str(),
+                    || format!("E_TEST_BINDING: empty or repeated action binding: {owner}"),
+                    || format!("E_TEST_BINDING: {owner} has no action {key}"),
+                )?;
                 let binding = TestBinding {
                     owner: owner.clone(),
                     action: key.into(),
