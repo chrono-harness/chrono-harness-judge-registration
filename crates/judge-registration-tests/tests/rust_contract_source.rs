@@ -333,6 +333,28 @@ pub fn second(x: bool) -> (matches: bool) ensures matches == x, {
     }
 
     #[test]
+    fn reports_boundary_and_schedule_errors_without_hiding_excluded_declarations() {
+        let source = format!("{MARK}\n{POST}\n{RULE}");
+        let errors = check(&source, false).unwrap_err();
+        assert_eq!(
+            errors,
+            format!(
+                "{PATH}:3: next: already has a Verus contract; remove the boundary annotation\n{PATH}:3: next: register the production source with its scheduled Verus operation"
+            )
+        );
+        let nested =
+            format!("#[cfg_attr(unix, verifier::external_body)] mod guarded {{ {POST} {RULE} }}");
+        let errors = check(&nested, true).unwrap_err();
+        assert!(errors.contains("guarded::next: missing"), "{errors}");
+        let malformed = MARK.replace("1b15", "1B15");
+        assert!(
+            check(&format!("const K: u8 = 0; {malformed}\n{RULE}"), true)
+                .unwrap_err()
+                .contains("expected // verus-boundary")
+        );
+    }
+
+    #[test]
     fn keeps_existing_digests_and_adjacent_declarations() {
         for docs in ["", "/// outside the fingerprint\n"] {
             assert!(

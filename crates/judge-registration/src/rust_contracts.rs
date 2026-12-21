@@ -5,6 +5,146 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn proof_admission(action: bool, operations: &[String], op: &str, args: &[String], path: &str)
+    -> (out: (Result<(), RootError>, Option<usize>))
+    ensures
+        out.0 == if !action { Err(RootError::MissingAction) }
+            else if !(exists|i: int| 0 <= i < operations.len() && #[trigger] operations@[i]@ == op@) {
+                Err(RootError::Unscheduled)
+            } else if !(exists|i: int| 0 <= i < args.len() && #[trigger] args@[i]@ == "--no-cheating"@)
+                || !(exists|i: int| 0 <= i < args.len() && #[trigger] args@[i]@ == "--no-external-by-default"@) {
+                Err(RootError::WeakFlags)
+            } else if out.1.is_some() { Err(RootError::Partial) }
+            else if rust_path(path@)
+                && (exists|i: int| 0 <= i < args.len() && #[trigger] args@[i]@ == path@)
+                && (forall|i: int| 0 <= i < args.len() && rust_path(#[trigger] args@[i]@) ==>
+                    args@[i]@ == path@ && forall|j: int| 0 <= j < i ==> !rust_path(#[trigger] args@[j]@)) {
+                Ok(())
+            } else { Err(RootError::WrongRoot) },
+        match out.1 {
+            Some(i) => i < args.len() && partial_option(args[i as int]@)
+                && forall|j: int| 0 <= j < i ==> !partial_option(#[trigger] args@[j]@),
+            None => forall|j: int| 0 <= j < args.len() ==> !partial_option(#[trigger] args@[j]@),
+        },
+{
+    let scheduled = contains_argument(operations, op);
+    let strict = strict_flags(args);
+    let partial = first_partial(args);
+    let same = single_root(args, path);
+    (admit_root(action, scheduled, strict, partial.is_some(), same), partial)
+}
+
+fn unique_action<T>(methods: &[T]) -> (out: Option<&T>)
+    ensures out == if methods.len() == 1 { Some(&methods@[0]) } else { None },
+{
+    if methods.len() == 1 { Some(&methods[0]) } else { None }
+}
+
+fn proof_role(tool: &str, action: &str, owner: &str, dedicated: Option<&str>) -> (out: Option<bool>)
+    ensures out == if tool@ != "verus"@ { None }
+        else if action@ == owner@ { Some(true) }
+        else if dedicated matches Some(test) && test@ == action@ { Some(false) }
+        else { None },
+{
+    match root_ownership(tool, action, owner, dedicated) {
+        Some(RootOwner::Production) => Some(true),
+        Some(RootOwner::DedicatedTest) => Some(false),
+        None => None,
+    }
+}
+
+fn source_check<F: FnOnce(bool) -> Result<(), String>>(program: bool, production: bool, check: F)
+    -> (out: (bool, Result<(), String>))
+    requires check.requires((production,)),
+    ensures out.0 == (program && !production) && check.ensures((production,), out.1),
+{
+    (program && !production, check(production))
+}
+
+fn production_unit(project: bool, production: bool, paired: bool) -> (use_unit: bool)
+    ensures use_unit == ((project && production) || (!project && !paired)),
+{
+    if project { production } else { !paired }
+}
+
+fn dedicated_test(id: &str, test: &str, unique: bool, reverse: bool, nested: bool,
+    script: bool, test_kind: bool) -> (allowed: bool)
+    ensures allowed == (unique && id@ != test@ && reverse && !nested && (script || test_kind)),
+{
+    unique && test != id && reverse && !nested && (script || test_kind)
+}
+
+fn unit_scope(selected: Option<&str>, id: &str) -> (keep: bool)
+    ensures keep == match selected { None => true, Some(name) => name@ == id@ },
+{
+    match selected { None => true, Some(name) => name == id }
+}
+
+fn coverage_scope<T>(selected: Option<T>, found: usize) -> (out: Result<bool, T>)
+    ensures out == match selected {
+        None => Ok(true),
+        Some(unit) => if found == 1 { Ok(false) } else { Err(unit) },
+    },
+{
+    match selected {
+        None => Ok(true),
+        Some(unit) => if found == 1 { Ok(false) } else { Err(unit) },
+    }
+}
+
+enum Profiles { Direct, Paths, Configurations }
+
+fn profiles(schema: Option<&str>) -> (out: Result<Profiles, &str>)
+    ensures out == match schema {
+        None => Ok(Profiles::Direct),
+        Some(text) => if text@ == "chrono-git-configs/v1"@ { Ok(Profiles::Paths) }
+            else if text@ == "chrono-git-configs/v2"@ { Ok(Profiles::Configurations) }
+            else { Err(text) },
+    },
+{
+    match schema {
+        None => Ok(Profiles::Direct),
+        Some(text) => if text == "chrono-git-configs/v1" { Ok(Profiles::Paths) }
+            else if text == "chrono-git-configs/v2" { Ok(Profiles::Configurations) }
+            else { Err(text) },
+    }
+}
+
+fn nonempty(count: usize, error: &'static str) -> (out: Result<(), &'static str>)
+    ensures out == if count > 0 { Ok(()) } else { Err(error) },
+{
+    if count == 0 { Err(error) } else { Ok(()) }
+}
+
+fn fixed_checkout<T, F: FnOnce() -> Result<T, String>>(
+    head: &str, oid: &str, has_changes: bool, hidden: bool, read: F,
+) -> (out: Result<T, String>)
+    requires read.requires(()),
+    ensures if head@ == oid@ && !has_changes && !hidden { read.ensures((), out) }
+        else { out matches Err(e) && e@ == "rust-contracts: checkout differs from fixed candidate"@ },
+{
+    if head != oid || has_changes || hidden {
+        return Err("rust-contracts: checkout differs from fixed candidate".to_string());
+    }
+    read()
+}
+
+fn contract_tree<'a, T, F: FnOnce(&'a str) -> Result<T, String>>(
+    oid: Option<&'a str>, read: F,
+) -> (out: Result<Option<T>, String>)
+    requires forall|id: &'a str| oid == Some(id) ==> #[trigger] read.requires((id,)),
+    ensures match oid {
+        None => out == Ok(None),
+        Some(id) => match out {
+            Ok(Some(tree)) => read.ensures((id,), Ok(tree)),
+            Err(e) => read.ensures((id,), Err(e)),
+            _ => false,
+        },
+    },
+{
+    match oid { Some(id) => Ok(Some(read(id)?)), None => Ok(None) }
+}
+
 spec fn option_name(arg: Seq<u8>, name: Seq<u8>) -> bool {
     super::verified_path_components::byte_prefix(arg, name)
         && (arg.len() == name.len() || arg[name.len() as int] == 61)
@@ -209,10 +349,7 @@ pub use host::{check, check_candidate};
 
 #[cfg(not(verus_keep_ghost))]
 mod host {
-    use super::{
-        RootError, RootOwner, admit_root, consumes_source, contains_argument, first_partial,
-        is_rust_path, root_ownership, selects_contracts, single_root, strict_flags,
-    };
+    use super::{RootError, consumes_source, is_rust_path, selects_contracts};
     use crate::execution::{self, Method, Plan};
     use crate::inputs::checked_path;
     use crate::{registrations::read_contract_registries, schema, wire};
@@ -220,11 +357,13 @@ mod host {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
+    // verus-boundary c45aec98097a855f9605a26fc3ab3cf48fa4389362458c52e9ed0d5dd344051a Read the checked filesystem path and attach the registry location to IO errors.
     fn bytes(root: &Path, path: &str) -> Result<Vec<u8>, String> {
         std::fs::read(checked_path(root, path)?).map_err(|e| format!("{path}: {e}"))
     }
 
     /// Each distinct registration pair is examined once across the selected profiles.
+    // verus-boundary c2fbc1e3a94792f4aa87016d254439f316760a83283ab1d996d20ddaa2076f51 Decode JSON profiles selected by profiles, enforce nonempty lists and collect distinct registry path pairs.
     fn registries(root: &Path, config: &str) -> Result<BTreeSet<(String, String)>, String> {
         let entry = wire::json(&bytes(root, config)?)?;
         let mut pairs = BTreeSet::new();
@@ -236,20 +375,20 @@ mod host {
             ));
             Ok(())
         };
-        match entry["schema"].as_str() {
-            None => add(&entry)?,
-            Some(schema @ ("chrono-git-configs/v1" | "chrono-git-configs/v2")) => {
+        match super::profiles(entry["schema"].as_str())
+            .map_err(|other| format!("{config}: unsupported configuration {other}"))?
+        {
+            super::Profiles::Direct => add(&entry)?,
+            kind => {
                 let platforms = entry["platforms"]
                     .as_object()
                     .ok_or("missing platform profiles")?;
                 for platform in platforms.values() {
-                    if schema == "chrono-git-configs/v1" {
+                    if matches!(kind, super::Profiles::Paths) {
                         add(&wire::json(&bytes(root, schema::string(platform)?)?)?)?;
                     } else {
                         let configs = schema::array(&platform["configurations"])?;
-                        if configs.is_empty() {
-                            return Err("platform has no configurations".into());
-                        }
+                        super::nonempty(configs.len(), "platform has no configurations")?;
                         for profile in configs {
                             let path = schema::string(&profile["path"])?;
                             // v2 selects by Git executable digest. The runner binds
@@ -259,14 +398,13 @@ mod host {
                     }
                 }
             }
-            Some(other) => return Err(format!("{config}: unsupported configuration {other}")),
         }
-        if pairs.is_empty() {
-            return Err(format!("{config}: no registered platform profiles"));
-        }
+        super::nonempty(pairs.len(), "no registered platform profiles")
+            .map_err(|e| format!("{config}: {e}"))?;
         Ok(pairs)
     }
 
+    // verus-boundary b23469a29490f646a6ea5b305e1b154ecd313759b3151efcd53ba86728a91e01 Supply registered method arguments and plan operations to proof_admission and format the selected diagnostic.
     fn root_diagnostic(
         action: Option<&Method>,
         plan: Option<&Plan>,
@@ -275,24 +413,21 @@ mod host {
         test: &str,
     ) -> Option<String> {
         let argv = action.map_or(&[][..], |m| m.argv.as_slice());
-        let scheduled = plan.is_some_and(|p| contains_argument(&p.operations, op));
-        let strict = strict_flags(argv);
-        let partial = first_partial(argv);
-        let same = single_root(argv, path);
-        admit_root(action.is_some(), scheduled, strict, partial.is_some(), same)
-            .err()
-            .map(|reason| match reason {
-                RootError::MissingAction => {
-                    format!("{op} requires an unambiguous Verus action on this unit")
-                }
-                RootError::Unscheduled => format!("schedule {op} in {test}"),
-                RootError::WeakFlags => format!("{op} must use both strict Verus flags"),
-                RootError::Partial => format!(
-                    "{op}: {} restricts production verification",
-                    argv[partial.unwrap()]
-                ),
-                RootError::WrongRoot => format!("{op} must compile its declared root {path}"),
-            })
+        let operations = plan.map_or(&[][..], |p| p.operations.as_slice());
+        let (admission, partial) =
+            super::proof_admission(action.is_some(), operations, op, argv, path);
+        admission.err().map(|reason| match reason {
+            RootError::MissingAction => {
+                format!("{op} requires an unambiguous Verus action on this unit")
+            }
+            RootError::Unscheduled => format!("schedule {op} in {test}"),
+            RootError::WeakFlags => format!("{op} must use both strict Verus flags"),
+            RootError::Partial => format!(
+                "{op}: {} restricts production verification",
+                argv[partial.unwrap()]
+            ),
+            RootError::WrongRoot => format!("{op} must compile its declared root {path}"),
+        })
     }
 
     struct Registry<'a> {
@@ -303,6 +438,7 @@ mod host {
     }
 
     impl Registry<'_> {
+        // verus-boundary 94f3aae2fcb9aa67d97a708269eadbf5a9ea80a4ad5b473a7b27d2eeee342cbc Iterate JSON edges and action maps through unique_action and proof_role and pass registered source bytes into source_check.
         fn check_unit(
             &self,
             owner: &str,
@@ -317,10 +453,19 @@ mod host {
                 .flatten()
                 .filter(|m| m.owner == owner && m.tool == "verus");
             let operations: BTreeSet<_> = proofs.map(|m| m.operation.as_str()).collect();
-            let policy_tests: BTreeSet<_> = self.plans.iter()
-                .filter(|(_, plan)| plan.operations.iter().any(|op| self.methods.get(op)
-                    .is_some_and(|methods| matches!(methods.as_slice(), [m] if selects_contracts(&m.tool, &m.argv, self.config, id)))))
-                .map(|(name, _)| name.as_str()).collect();
+            let policy_tests: BTreeSet<_> = self
+                .plans
+                .iter()
+                .filter(|(_, plan)| {
+                    plan.operations.iter().any(|op| {
+                        self.methods
+                            .get(op)
+                            .and_then(|methods| super::unique_action(methods))
+                            .is_some_and(|m| selects_contracts(&m.tool, &m.argv, self.config, id))
+                    })
+                })
+                .map(|(name, _)| name.as_str())
+                .collect();
             let mut bound = BTreeSet::new();
             let mut errors = Vec::new();
             let target = format!("test:{test}");
@@ -354,12 +499,8 @@ mod host {
                     let op = schema::string(&root["operation"])?;
                     let root_path = schema::string(&root["path"])?;
                     let action = self.methods.get(op).and_then(|methods| {
-                        let [method] = methods.as_slice() else {
-                            return None;
-                        };
-                        if root_ownership(&method.tool, &method.owner, owner, dedicated)?
-                            == RootOwner::Production
-                        {
+                        let method = super::unique_action(methods)?;
+                        if super::proof_role(&method.tool, &method.owner, owner, dedicated)? {
                             production = true;
                             bound.insert(op);
                         }
@@ -371,14 +512,15 @@ mod host {
                         errors.push(format!("{location}: {message}"));
                     }
                 }
-                if program && !production {
+                let source = bytes(self.root, path)?;
+                let (missing_root, result) =
+                    super::source_check(program, production, |scheduled| {
+                        crate::rust_contract_source::check_source(path, &source, scheduled)
+                    });
+                if missing_root {
                     errors.push(format!("{location}: register a production Verus root"));
                 }
-                if let Err(error) = crate::rust_contract_source::check_source(
-                    path,
-                    &bytes(self.root, path)?,
-                    production,
-                ) {
+                if let Err(error) = result {
                     errors.push(error);
                 }
             }
@@ -392,6 +534,7 @@ mod host {
         }
     }
 
+    // verus-boundary 804531a332b441c9d36a15ba12d119ea42c34bce3346b4900936321a2ccac58d Project FILEMAP and project fields into production_unit, unit_scope, consumes_source, dedicated_test and coverage_scope.
     fn check_view(
         root: &Path,
         config: &str,
@@ -420,13 +563,15 @@ mod host {
             ("scripts", "script", "test_script"),
         ] {
             for unit in schema::array(&projects[collection])? {
-                if (prefix == "project" && unit["kind"] != "production")
-                    || (prefix == "script" && unit.get("tests_for").is_some())
-                {
+                if !super::production_unit(
+                    prefix == "project",
+                    unit["kind"] == "production",
+                    unit.get("tests_for").is_some(),
+                ) {
                     continue;
                 }
                 let id = schema::string(&unit["id"])?;
-                if selected.is_some_and(|name| name != id) {
+                if !super::unit_scope(selected, id) {
                     continue;
                 }
                 let owner = format!("{prefix}:{id}");
@@ -459,11 +604,15 @@ mod host {
                     let dedicated = matches
                         .next()
                         .filter(|row| {
-                            matches.next().is_none()
-                                && test != id
-                                && row["tests_for"] == id
-                                && row.get(pair).is_none()
-                                && (prefix == "script" || row["kind"] == "test")
+                            super::dedicated_test(
+                                id,
+                                test,
+                                matches.next().is_none(),
+                                row["tests_for"] == id,
+                                row.get(pair).is_some(),
+                                prefix == "script",
+                                row["kind"] == "test",
+                            )
                         })
                         .map(|_| format!("{prefix}:{test}"));
                     errors.extend(registry.check_unit(
@@ -480,13 +629,11 @@ mod host {
                 }
             }
         }
-        if let Some(unit) = selected {
-            if found != 1 {
-                return Err(format!(
-                    "{unit}: expected one registered production unit with Rust sources or Verus actions"
-                ));
-            }
-        } else {
+        if super::coverage_scope(selected, found).map_err(|unit| {
+            format!(
+                "{unit}: expected one registered production unit with Rust sources or Verus actions"
+            )
+        })? {
             for file in sources {
                 let path = schema::string(&file["path"])?;
                 if !covered.contains(path) {
@@ -500,10 +647,12 @@ mod host {
     }
 
     /// Hosts with only literal paths do not require a Git session.
+    // verus-boundary 32de959b566f38ccade8c322cbcdd12561c0e2639958fbdb79221bf0662039b0 Invoke check_candidate for a literal checkout with no Git endpoint.
     pub fn check(root: &Path, config: &str, unit: Option<&str>) -> Result<Vec<String>, String> {
         check_candidate(root, config, unit, None)
     }
 
+    // verus-boundary 1b2a859c4ad84fbbbe941ac582bab4b8ae84600b1cda56ee92ccfd4f3b6bc819 Read the Git checkout for fixed_checkout, supply candidate tree modes and finish the reader.
     fn candidate_tree(
         root: &Path,
         config: &str,
@@ -515,26 +664,25 @@ mod host {
         let result = reader
             .checkout_excluding(root, oid, &[])
             .and_then(|checkout| {
-                if checkout.head != oid
-                    || !checkout.tracked.is_empty()
-                    || checkout.index_flags.iter().any(|flag| flag.hides_changes())
-                {
-                    return Err("rust-contracts: checkout differs from fixed candidate".to_string());
-                }
-                reader.tree_modes("candidate")
+                super::fixed_checkout(
+                    &checkout.head,
+                    oid,
+                    !checkout.tracked.is_empty(),
+                    checkout.index_flags.iter().any(|flag| flag.hides_changes()),
+                    || reader.tree_modes("candidate"),
+                )
             });
         crate::historical_git::complete_read(result, reader.finish(), |_| None::<()>).0
     }
 
+    // verus-boundary c8c18a16cd8a67cc77cfaf4549a9447873d6b95b408610a2ca7079887bb5ae97 Pass the requested commit to contract_tree and collect ordered diagnostics from every distinct registry pair.
     pub fn check_candidate(
         root: &Path,
         config: &str,
         unit: Option<&str>,
         candidate: Option<&str>,
     ) -> Result<Vec<String>, String> {
-        let tree = candidate
-            .map(|oid| candidate_tree(root, config, oid))
-            .transpose()?;
+        let tree = super::contract_tree(candidate, |oid| candidate_tree(root, config, oid))?;
         let mut errors = BTreeSet::new();
         for (filemap, projects) in registries(root, config)? {
             let (map, units) = read_contract_registries(root, &filemap, &projects, tree.as_ref())?;
