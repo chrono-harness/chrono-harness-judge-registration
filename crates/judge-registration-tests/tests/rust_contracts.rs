@@ -384,6 +384,33 @@ mod native {
     }
 
     #[test]
+    fn product_sources_require_matching_runtime_edges_or_a_rust_owner() {
+        let mut host = Host::new();
+        let files = host.map["files"].as_array_mut().unwrap();
+        files.push(json!({"surface":"test","path":"ignored.rs"}));
+        files.push(json!({"surface":"product","path":"ignored.rs.txt"}));
+        files[0]["edges"][0]["to"] = json!("project:elsewhere");
+        files[0]["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"test-execution","to":"project:api"}));
+        assert!(host.check(Some("api")).unwrap().is_empty());
+        assert_eq!(
+            host.check(None).unwrap(),
+            vec![format!(
+                "{SOURCE}: register the production owner or runtime-input edge to its unit"
+            )]
+        );
+        let unit = &mut host.projects["projects"][0];
+        unit["language"] = json!("other");
+        unit["path"] = json!(SOURCE);
+        assert!(host.check(None).unwrap().is_empty());
+        host.map["files"][0]["edges"][1]["kind"] = json!("runtime-input");
+        host.rejects("missing test-execution edge to test:api-tests");
+        host.rejects("select a test plan that runs rust-contracts");
+    }
+
+    #[test]
     fn candidate_scope_must_match_the_registered_host_and_unit() {
         let mut host = Host::new();
         for args in [

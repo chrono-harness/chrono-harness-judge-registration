@@ -204,6 +204,20 @@ fn check_all_inputs(version: Option<u64>, complete: bool, scoped: bool) -> (ok: 
     ensures ok == ((version matches Some(v) && 3 <= v <= 5) && (complete || scoped)),
 { matches!(version, Some(3..=5)) && (complete || scoped) }
 
+fn affected_path(changed:bool, old:bool, current:bool) -> (affected:bool)
+    ensures affected == (changed || (old && !current)),
+{ changed || removed_reference(old,current) }
+
+fn input_fields(project:bool) -> (fields:Vec<&'static str>)
+    ensures fields@ == if project { seq!["manifest","lockfile"] } else { seq!["path"] },
+{
+    if project { vec!["manifest","lockfile"] } else { vec!["path"] }
+}
+
+fn absent_path(in_tree:bool, registered:bool) -> (missing:bool)
+    ensures missing == !(in_tree && registered),
+{ !in_tree || !registered }
+
 fn removed_reference(old: bool, present: bool) -> (ok: bool)
     ensures ok == (old && !present),
 { old && !present }
@@ -2274,7 +2288,7 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1614d7290fe85f2a2c4edbb4d1b67cbca2caf8f0631e69eecdaddbf6b5b17670 Traverse the two indexed registries and render diagnostics from delta_gaps, affected_file, affected_project, check_target, broken_cost and missing_reference.
+// verus-boundary a4765f6a50911d4b04e39d5abbdf007153334fdfdfbf22b6992c4e8a33a437c8 Use native file maps, owners, cost tables, node sets and Git entries for affected_file, affected_project and missing_reference. Emit selected diagnostics through apply_if.
 fn references(
     reader: &historical_git::InstalledGit<'_>,
     root: &Path,
@@ -2297,7 +2311,7 @@ fn references(
     for d in changes {
         let (unregistered, missing_base) =
             delta_gaps(&d.kind, a.contains_key(&d.path), b.contains_key(&d.path));
-        if unregistered {
+        apply_if(&mut *r, unregistered, |r| {
             issue(
                 r,
                 "E_UNREGISTERED",
@@ -2305,8 +2319,9 @@ fn references(
                 d.path.clone(),
                 false,
             );
-        }
-        if missing_base {
+            r
+        });
+        apply_if(&mut *r, missing_base, |r| {
             issue(
                 r,
                 "E_UNREGISTERED",
@@ -2314,29 +2329,37 @@ fn references(
                 d.path.clone(),
                 false,
             );
-        }
+            r
+        });
     }
     let owners = strings(&new.projects["owners"]);
     let old_owners = strings(&old.projects["owners"]);
     for (path, former) in &a {
-        if missing_registration(
-            b.contains_key(path),
-            changed_paths.contains(path),
-            ct.contains_key(path),
-            owners.contains(former["owner"].as_str().unwrap()),
-        ) {
-            issue(
-                r,
-                "E_UNREGISTERED",
-                format!("registration removed for a file still present in the candidate: {path}"),
-                "/filemap/files",
-                false,
-            );
-        }
+        apply_if(
+            &mut *r,
+            missing_registration(
+                b.contains_key(path),
+                changed_paths.contains(path),
+                ct.contains_key(path),
+                owners.contains(former["owner"].as_str().unwrap()),
+            ),
+            |r| {
+                issue(
+                    r,
+                    "E_UNREGISTERED",
+                    format!(
+                        "registration removed for a file still present in the candidate: {path}"
+                    ),
+                    "/filemap/files",
+                    false,
+                );
+                r
+            },
+        );
     }
-    if initial {
-        for path in ct.keys() {
-            if !b.contains_key(path.as_str()) {
+    apply_if(&mut *r, initial, |r| {
+        visit_rows(&ct.keys().collect::<Vec<_>>(), r, |r, _, &path| {
+            apply_if(&mut *r, !b.contains_key(path.as_str()), |r| {
                 issue(
                     r,
                     "E_UNREGISTERED",
@@ -2344,13 +2367,15 @@ fn references(
                     "/candidate/tree",
                     false,
                 );
-            }
-        }
-    }
+                r
+            });
+            r
+        })
+    });
     let edge_check = |edge: &Value, reference: &str, r: &mut Response| {
         for k in ["from", "to"] {
             if let Some(id) = edge[k].as_str() {
-                if !nodes.contains(id) {
+                apply_if(&mut *r, !nodes.contains(id), |r| {
                     issue(
                         r,
                         "E_DANGLING_EDGE",
@@ -2358,7 +2383,8 @@ fn references(
                         reference,
                         false,
                     );
-                }
+                    r
+                });
             }
         }
     };
@@ -2368,19 +2394,25 @@ fn references(
                 .as_str()
                 .is_some_and(|s| removed_reference(old_nodes.contains(s), nodes.contains(s)))
         });
-        let owner_removed = !owners.contains(f["owner"].as_str().unwrap())
-            && old_owners.contains(f["owner"].as_str().unwrap());
-        let cost_removed = new.filemap["cost_models"]
-            .get(f["cost"].as_str().unwrap())
-            .is_none()
-            && old.filemap["cost_models"]
-                .get(f["cost"].as_str().unwrap())
-                .is_some();
+        let owner = f["owner"].as_str().unwrap();
+        let owner_removed = removed_reference(old_owners.contains(owner), owners.contains(owner));
+        let cost = f["cost"].as_str().unwrap();
+        let cost_removed = removed_reference(
+            old.filemap["cost_models"].get(cost).is_some(),
+            new.filemap["cost_models"].get(cost).is_some(),
+        );
         let projection_removed = f.get("projection").is_some_and(|pr| {
-            pr["sources"].as_array().unwrap().iter().any(|v| {
-                a.contains_key(v.as_str().unwrap()) && !b.contains_key(v.as_str().unwrap())
-            }) || (old_nodes.contains(pr["producer"].as_str().unwrap())
-                && !nodes.contains(pr["producer"].as_str().unwrap()))
+            let producer = pr["producer"].as_str().unwrap();
+            let removed = crate::inputs::first_match(pr["sources"].as_array().unwrap(), |v| {
+                let source = v.as_str().unwrap();
+                removed_reference(a.contains_key(source), b.contains_key(source))
+            })
+            .is_some();
+            affected_path(
+                removed,
+                old_nodes.contains(producer),
+                nodes.contains(producer),
+            )
         });
         let affected = affected_file(
             initial,
@@ -2391,85 +2423,106 @@ fn references(
             cost_removed,
             projection_removed,
         );
-        if !affected {
-            continue;
-        }
-        let reference = format!(
-            "/filemap/files/{}",
-            new.filemap["files"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .position(|row| row["path"] == *p)
-                .unwrap()
-        );
-        if !owners.contains(f["owner"].as_str().unwrap()) {
-            issue(
-                r,
-                "E_REFERENCE",
-                format!("unknown owner {}", f["owner"]),
-                &reference,
-                false,
+        crate::inputs::input_stage(&mut *r, affected, |r| {
+            let reference = format!(
+                "/filemap/files/{}",
+                new.filemap["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .position(|row| row["path"] == *p)
+                    .unwrap()
             );
-        }
-        if new.filemap["cost_models"]
-            .get(f["cost"].as_str().unwrap())
-            .is_none()
-        {
-            issue(r, "E_REFERENCE", "unknown cost", &reference, false);
-        }
-        if !ct.contains_key(p) {
-            issue(
-                r,
-                "E_REFERENCE",
-                format!("registered file missing from candidate: {p}"),
-                &reference,
-                false,
-            );
-        }
-        for e in f["edges"].as_array().unwrap() {
-            edge_check(e, &reference, r);
-        }
-        if let Some(projection) = f.get("projection") {
-            for src in projection["sources"].as_array().unwrap() {
-                if !b.contains_key(src.as_str().unwrap()) {
+            apply_if(
+                &mut *r,
+                !owners.contains(f["owner"].as_str().unwrap()),
+                |r| {
                     issue(
                         r,
                         "E_REFERENCE",
-                        "unregistered projection source",
+                        format!("unknown owner {}", f["owner"]),
                         &reference,
                         false,
                     );
+                    r
+                },
+            );
+            apply_if(
+                &mut *r,
+                new.filemap["cost_models"]
+                    .get(f["cost"].as_str().unwrap())
+                    .is_none(),
+                |r| {
+                    issue(r, "E_REFERENCE", "unknown cost", &reference, false);
+                    r
+                },
+            );
+            apply_if(&mut *r, !ct.contains_key(p), |r| {
+                issue(
+                    r,
+                    "E_REFERENCE",
+                    format!("registered file missing from candidate: {p}"),
+                    &reference,
+                    false,
+                );
+                r
+            });
+            for e in f["edges"].as_array().unwrap() {
+                edge_check(e, &reference, r);
+            }
+            if let Some(projection) = f.get("projection") {
+                for src in projection["sources"].as_array().unwrap() {
+                    apply_if(&mut *r, !b.contains_key(src.as_str().unwrap()), |r| {
+                        issue(
+                            r,
+                            "E_REFERENCE",
+                            "unregistered projection source",
+                            &reference,
+                            false,
+                        );
+                        r
+                    });
                 }
-            }
-            if !nodes.contains(projection["producer"].as_str().unwrap()) {
-                issue(
-                    r,
-                    "E_REFERENCE",
-                    "unknown projection producer",
-                    &reference,
-                    false,
-                );
-            }
-        }
-        if let Some(e) = ct.get(p) {
-            let link = e.mode == "120000";
-            if !check_target(link, f.get("symlink").map(Value::as_str), || {
-                facts::utf8(reader.blob(root, candidate, p)?)
-            })? {
-                issue(
-                    r,
-                    "E_REFERENCE",
-                    if link {
-                        "symlink literal differs from registration"
-                    } else {
-                        "registered symlink is ordinary file"
+                apply_if(
+                    &mut *r,
+                    !nodes.contains(projection["producer"].as_str().unwrap()),
+                    |r| {
+                        issue(
+                            r,
+                            "E_REFERENCE",
+                            "unknown projection producer",
+                            &reference,
+                            false,
+                        );
+                        r
                     },
-                    &reference,
-                    false,
                 );
             }
-        }
+            if let Some(e) = ct.get(p) {
+                let link = e.mode == "120000";
+                apply_if(
+                    &mut *r,
+                    !check_target(link, f.get("symlink").map(Value::as_str), || {
+                        facts::utf8(reader.blob(root, candidate, p)?)
+                    })?,
+                    |r| {
+                        issue(
+                            r,
+                            "E_REFERENCE",
+                            if link {
+                                "symlink literal differs from registration"
+                            } else {
+                                "registered symlink is ordinary file"
+                            },
+                            &reference,
+                            false,
+                        );
+                        r
+                    },
+                );
+            }
+            Ok(r)
+        })?;
     }
     for e in new.filemap["project_edges"].as_array().unwrap() {
         let added = !old.filemap["project_edges"].as_array().unwrap().contains(e);
@@ -2477,9 +2530,14 @@ fn references(
             e[k].as_str()
                 .is_some_and(|s| removed_reference(old_nodes.contains(s), nodes.contains(s)))
         });
-        if affected_declaration(initial, added, removed_target) {
-            edge_check(e, "/filemap/project_edges", r);
-        }
+        apply_if(
+            &mut *r,
+            affected_declaration(initial, added, removed_target),
+            |r| {
+                edge_check(e, "/filemap/project_edges", r);
+                r
+            },
+        );
     }
     for key in ["projects", "scripts"] {
         let before = rows(&old.projects, key, "id");
@@ -2501,82 +2559,98 @@ fn references(
                 });
             let affected_input = ["manifest", "lockfile", "path"].iter().any(|k| {
                 p[k].as_str().is_some_and(|s| {
-                    changed_paths.contains(s) || (a.contains_key(s) && !b.contains_key(s))
+                    affected_path(
+                        changed_paths.contains(s),
+                        a.contains_key(s),
+                        b.contains_key(s),
+                    )
                 })
             });
-            if !affected_project(
-                initial,
-                before.get(id) == Some(p),
-                removed_tool,
-                removed_pair,
-                affected_input,
-                removed_reference(old_owners.contains(id), owners.contains(id)),
-            ) {
-                continue;
-            }
-            if !owners.contains(id) {
-                issue(
-                    r,
-                    "E_REFERENCE",
-                    format!("project/script owner {id} is not declared"),
-                    "/projects/owners",
-                    false,
-                );
-            }
-            let reference = format!(
-                "/projects/{key}/{}",
-                new.projects[key]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .position(|row| row["id"] == *id)
-                    .unwrap()
-            );
-            for field in if key == "projects" {
-                vec!["manifest", "lockfile"]
-            } else {
-                vec!["path"]
-            } {
-                let Some(path) = p[field].as_str() else {
-                    continue;
-                };
-                if !ct.contains_key(path) || !b.contains_key(path) {
-                    issue(
-                        r,
-                        "E_REFERENCE",
-                        format!("missing/unregistered {field}: {path}"),
-                        &reference,
-                        false,
-                    );
-                }
-            }
-            for field in ["test_project", "tests_for", "test_script"] {
-                if let Some(target) = p[field].as_str() {
-                    if !after.contains_key(target) {
+            apply_if(
+                &mut *r,
+                affected_project(
+                    initial,
+                    before.get(id) == Some(p),
+                    removed_tool,
+                    removed_pair,
+                    affected_input,
+                    removed_reference(old_owners.contains(id), owners.contains(id)),
+                ),
+                |r| {
+                    apply_if(&mut *r, !owners.contains(id), |r| {
                         issue(
                             r,
                             "E_REFERENCE",
-                            format!("missing {field}: {target}"),
-                            &reference,
+                            format!("project/script owner {id} is not declared"),
+                            "/projects/owners",
                             false,
                         );
-                    }
-                }
-            }
-            for action in p["actions"].as_object().unwrap().values() {
-                if !tools.contains(action["tool"].as_str().unwrap()) {
-                    issue(
-                        r,
-                        "E_REFERENCE",
-                        format!(
-                            "undeclared tool {} for {}",
-                            action["tool"], action["operation"]
-                        ),
-                        &reference,
-                        false,
+                        r
+                    });
+                    let reference = format!(
+                        "/projects/{key}/{}",
+                        new.projects[key]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .position(|row| row["id"] == *id)
+                            .unwrap()
                     );
-                }
-            }
+                    for field in input_fields(key == "projects") {
+                        let Some(path) = p[field].as_str() else {
+                            continue;
+                        };
+                        apply_if(
+                            &mut *r,
+                            absent_path(ct.contains_key(path), b.contains_key(path)),
+                            |r| {
+                                issue(
+                                    r,
+                                    "E_REFERENCE",
+                                    format!("missing/unregistered {field}: {path}"),
+                                    &reference,
+                                    false,
+                                );
+                                r
+                            },
+                        );
+                    }
+                    for field in ["test_project", "tests_for", "test_script"] {
+                        if let Some(target) = p[field].as_str() {
+                            apply_if(&mut *r, !after.contains_key(target), |r| {
+                                issue(
+                                    r,
+                                    "E_REFERENCE",
+                                    format!("missing {field}: {target}"),
+                                    &reference,
+                                    false,
+                                );
+                                r
+                            });
+                        }
+                    }
+                    for action in p["actions"].as_object().unwrap().values() {
+                        apply_if(
+                            &mut *r,
+                            !tools.contains(action["tool"].as_str().unwrap()),
+                            |r| {
+                                issue(
+                                    r,
+                                    "E_REFERENCE",
+                                    format!(
+                                        "undeclared tool {} for {}",
+                                        action["tool"], action["operation"]
+                                    ),
+                                    &reference,
+                                    false,
+                                );
+                                r
+                            },
+                        );
+                    }
+                    r
+                },
+            );
         }
     }
     if let Some(plans) = new
@@ -2595,160 +2669,201 @@ fn references(
                 .any(|op| {
                     removed_reference(old_methods.contains_key(op), methods.contains_key(op))
                 });
-            if !affected_declaration(
-                initial,
-                old.filemap.get("execution_plans").and_then(|p| p.get(test)) != Some(plan),
-                removed_method,
-            ) {
-                continue;
-            }
-            if !nodes.contains(test) {
-                issue(
-                    r,
-                    "E_REFERENCE",
-                    format!("execution plan test missing: {test}"),
-                    "/filemap/execution_plans",
-                    false,
-                );
-            }
-            for op in plan["operations"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_str)
-            {
-                if !methods.contains_key(op) {
-                    issue(
-                        r,
-                        "E_REFERENCE",
-                        format!("execution plan operation missing: {op}"),
-                        "/filemap/execution_plans",
-                        false,
-                    );
-                }
-            }
+            apply_if(
+                &mut *r,
+                affected_declaration(
+                    initial,
+                    old.filemap.get("execution_plans").and_then(|p| p.get(test)) != Some(plan),
+                    removed_method,
+                ),
+                |r| {
+                    apply_if(&mut *r, !nodes.contains(test), |r| {
+                        issue(
+                            r,
+                            "E_REFERENCE",
+                            format!("execution plan test missing: {test}"),
+                            "/filemap/execution_plans",
+                            false,
+                        );
+                        r
+                    });
+                    for op in plan["operations"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(Value::as_str)
+                    {
+                        apply_if(&mut *r, !methods.contains_key(op), |r| {
+                            issue(
+                                r,
+                                "E_REFERENCE",
+                                format!("execution plan operation missing: {op}"),
+                                "/filemap/execution_plans",
+                                false,
+                            );
+                            r
+                        });
+                    }
+                    r
+                },
+            );
         }
     }
     let judges = rows(&new.judges, "judges", "id");
-    if !judges.contains_key(new.judges["migration_validator"].as_str().unwrap()) {
-        issue(
-            r,
-            "E_REFERENCE",
-            "missing migration validator",
-            "/judges/migration_validator",
-            false,
-        );
-    }
+    apply_if(
+        &mut *r,
+        !judges.contains_key(new.judges["migration_validator"].as_str().unwrap()),
+        |r| {
+            issue(
+                r,
+                "E_REFERENCE",
+                "missing migration validator",
+                "/judges/migration_validator",
+                false,
+            );
+            r
+        },
+    );
     for cost in new.filemap["test_costs"].as_array().unwrap() {
         let test = format!("test:{}", cost["test"].as_str().unwrap());
         let name = cost["cost"].as_str().unwrap();
-        if broken_cost(
-            initial,
-            old.filemap["test_costs"].as_array().unwrap().contains(cost),
-            old_nodes.contains(&test),
-            nodes.contains(&test),
-            old.filemap["cost_models"].get(name).is_some(),
-            new.filemap["cost_models"].get(name).is_some(),
-        ) {
-            issue(
-                r,
-                "E_REFERENCE",
-                "test_costs target/cost missing",
-                "/filemap/test_costs",
-                false,
-            );
-        }
+        apply_if(
+            &mut *r,
+            broken_cost(
+                initial,
+                old.filemap["test_costs"].as_array().unwrap().contains(cost),
+                old_nodes.contains(&test),
+                nodes.contains(&test),
+                old.filemap["cost_models"].get(name).is_some(),
+                new.filemap["cost_models"].get(name).is_some(),
+            ),
+            |r| {
+                issue(
+                    r,
+                    "E_REFERENCE",
+                    "test_costs target/cost missing",
+                    "/filemap/test_costs",
+                    false,
+                );
+                r
+            },
+        );
     }
     for artifact in new.config["artifacts"].as_array().unwrap() {
         let owner = artifact["owner"].as_str().unwrap();
-        if missing_reference(
-            initial,
-            old.config["artifacts"]
-                .as_array()
-                .unwrap()
-                .contains(artifact),
-            old_owners.contains(owner),
-            owners.contains(owner),
-        ) {
-            issue(
-                r,
-                "E_REFERENCE",
-                "unknown artifact owner",
-                "/config/artifacts",
-                false,
-            );
-        }
+        apply_if(
+            &mut *r,
+            missing_reference(
+                initial,
+                old.config["artifacts"]
+                    .as_array()
+                    .unwrap()
+                    .contains(artifact),
+                old_owners.contains(owner),
+                owners.contains(owner),
+            ),
+            |r| {
+                issue(
+                    r,
+                    "E_REFERENCE",
+                    "unknown artifact owner",
+                    "/config/artifacts",
+                    false,
+                );
+                r
+            },
+        );
     }
     for field in new.config["semantic_fields"].as_array().unwrap() {
         let path = field["path"].as_str().unwrap();
-        if missing_reference(
-            initial,
-            old.config["semantic_fields"]
-                .as_array()
-                .unwrap()
-                .contains(field),
-            a.contains_key(path),
-            b.contains_key(path),
-        ) {
-            issue(
-                r,
-                "E_REFERENCE",
-                "semantic_fields path is not registered",
-                "/config/semantic_fields",
-                false,
-            );
-        }
+        apply_if(
+            &mut *r,
+            missing_reference(
+                initial,
+                old.config["semantic_fields"]
+                    .as_array()
+                    .unwrap()
+                    .contains(field),
+                a.contains_key(path),
+                b.contains_key(path),
+            ),
+            |r| {
+                issue(
+                    r,
+                    "E_REFERENCE",
+                    "semantic_fields path is not registered",
+                    "/config/semantic_fields",
+                    false,
+                );
+                r
+            },
+        );
     }
     let old_stability = rows(&old.workflow, "stability", "id");
     for rule in new.workflow["stability"].as_array().unwrap() {
         let changed = initial || old_stability.get(rule["id"].as_str().unwrap()) != Some(rule);
         for path in rule["paths"].as_array().unwrap() {
             let p = path.as_str().unwrap();
-            if missing_reference(initial, !changed, a.contains_key(p), b.contains_key(p)) {
-                issue(
-                    r,
-                    "E_REFERENCE",
-                    format!("missing stability path {p}"),
-                    "/workflow/stability",
-                    false,
-                );
-            }
+            apply_if(
+                &mut *r,
+                missing_reference(initial, !changed, a.contains_key(p), b.contains_key(p)),
+                |r| {
+                    issue(
+                        r,
+                        "E_REFERENCE",
+                        format!("missing stability path {p}"),
+                        "/workflow/stability",
+                        false,
+                    );
+                    r
+                },
+            );
         }
         for test in strings(&rule["tests"]) {
             let id = format!("test:{test}");
-            if missing_reference(
-                initial,
-                !changed,
-                old_nodes.contains(&id),
-                nodes.contains(&id),
-            ) {
-                issue(
-                    r,
-                    "E_REFERENCE",
-                    format!("missing stability test {test}"),
-                    "/workflow/stability",
-                    false,
-                );
-            }
+            apply_if(
+                &mut *r,
+                missing_reference(
+                    initial,
+                    !changed,
+                    old_nodes.contains(&id),
+                    nodes.contains(&id),
+                ),
+                |r| {
+                    issue(
+                        r,
+                        "E_REFERENCE",
+                        format!("missing stability test {test}"),
+                        "/workflow/stability",
+                        false,
+                    );
+                    r
+                },
+            );
         }
     }
     let old_tests = strings(&old.workflow["integration"]["tests"]);
     for test in strings(&new.workflow["integration"]["tests"]) {
         let id = format!("test:{test}");
-        if missing_reference(
-            initial,
-            old_tests.contains(&test),
-            old_nodes.contains(&id),
-            nodes.contains(&id),
-        ) {
-            issue(
-                r,
-                "E_REFERENCE",
-                format!("missing workflow test {test}"),
-                "/workflow/integration/tests",
-                false,
-            );
-        }
+        apply_if(
+            &mut *r,
+            missing_reference(
+                initial,
+                old_tests.contains(&test),
+                old_nodes.contains(&id),
+                nodes.contains(&id),
+            ),
+            |r| {
+                issue(
+                    r,
+                    "E_REFERENCE",
+                    format!("missing workflow test {test}"),
+                    "/workflow/integration/tests",
+                    false,
+                );
+                r
+            },
+        );
     }
     for m in new.workflow["migrations"].as_array().unwrap() {
         for k in ["script", "test"] {
@@ -2756,23 +2871,27 @@ fn references(
                 continue;
             };
             let id = format!("script:{script}");
-            if missing_reference(
-                initial,
-                old.workflow["migrations"].as_array().unwrap().contains(m),
-                old_nodes.contains(&id),
-                nodes.contains(&id),
-            ) {
-                issue(
-                    r,
-                    "E_REFERENCE",
-                    format!("missing migration {k}"),
-                    "/workflow/migrations",
-                    false,
-                );
-            }
+            apply_if(
+                &mut *r,
+                missing_reference(
+                    initial,
+                    old.workflow["migrations"].as_array().unwrap().contains(m),
+                    old_nodes.contains(&id),
+                    nodes.contains(&id),
+                ),
+                |r| {
+                    issue(
+                        r,
+                        "E_REFERENCE",
+                        format!("missing migration {k}"),
+                        "/workflow/migrations",
+                        false,
+                    );
+                    r
+                },
+            );
         }
     }
-
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
