@@ -429,6 +429,26 @@ fn checked_edges<'a, T: ConfigurationEntry>(shared: &[T], selected: Option<&'a [
     Ok(edges)
 }
 
+fn project_edges<T,F:Fn(&T)->T>(dest:&mut Vec<T>, extra:&[T], copy:F)
+    requires forall|e:&T| #[trigger] copy.requires((e,)),
+    ensures final(dest)@.len()==old(dest)@.len()+extra.len(),
+        forall|i:int| 0<=i<old(dest)@.len() ==> #[trigger] final(dest)@[i]==old(dest)@[i],
+        forall|i:int| 0<=i<extra.len() ==>
+            #[trigger] copy.ensures((&extra[i],),final(dest)@[old(dest)@.len()+i]),
+{
+    for i in 0..extra.len()
+        invariant
+            forall|e:&T| #[trigger] copy.requires((e,)),
+            dest@.len()==old(dest)@.len()+i,
+            forall|j:int| 0<=j<old(dest)@.len() ==> #[trigger] dest@[j]==old(dest)@[j],
+            forall|j:int| 0<=j<i ==> #[trigger] copy.ensures((&extra[j],),dest@[old(dest)@.len()+j]),
+    {
+        let edge=copy(&extra[i]);
+        assert(copy.ensures((&extra[i as int],),edge));
+        dest.push(edge);
+    }
+}
+
 fn selection_required(base: bool, candidate: bool) -> (required: bool)
     ensures required == (base || candidate),
 { base || candidate }
@@ -830,7 +850,7 @@ pub fn validate_projects(projects: &Value) -> std::result::Result<(), String> {
 /// registry bytes remain source data; all graph consumers use this projection.
 /// Unqualified legacy FILEMAP documents keep their existing interpretation.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a590c7f46996ba55c303ada0d0e813554a437cd1519fd4382454c06b6f849b91 Clone retained JSON, remove the configuration table and append the validated configuration_edges slice to the projected array.
+// verus-boundary 4b035452a33b6f3c14354b50b8bf9c06df0636eb2ba7161082021b70f314441d Remove the native configuration table and supply the selected JSON slice and clone operation to project_edges.
 pub fn select_filemap(filemap: &Value, config: Option<&str>) -> std::result::Result<Value, String> {
     let extra = configuration_edges(filemap, config)?;
     let mut selected = filemap.clone();
@@ -838,10 +858,11 @@ pub fn select_filemap(filemap: &Value, config: Option<&str>) -> std::result::Res
         fields.remove("configuration_edges");
     }
     if !extra.is_empty() {
-        selected["project_edges"]
-            .as_array_mut()
-            .unwrap()
-            .extend_from_slice(extra);
+        project_edges(
+            selected["project_edges"].as_array_mut().unwrap(),
+            extra,
+            Value::clone,
+        );
     }
     Ok(selected)
 }

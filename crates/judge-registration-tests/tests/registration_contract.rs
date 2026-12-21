@@ -2506,6 +2506,17 @@ fn explicit_same_project_group_bindings_and_legacy_scripts_have_one_owner() {
     assert_eq!(bindings["test:t"][0].operation, "a");
     assert_eq!(bindings["test:opaque/suffix"][0].owner, "project:t");
     assert_eq!(bindings["test:opaque/suffix"][0].action, "beta");
+    let mut invalid = grouped.clone();
+    invalid["projects"][0]["test_groups"] = json!({"a":"absent","t":null});
+    assert_eq!(
+        test_bindings(&invalid).unwrap_err(),
+        "E_TEST_BINDING: action key must be a string"
+    );
+    invalid["projects"][0]["test_groups"]["t"] = json!("alpha");
+    assert_eq!(
+        test_bindings(&invalid).unwrap_err(),
+        "E_TEST_BINDING: project:t has no action absent"
+    );
     assert_eq!(
         grouped["projects"][0]["actions"]["execute"]["operation"],
         "old"
@@ -2543,6 +2554,11 @@ fn scheduling_reports_the_first_invalid_stage_and_output() {
     let reject = |fm: &Value, projects: &Value, artifacts: &Value| {
         scheduling(fm, projects, artifacts).unwrap_err()
     };
+    assert!(
+        scheduling(&json!({}), &missing, &missing)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         reject(&fm, &empty, &missing),
         "E_SCHEDULING: positive max_running and unique resource names required"
@@ -2565,6 +2581,7 @@ fn scheduling_reports_the_first_invalid_stage_and_output() {
         json!([]),
         json!([{"path":"out"}]),
         json!([{"path":"out/"},{"path":"out"}]),
+        json!([{"path":"out/"},{},{"path":"other"},{"path":"out/."}]),
     ] {
         assert_eq!(
             reject(&fm, &pr, &artifacts),
@@ -2575,6 +2592,8 @@ fn scheduling_reports_the_first_invalid_stage_and_output() {
         reject(&fm, &pr, &json!([{"path":"out/"}])),
         "E_SCHEDULING: output must name one registered artifact path: run: other"
     );
+    let artifacts = json!([{},{"path":null},{"path":"other"},{"path":"out/"}]);
+    assert!(scheduling(&fm, &pr, &artifacts).unwrap().is_some());
     fm["execution_scheduling"]["claims"]["run"]["outputs"] = json!([]);
     assert!(scheduling(&fm, &pr, &missing).unwrap().is_some());
 }
@@ -2787,6 +2806,13 @@ fn configuration_edges_select_exact_policy_without_changing_shared_graph() {
     assert_eq!(selected["project_edges"], json!([shared, private]));
     assert!(selected.get("configuration_edges").is_none());
     assert_eq!(scoped, source, "projection must not mutate retained source");
+    let second = json!({"from":"input:second","kind":"runtime-input","to":"project:p"});
+    let mut ordered = scoped.clone();
+    ordered["configuration_edges"]["configurations"][0]["edges"] = json!([second, private]);
+    assert_eq!(
+        select_filemap(&ordered, Some(".chrono-harness/a.json")).unwrap()["project_edges"],
+        json!([shared, second, private])
+    );
     assert_eq!(
         select_filemap(&scoped, Some(".chrono-harness/b.json")).unwrap(),
         base
@@ -3311,6 +3337,14 @@ fn split_filemap_preserves_rows_and_reports_their_original_pointers() {
     };
     let view = read(&candidate).unwrap();
     assert_eq!(full.filemap(), support::load(&base).filemap());
+    let mut absent = json!({"path":FM, "documents":candidate, "projects_path":"missing-projects.json", "config_path":"missing-config.json"});
+    let project_error =
+        chrono_judge_registration::filemap_view(absent.to_string().as_bytes()).unwrap_err();
+    assert_eq!(project_error, "missing FILEMAP missing-projects.json");
+    absent["documents"]["missing-projects.json"] = json!({});
+    let config_error =
+        chrono_judge_registration::filemap_view(absent.to_string().as_bytes()).unwrap_err();
+    assert_eq!(config_error, "missing FILEMAP missing-config.json");
     assert_eq!(view["filemap"], base[FM]);
     assert_eq!(
         view["file_origins"][&path],
@@ -3511,6 +3545,8 @@ fn downstream_verification_uses_the_fixed_filemap_and_project_roots() {
         error.contains("/scripts/0/actions/verify") && error.contains("/scripts/1/actions/execute"),
         "{error}"
     );
+    bad.get_mut(fragment).unwrap()["scripts"][1]["test_groups"] = json!({});
+    assert_eq!(read(&bad).unwrap_err(), error);
 }
 
 #[test]
@@ -3530,6 +3566,14 @@ fn downstream_test_assignment_uses_only_its_own_plan_and_existing_profile_units(
         json!(["test:tbook", "test:chair44"])
     );
     for (units, expected) in [
+        (
+            json!({"unknown":null}),
+            vec!["unknown execution unit", "unknown"],
+        ),
+        (
+            json!({"book":["test:chair44",null,"test:missing"]}),
+            vec!["/unit_tests/book/1", "test must be a string"],
+        ),
         (
             json!({"unknown":["test:chair44"]}),
             vec!["unknown execution unit", "unknown"],
@@ -7165,6 +7209,15 @@ fn joint_retirements_belong_to_the_fragment_that_owned_the_fixed_pair() {
     ]);
     let mut current = base.clone();
     current.insert(source.to_owned(), json!({"files":[],"retirements":rows}));
+    let mut invalid = current.clone();
+    invalid.get_mut(source).unwrap()["retirements"][0]["kind"] = json!("judge");
+    let rejection = Registrations::load(&invalid, support::CONFIG)
+        .err()
+        .unwrap();
+    assert!(
+        rejection.contains("fragment retirement requires") && rejection.contains("judge:t"),
+        "{rejection}"
+    );
     let retired = chrono_judge_registration::validate_test_retirement;
     assert_eq!(retired(&old, &support::load(&current), "test:t"), Ok(None));
     let mut wrong = current.clone();
