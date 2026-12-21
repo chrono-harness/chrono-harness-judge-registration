@@ -505,6 +505,7 @@ struct CaptureEndpoint {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cffe959ac44a29135b667270962a65c001c0d7094423421f13c23469afd5366d Read installed program paths and JSON tool membership for omit_baseline_installation and remove the resulting input IDs.
 fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<String>) {
     let cfg = r.config();
     for input in cfg["environment"]["inputs"].as_array().unwrap() {
@@ -523,6 +524,7 @@ fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<S
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d439b956505839366ae3457564c94fe26ac28352c1823a46789023d65dae5540 Decode the release capture and supply directory metadata and canonicalization to release_directory.
 pub fn baseline_capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -532,14 +534,11 @@ pub fn baseline_capture_plan_at(input: impl std::io::Read, root: &Path) -> Resul
     }
     let request: ReleaseCapture = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     let directory = request.release_toolchains;
-    if !directory.is_absolute()
-        || !directory.is_dir()
-        || std::fs::canonicalize(&directory).map_err(|e| e.to_string())? != directory
-    {
-        return Err(
-            "E_INPUT_SYSROOT: expected a physical absolute release toolchains directory".into(),
-        );
-    }
+    release_directory(
+        directory.is_absolute(),
+        || directory.is_dir(),
+        || Ok(std::fs::canonicalize(&directory).map_err(|e| e.to_string())? == directory),
+    )?;
     resolve_capture(request.capture, root, Some(&directory))
 }
 
@@ -956,15 +955,21 @@ pub fn validate_candidate_environment(
 /// Collection starts with governance inputs; routes supplies its DELTA obligations
 /// after FILEMAP impact. No IO discovery or report-derived selection.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e2906c68b8853184bcddbd0e9366cd944cebdf1949d2fbd877d4328ab2594c83 Supply native scope and assignment responses to scoped_plans and required_plan_files.
 pub fn required_files(
     r: &Registrations,
     scope: Option<&crate::wire::Scope>,
 ) -> Result<std::collections::BTreeSet<String>, String> {
-    let selected = match scope {
-        Some(crate::wire::Scope::Unit { unit }) => Some(assigned_plans(r, unit)?),
-        Some(crate::wire::Scope::Collect { .. }) => Some(Default::default()),
+    let unit = match scope {
+        Some(crate::wire::Scope::Unit { unit }) => Some(unit.as_str()),
         _ => None,
     };
+    let selected = scoped_plans(
+        unit,
+        matches!(scope, Some(crate::wire::Scope::Collect { .. })),
+        |id| assigned_plans(r, id),
+        Default::default,
+    )?;
     required_plan_files(r, selected.as_ref())
 }
 
@@ -982,6 +987,7 @@ fn assigned_plans(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6fd8c28c8152115f20fb1897d74350203c55a8d935a198dc399caead01b60dea Iterate registered nodes and edges for plan_selection, sole_method, declared_edge and the verified input_closure.
 pub fn required_plan_files(
     r: &Registrations,
     selected: Option<&std::collections::BTreeSet<String>>,
@@ -995,82 +1001,83 @@ pub fn required_plan_files(
     {
         all.insert(input["id"].as_str().ok_or("input id missing")?.to_owned());
     }
-    let Some(selected) = selected else {
-        return Ok(all);
-    };
-    if let Some(finding) = crate::input_closure_findings(r).first() {
-        return Err(format!("{}: {}", finding.code, finding.message));
-    }
-    let plans = crate::execution::plans(r.filemap())?;
-    let methods = crate::execution::methods(r.projects())?;
-    let nodes = r.node_data();
-    let mut needed = vstd::hash_set::StringHashSet::new();
-    for test in selected {
-        needed.insert(test.clone());
-        let definition = nodes
-            .get(test)
-            .and_then(|n| n.unique())
-            .ok_or_else(|| format!("E_REFERENCE: missing/ambiguous input consumer {test}"))?;
-        needed.insert(definition.identity.clone());
-        for operation in &plans[test].operations {
-            let method = methods
-                .get(operation)
-                .filter(|m| m.len() == 1)
-                .ok_or_else(|| format!("E_REFERENCE: missing/ambiguous operation {operation}"))?;
-            needed.insert(method[0].owner.clone());
-            needed.insert(format!("tool:{}", method[0].tool));
+    plan_selection(selected, all, |selected, all| {
+        if let Some(finding) = crate::input_closure_findings(r).first() {
+            return Err(format!("{}: {}", finding.code, finding.message));
         }
-    }
-    for (id, node) in &nodes {
-        if node.kind == NodeKind::Judge {
-            needed.insert(id.clone());
-        }
-    }
-    if let Some(id) = r.config()["facts_git"]["input"].as_str() {
-        needed.insert(format!("input:{id}"));
-    }
-    // The whitelist carries dependencies only in their declared direction.
-    // Reverse it to obtain the prerequisites of the chosen consumers.
-    let mut edges = Vec::new();
-    let mut declared = |source: &str, edge: &Value| -> Result<(), String> {
-        let consumer = edge["to"].as_str().unwrap();
-        for node in [source, consumer] {
-            if !nodes.contains_key(node) {
-                return Err(format!("E_REFERENCE: unknown input dependency {node}"));
+        let plans = crate::execution::plans(r.filemap())?;
+        let methods = crate::execution::methods(r.projects())?;
+        let nodes = r.node_data();
+        let mut needed = vstd::hash_set::StringHashSet::new();
+        for test in selected {
+            needed.insert(test.clone());
+            let definition = nodes
+                .get(test)
+                .and_then(|n| n.unique())
+                .ok_or_else(|| format!("E_REFERENCE: missing/ambiguous input consumer {test}"))?;
+            needed.insert(definition.identity.clone());
+            for operation in &plans[test].operations {
+                let method =
+                    sole_method(methods.get(operation).map(Vec::as_slice)).ok_or_else(|| {
+                        format!("E_REFERENCE: missing/ambiguous operation {operation}")
+                    })?;
+                needed.insert(method.owner.clone());
+                needed.insert(format!("tool:{}", method.tool));
             }
         }
-        if edge["kind"]
-            .as_str()
-            .is_some_and(crate::verified_input_coverage::carries_input)
+        for (id, node) in &nodes {
+            if node.kind == NodeKind::Judge {
+                needed.insert(id.clone());
+            }
+        }
+        if let Some(id) = r.config()["facts_git"]["input"].as_str() {
+            needed.insert(format!("input:{id}"));
+        }
+        // The whitelist carries dependencies only in their declared direction.
+        // Reverse it to obtain the prerequisites of the chosen consumers.
+        let mut edges = Vec::new();
+        let mut declared = |source: &str, edge: &Value| -> Result<(), String> {
+            let consumer = edge["to"].as_str().unwrap();
+            if declared_edge(
+                source,
+                consumer,
+                nodes.contains_key(source),
+                nodes.contains_key(consumer),
+                edge["kind"]
+                    .as_str()
+                    .is_some_and(crate::verified_input_coverage::carries_input),
+            )
+            .map_err(|node| format!("E_REFERENCE: unknown input dependency {node}"))?
+            {
+                edges.push((source.to_owned(), consumer.to_owned()));
+            }
+            Ok(())
+        };
+        for file in r.filemap()["files"].as_array().unwrap() {
+            let source = format!("file:{}", file["path"].as_str().unwrap());
+            for edge in file["edges"].as_array().unwrap() {
+                declared(&source, edge)?;
+            }
+        }
+        for edge in r.filemap()["project_edges"].as_array().unwrap() {
+            declared(edge["from"].as_str().unwrap(), edge)?;
+        }
+        for binding in r.config()["input_closure"]["bindings"]
+            .as_array()
+            .into_iter()
+            .flatten()
         {
-            edges.push((source.to_owned(), consumer.to_owned()));
+            let consumer = binding["consumer"].as_str().unwrap();
+            for input in binding["inputs"].as_array().unwrap() {
+                edges.push((input.as_str().unwrap().to_owned(), consumer.to_owned()));
+            }
         }
-        Ok(())
-    };
-    for file in r.filemap()["files"].as_array().unwrap() {
-        let source = format!("file:{}", file["path"].as_str().unwrap());
-        for edge in file["edges"].as_array().unwrap() {
-            declared(&source, edge)?;
-        }
-    }
-    for edge in r.filemap()["project_edges"].as_array().unwrap() {
-        declared(edge["from"].as_str().unwrap(), edge)?;
-    }
-    for binding in r.config()["input_closure"]["bindings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let consumer = binding["consumer"].as_str().unwrap();
-        for input in binding["inputs"].as_array().unwrap() {
-            edges.push((input.as_str().unwrap().to_owned(), consumer.to_owned()));
-        }
-    }
-    let needed = crate::verified_input_coverage::input_closure(&edges, needed);
-    Ok(all
-        .into_iter()
-        .filter(|id| needed.contains(format!("input:{id}").as_str()))
-        .collect())
+        let needed = crate::verified_input_coverage::input_closure(&edges, needed);
+        Ok(all
+            .into_iter()
+            .filter(|id| needed.contains(format!("input:{id}").as_str()))
+            .collect())
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1098,6 +1105,7 @@ fn unit_assignments(
 /// Project routes' selected obligations through the existing explicit unit map.
 /// Retain the old assignments as well as candidate plans that existed at base.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9defba726516f654ca9184e88d83c5780d47770b87ed42116deafad0880397ba Supply candidate unit membership and native plan sets to explicit_assignment, assignments and adjust_projection.
 pub fn collection_required_files(
     endpoint: &str,
     old: &Registrations,
@@ -1109,10 +1117,12 @@ pub fn collection_required_files(
         .ok_or("collection execution units missing")?;
     let mut required = crate::collection::required(&units["units"], selected)?;
     if let Some(unit) = explicit_unit {
-        if units["units"].get(unit).is_none() {
-            return Err(format!("unknown candidate execution unit {unit}"));
-        }
-        if !required.iter().any(|id| id == unit) {
+        if explicit_assignment(
+            units["units"].get(unit).is_some(),
+            required.iter().any(|id| id == unit),
+        )
+        .map_err(|()| format!("unknown candidate execution unit {unit}"))?
+        {
             required.push(unit.to_owned());
         }
     }
@@ -1124,25 +1134,35 @@ pub fn collection_required_files(
             plans.extend(base);
         }
     }
-    let r = if endpoint == "base" { old } else { new };
-    if endpoint == "base" {
+    let base = endpoint == "base";
+    let files = if base {
         let existing = crate::execution::plans(old.filemap())?;
         plans.retain(|p| existing.contains_key(p));
-    }
-    let mut files = required_plan_files(r, Some(&plans))?;
-    if endpoint == "base" {
-        if new.config()["schema_version"] == 5 {
+        required_plan_files(old, Some(&plans))?
+    } else {
+        required_plan_files(new, Some(&plans))?
+    };
+    Ok(adjust_projection(
+        files,
+        base,
+        new.config()["schema_version"] == 5,
+        true,
+        |mut files| {
             baseline_files(old, &mut files);
-        }
-        let retired = retired_machine_inputs(old, new);
-        files.retain(|id| !retired.contains(id.as_str()));
-    }
-    Ok(files)
+            files
+        },
+        |mut files| {
+            let retired = retired_machine_inputs(old, new);
+            files.retain(|id| !retired.contains(id.as_str()));
+            files
+        },
+    ))
 }
 
 /// Fixed candidate declarations decide whether a local machine fingerprint is
 /// still needed. Repository and release inputs have their own retained source.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 16e2128d843fa69815406b96cc1936fe98f40f200fff967ef01badaa4b26659c Read OS path form and JSON identifiers for machine_location, still_registered and retired_machine_input.
 fn retired_machine_inputs<'a>(
     old: &'a Registrations,
     new: &Registrations,
@@ -1154,11 +1174,16 @@ fn retired_machine_inputs<'a>(
         .iter()
         .filter(|input| {
             let location = input["location"].as_str().unwrap();
-            let machine = Path::new(location).is_absolute()
-                || input.get("sdk_alias").is_some()
-                || input.get("xcrun_tool").is_some();
+            let machine = machine_location(
+                Path::new(location).is_absolute(),
+                input.get("sdk_alias").is_some(),
+                input.get("xcrun_tool").is_some(),
+            );
             let still_declared = candidate.iter().any(|current| {
-                current["id"] == input["id"] || current["location"] == input["location"]
+                still_registered(
+                    current["id"] == input["id"],
+                    current["location"] == input["location"],
+                )
             });
             crate::verified_readiness::retired_machine_input(machine, still_declared)
         })
@@ -1167,36 +1192,46 @@ fn retired_machine_inputs<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f1a73459c0c0205bc06ca08d9acb6500e2c8cd66fd6b6e222600af2022d1927f Supply native endpoint plan sets and assignment readers to endpoint_projection and adjust_projection.
 pub fn endpoint_required_files(
     endpoint: &str,
     old: &Registrations,
     new: &Registrations,
     scope: Option<&crate::wire::Scope>,
 ) -> Result<std::collections::BTreeSet<String>, String> {
-    if endpoint != "base" {
-        return required_files(new, scope);
-    }
-    let Some(crate::wire::Scope::Unit { unit }) = scope else {
-        let mut files = required_files(old, scope)?;
-        if new.config()["schema_version"] == 5 {
-            baseline_files(old, &mut files);
-        }
-        return Ok(files);
+    let unit = match scope {
+        Some(crate::wire::Scope::Unit { unit }) => Some(unit.as_str()),
+        _ => None,
     };
-    // Candidate IDs need not exist historically. Project their declared plans
-    // onto the base, retaining also any plans assigned to this ID at the base.
-    // Both projections use the same input closure; no global-input fallback.
-    let plans = crate::execution::plans(old.filemap())?;
-    let (mut selected, base) = unit_assignments(endpoint, old, new, unit)?;
-    selected.retain(|test| plans.contains_key(test));
-    if let Some(base) = base {
-        selected.extend(base);
-    }
-    let mut files = required_plan_files(old, Some(&selected))?;
-    if new.config()["schema_version"] == 5 {
-        baseline_files(old, &mut files);
-    }
-    Ok(files)
+    let files = endpoint_projection(
+        endpoint,
+        unit,
+        || required_files(new, scope),
+        || required_files(old, scope),
+        |unit| {
+            // Candidate IDs need not exist historically. Project their declared plans
+            // onto the base, retaining also any plans assigned to this ID at the base.
+            // Both projections use the same input closure; no global-input fallback.
+            let plans = crate::execution::plans(old.filemap())?;
+            let (mut selected, base) = unit_assignments(endpoint, old, new, unit)?;
+            selected.retain(|test| plans.contains_key(test));
+            if let Some(base) = base {
+                selected.extend(base);
+            }
+            required_plan_files(old, Some(&selected))
+        },
+    )?;
+    Ok(adjust_projection(
+        files,
+        endpoint == "base",
+        new.config()["schema_version"] == 5,
+        false,
+        |mut files| {
+            baseline_files(old, &mut files);
+            files
+        },
+        |files| files,
+    ))
 }
 
 /// Produce an endpoint document for transport through a binary64 JCS judge.
@@ -1227,6 +1262,117 @@ pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, S
 }
 
 verus! {
+fn release_directory<F: FnOnce() -> Result<bool, String>>(absolute: bool, directory: impl FnOnce() -> bool, physical: F)
+    -> (out: Result<(), String>)
+    requires directory.requires(()), physical.requires(()),
+    ensures match out {
+        Ok(()) => absolute && directory.ensures((), true) && physical.ensures((), Ok(true)),
+        Err(e) => (absolute && directory.ensures((), true) && physical.ensures((), Err(e)))
+            || ((!absolute || directory.ensures((), false) || physical.ensures((), Ok(false)))
+                && e@ == "E_INPUT_SYSROOT: expected a physical absolute release toolchains directory"@),
+    },
+{
+    if !absolute || !directory() || !physical()? {
+        return Err("E_INPUT_SYSROOT: expected a physical absolute release toolchains directory".to_string());
+    }
+    Ok(())
+}
+
+fn scoped_plans<'a, T, F, D>(unit: Option<&'a str>, collect: bool, assigned: F, empty: D)
+    -> (out: Result<Option<T>, String>)
+    where F: FnOnce(&'a str) -> Result<T, String>, D: FnOnce() -> T,
+    requires forall|s: &str| assigned.requires((s,)), empty.requires(()),
+    ensures match unit {
+        Some(s) => match out {
+            Ok(Some(plans)) => assigned.ensures((s,), Ok(plans)),
+            Err(e) => assigned.ensures((s,), Err(e)),
+            _ => false,
+        },
+        None if collect => out matches Ok(Some(t)) && empty.ensures((), t),
+        None => out == Ok(None),
+    },
+{
+    if let Some(id) = unit { return Ok(Some(assigned(id)?)); }
+    if collect { return Ok(Some(empty())); }
+    Ok(None)
+}
+
+fn plan_selection<S, T, F>(selected: Option<S>, all: T, resolve: F) -> (out: Result<T, String>)
+    where F: FnOnce(S, T) -> Result<T, String>,
+    requires forall|s: S| resolve.requires((s, all)),
+    ensures match selected {
+        Some(s) => resolve.ensures((s, all), out),
+        None => out == Ok(all),
+    },
+{
+    match selected { Some(s) => resolve(s, all), None => Ok(all) }
+}
+
+fn sole_method<T>(methods: Option<&[T]>) -> (out: Option<&T>)
+    ensures match methods {
+        Some(rows) if rows.len() == 1 => out == Some(&rows[0]),
+        _ => out.is_none(),
+    },
+{
+    if let Some(rows) = methods {
+        if rows.len() == 1 { return Some(&rows[0]); }
+    }
+    None
+}
+
+fn declared_edge<'a>(
+    source: &'a str, target: &'a str, from_known: bool, to_known: bool, carries: bool,
+) -> (out: Result<bool, &'a str>)
+    ensures out == if !from_known { Err(source) } else if !to_known { Err(target) } else { Ok(carries) },
+{
+    if !from_known { return Err(source); }
+    if !to_known { return Err(target); }
+    Ok(carries)
+}
+
+fn explicit_assignment(known: bool, included: bool) -> (out: Result<bool, ()>)
+    ensures out == if known { Ok(!included) } else { Err(()) },
+{
+    if !known { return Err(()); }
+    Ok(!included)
+}
+
+fn machine_location(absolute: bool, sdk: bool, xcode: bool) -> (machine: bool)
+    ensures machine == (absolute || sdk || xcode),
+{ absolute || sdk || xcode }
+
+fn still_registered(id: bool, location: bool) -> (keep: bool)
+    ensures keep == (id || location),
+{ id || location }
+
+fn endpoint_projection<T, U, C, B, A>(endpoint: &str, unit: Option<U>, candidate: C, baseline: B, assigned: A)
+    -> (out: Result<T, String>)
+    where C: FnOnce() -> Result<T, String>, B: FnOnce() -> Result<T, String>, A: FnOnce(U) -> Result<T, String>,
+    requires candidate.requires(()), baseline.requires(()), forall|u: U| assigned.requires((u,)),
+    ensures if endpoint@ != "base"@ { candidate.ensures((), out) } else {
+        match unit { Some(id) => assigned.ensures((id,), out), None => baseline.ensures((), out) }
+    },
+{
+    if endpoint != "base" { return candidate(); }
+    match unit { Some(id) => assigned(id), None => baseline() }
+}
+
+fn adjust_projection<T, B, R>(files: T, base: bool, current: bool, collection: bool, baseline: B, retire: R)
+    -> (out: T)
+    where B: FnOnce(T) -> T, R: FnOnce(T) -> T,
+    requires baseline.requires((files,)), forall|v: T| retire.requires((v,)),
+    ensures if !base { out == files }
+        else if current && collection { exists|prior: T| #[trigger] baseline.ensures((files,), prior)
+            && retire.ensures((prior,), out) }
+        else if current { baseline.ensures((files,), out) }
+        else if collection { retire.ensures((files,), out) }
+        else { out == files },
+{
+    if !base { return files; }
+    let prior = if current { baseline(files) } else { files };
+    if collection { retire(prior) } else { prior }
+}
+
 fn credential_keys<T, F, D>(version: Option<u64>, load: F, empty: D) -> (out: Result<T, String>)
     where F: FnOnce() -> Result<T, String>, D: FnOnce() -> T,
     requires load.requires(()), empty.requires(()),

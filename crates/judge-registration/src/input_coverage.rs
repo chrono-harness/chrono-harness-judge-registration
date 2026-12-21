@@ -5,6 +5,122 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn declared_absent(presence: Option<&str>) -> (ok: bool)
+    ensures ok == (presence matches Some(s) && s@ == "absent"@),
+{ presence == Some("absent") }
+
+fn require_coverage<F: FnOnce() -> String>(valid: bool, error: F) -> (out: Result<(), String>)
+    requires error.requires(()),
+    ensures if valid { out == Ok(()) } else { out.is_err() && error.ensures((), out->Err_0) },
+{
+    if !valid { return Err(error()); }
+    Ok(())
+}
+
+fn finish_coverage<E, R, B>(complete: bool, status: &str, scoped: bool, missing_rows: R, missing_binding: B)
+    -> (out: Result<(), E>)
+    where R: FnOnce() -> E, B: FnOnce() -> Option<E>,
+    requires missing_rows.requires(()), missing_binding.requires(()),
+    ensures if !complete { out.is_err() && missing_rows.ensures((), out->Err_0) }
+        else if scoped || status@ == "declared-complete"@ { match out {
+            Ok(()) => missing_binding.ensures((), None),
+            Err(e) => missing_binding.ensures((), Some(e)),
+        }} else { out == Ok(()) },
+{
+    if !complete { return Err(missing_rows()); }
+    if requires_all_bindings(status, scoped) {
+        if let Some(error) = missing_binding() { return Err(error); }
+    }
+    Ok(())
+}
+
+fn first_error<V, F: Fn(&V) -> bool>(findings: &[V], error: F) -> (out: Option<&V>)
+    requires forall|i: int| 0 <= i < findings.len() ==> #[trigger] error.requires((&findings[i],)),
+    ensures match out {
+        None => forall|i: int| 0 <= i < findings.len() ==> #[trigger] error.ensures((&findings[i],), false),
+        Some(row) => exists|i: int| 0 <= i < findings.len() && row == &findings[i]
+            && #[trigger] error.ensures((&findings[i],), true)
+            && (forall|j: int| 0 <= j < i ==> #[trigger] error.ensures((&findings[j],), false)),
+    },
+{
+    for i in 0..findings.len()
+        invariant
+            forall|j: int| 0 <= j < findings.len() ==> #[trigger] error.requires((&findings[j],)),
+            forall|j: int| 0 <= j < i ==> #[trigger] error.ensures((&findings[j],), false),
+    {
+        if error(&findings[i]) {
+            assert(error.ensures((&findings[i as int],), true));
+            return Some(&findings[i]);
+        }
+    }
+    None
+}
+
+fn check_scope(ready: bool, enabled: bool, selected_tests: bool) -> (out: Result<bool, &'static str>)
+    ensures out == if ready { Ok(false) } else if enabled && selected_tests { Ok(true) }
+        else { Err("endpoint requires enabled selected-tests coverage or a complete closure") },
+{
+    if ready { return Ok(false); }
+    if !enabled || !selected_tests {
+        return Err("endpoint requires enabled selected-tests coverage or a complete closure");
+    }
+    Ok(true)
+}
+
+fn unresolved_domain<T, F: FnOnce() -> Result<T, String>>(
+    state: Option<&str>, blocks: bool, read: F,
+) -> (out: Result<Option<(T, bool)>, String>)
+    requires read.requires(()),
+    ensures if state matches Some(s) && s@ == "unresolved"@ { match out {
+        Ok(Some((value, blocked))) => read.ensures((), Ok(value)) && blocked == blocks,
+        Err(e) => read.ensures((), Err(e)),
+        _ => false,
+    }} else { out == Ok(None) },
+{
+    if state != Some("unresolved") { return Ok(None); }
+    let value = read()?;
+    Ok(Some((value, blocks)))
+}
+
+fn retired_row(same_consumer: bool, state: Option<&str>) -> (keep: bool)
+    ensures keep == (same_consumer && (state matches Some(s) && s@ == "unresolved"@)),
+{
+    same_consumer && state == Some("unresolved")
+}
+
+fn retired_obligation<T, F: FnOnce() -> T>(replacement: bool, rows: F) -> (out: Option<T>)
+    requires rows.requires(()),
+    ensures if replacement { out.is_none() } else { out.is_some() && rows.ensures((), out->Some_0) },
+{
+    if replacement { None } else { Some(rows()) }
+}
+
+fn fragment_plan(consumer: &[u8], local: bool) -> (ok: bool)
+    ensures ok == (local && super::verified_path_components::byte_prefix(consumer@, seq![b't',b'e',b's',b't',b':'])),
+{
+    let prefix = [b't', b'e', b's', b't', b':'];
+    broadcast use vstd::array::group_array_axioms;
+    assert(prefix@ =~= seq![b't',b'e',b's',b't',b':']);
+    local && super::verified_path_components::has_byte_prefix(consumer, &prefix)
+}
+
+fn admit_fragments(count: usize, version: Option<u64>, scoped: bool) -> (out: Result<bool, ()>)
+    ensures out == if count == 0 { Ok(false) }
+        else if scoped && (version == Some(4u64) || version == Some(5u64)) { Ok(true) }
+        else { Err(()) },
+{
+    if count == 0 { return Ok(false); }
+    if !matches!(version, Some(4 | 5)) || !scoped { return Err(()); }
+    Ok(true)
+}
+
+fn new_reason<F: FnOnce() -> bool>(state: Option<&str>, present: F) -> (add: bool)
+    requires present.requires(()),
+    ensures if state matches Some(s) && s@ == "unresolved"@ { present.ensures((), !add) } else { !add },
+{
+    state == Some("unresolved") && !present()
+}
+
 /// A required row is accepted only when its consumer/domain pair was newly inserted.
 pub(crate) fn admit_row<F>(required: bool, insert: F) -> (admitted: bool)
     where F: FnOnce() -> bool,
@@ -60,33 +176,34 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary decfe1b6423c0af60da9839b8f1658f132ad13afa9ea8829dcf5c0ccd7ec7daa Decode coverage JSON and preserve ordered set insertions for require_coverage, admit_row, row_state_valid, binding_inputs and finish_coverage.
 pub(crate) fn shape(coverage: &Value, closure: &Value) -> Result<(), String> {
     schema::object(coverage, &["schema", "required", "rows"], &[])?;
-    if coverage["schema"] != "chrono-input-coverage/v1" {
-        return Err("unsupported input coverage schema".into());
-    }
+    require_coverage(coverage["schema"] == "chrono-input-coverage/v1", || {
+        "unsupported input coverage schema".into()
+    })?;
     let mut required = BTreeSet::new();
     let mut consumers = BTreeSet::new();
     for scope in schema::array(&coverage["required"])? {
         schema::object(scope, &["consumer", "domains"], &[])?;
         let consumer = schema::string(&scope["consumer"])?;
-        if !consumers.insert(consumer) {
-            return Err(format!("duplicate coverage consumer {consumer}"));
-        }
+        require_coverage(consumers.insert(consumer), || {
+            format!("duplicate coverage consumer {consumer}")
+        })?;
         let domains = schema::array(&scope["domains"])?;
-        if domains.is_empty() {
-            return Err(format!("empty coverage domains for {consumer}"));
-        }
+        require_coverage(!domains.is_empty(), || {
+            format!("empty coverage domains for {consumer}")
+        })?;
         for domain in domains {
             let domain = schema::string(domain)?;
-            if !required.insert((consumer, domain)) {
-                return Err(format!("duplicate coverage domain {consumer}/{domain}"));
-            }
+            require_coverage(required.insert((consumer, domain)), || {
+                format!("duplicate coverage domain {consumer}/{domain}")
+            })?;
         }
     }
-    if required.is_empty() {
-        return Err("input coverage requires an explicit nonempty domain scope".into());
-    }
+    require_coverage(!required.is_empty(), || {
+        "input coverage requires an explicit nonempty domain scope".into()
+    })?;
     let bindings: BTreeMap<_, _> = schema::array(&closure["bindings"])?
         .iter()
         .map(|binding| (binding["id"].as_str().unwrap(), binding))
@@ -132,26 +249,29 @@ pub(crate) fn shape(coverage: &Value, closure: &Value) -> Result<(), String> {
             covered.insert(id);
         }
     }
-    if required != seen {
-        return Err(format!(
-            "missing coverage rows: {:?}",
-            required.difference(&seen).collect::<Vec<_>>()
-        ));
-    }
-    if requires_all_bindings(closure_status, closure.get("scope").is_some()) {
-        for id in bindings.keys() {
-            if !covered.contains(id) {
-                return Err(format!(
+    finish_coverage(
+        required == seen,
+        closure_status,
+        closure.get("scope").is_some(),
+        || {
+            format!(
+                "missing coverage rows: {:?}",
+                required.difference(&seen).collect::<Vec<_>>()
+            )
+        },
+        || {
+            bindings.keys().find(|id| !covered.contains(*id)).map(|id| {
+                format!(
                     "{} coverage omits binding {id}",
                     closure["scope"].as_str().unwrap_or("declared-complete")
-                ));
-            }
-        }
-    }
-    Ok(())
+                )
+            })
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 10855f0fe74d9ac310ec8f12c176184b77d7143e28af747cfc1427db1260dc5e Supply registry nodes and JSON presence to consumer_valid, is_absent and declared_absent, and emit the indexed findings.
 pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
     let closure = &registrations.config()["input_closure"];
     let Some(coverage) = closure.get("coverage") else {
@@ -192,8 +312,8 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
                     .as_str()
                     .and_then(|node| node.strip_prefix("input:"))
                     .and_then(|id| inputs.get(id))
-                    .is_some_and(|value| value["presence"] == "absent");
-                if !absent {
+                    .and_then(|value| value["presence"].as_str());
+                if !declared_absent(absent) {
                     issue(
                         response,
                         "E_INPUT_UNDECLARED",
@@ -212,6 +332,7 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
 /// Source the obligations from both installed, identity-checked selectors. Unknown
 /// nested operations stay an obligation of their enclosing registered test.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e97769cd539c093d696192fb9dbfafddc93fbbe9f94fad3df168eb8ec9dd50cc Resolve the bound FILEMAP and routes processes and feed their ordered JSON findings to first_error.
 pub(crate) fn selection(
     req: &crate::wire::Request,
     previous: &Registrations,
@@ -243,11 +364,7 @@ pub(crate) fn selection(
         Some(root),
         &serde_json::json!({"config":req.config_path,"base":req.base.commit,"candidate":req.candidate.commit}),
     )?;
-    if let Some(finding) = impact
-        .findings
-        .iter()
-        .find(|finding| finding["level"] == "error")
-    {
+    if let Some(finding) = first_error(&impact.findings, |finding| finding["level"] == "error") {
         return Err(format!("fixed endpoint selection: {finding}"));
     }
     let base_docs = previous.documents_for_routes(crate::transition::base_documents(view)?)?;
@@ -268,23 +385,24 @@ pub(crate) fn selection(
 /// Verify that every unresolved statement belongs to an explicitly named test
 /// outside this endpoint's obligations. Non-test consumers always participate.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 736d726e5c2dbceb4aac486b4ce26fed4cdc620d3713903f0ad16e281bf48394 Read plan, judge and acquisition keys and reconcile the native reason sets through check_scope, unresolved_domain and require_coverage.
 pub(crate) fn require_selected(
     registrations: &Registrations,
     selected: &BTreeSet<String>,
 ) -> Result<(), String> {
     let config = registrations.config();
     let closure = &config["input_closure"];
-    if crate::verified_readiness::input_ready(
+    let ready = crate::verified_readiness::input_ready(
         config["enforcement"].as_str(),
         closure["status"].as_str(),
         closure["unresolved"].as_array(),
-    ) {
+    );
+    if !check_scope(
+        ready,
+        config["enforcement"] == "enabled",
+        closure["scope"] == "selected-tests",
+    )? {
         return Ok(());
-    }
-    if config["enforcement"] != "enabled" || closure["scope"] != "selected-tests" {
-        return Err(
-            "endpoint requires enabled selected-tests coverage or a complete closure".into(),
-        );
     }
     let plans = crate::execution::plans(registrations.filemap())?;
     let rows = closure["coverage"]["rows"]
@@ -295,15 +413,22 @@ pub(crate) fn require_selected(
     for row in rows {
         let consumer = schema::string(&row["consumer"])?;
         consumers.insert(consumer.to_owned());
-        if row["state"] == "unresolved" {
-            let domain = schema::string(&row["domain"])?;
-            let reason = schema::string(&row["reason"])?;
-            unresolved.insert(reason);
-            if crate::verified_input_coverage::scope_blocks_domain(
+        if let Some(((domain, reason), blocked)) = unresolved_domain(
+            row["state"].as_str(),
+            crate::verified_input_coverage::scope_blocks_domain(
                 true,
                 plans.contains_key(consumer),
                 selected.contains(consumer),
-            ) {
+            ),
+            || {
+                Ok((
+                    schema::string(&row["domain"])?,
+                    schema::string(&row["reason"])?,
+                ))
+            },
+        )? {
+            unresolved.insert(reason);
+            if blocked {
                 return Err(format!(
                     "unresolved selected input {consumer}/{domain}: {reason}"
                 ));
@@ -316,11 +441,9 @@ pub(crate) fn require_selected(
         .iter()
         .map(schema::string)
         .collect::<Result<_, _>>()?;
-    if unresolved != statements {
-        return Err(
-            "unresolved declarations must match the reasons of unresolved coverage rows".into(),
-        );
-    }
+    require_coverage(unresolved == statements, || {
+        "unresolved declarations must match the reasons of unresolved coverage rows".into()
+    })?;
     let mut required: BTreeSet<String> = plans.into_keys().collect();
     for judge in registrations.judges()["judges"].as_array().unwrap() {
         required.insert(format!("judge:{}", schema::string(&judge["id"])?));
@@ -345,6 +468,7 @@ pub(crate) fn require_selected(
 /// Validate baseline obligations and return the original unresolved rows of tests
 /// whose production owner and paired test have both left the candidate.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f03e45755f47dda3403eed0c9348850be2d696a0611c23914939f50c43bd366f Supply native retirement records to retired_obligation and retired_row and pass the resulting baseline plans to require_selected.
 pub fn historical_obligations(
     old: &Registrations,
     current: &Registrations,
@@ -355,17 +479,22 @@ pub fn historical_obligations(
     let mut required = selected.clone();
     let mut retired_domains = BTreeMap::new();
     for test in retired {
-        if crate::validate_test_retirement(old, current, test)?.is_some() {
-            required.insert(test.clone());
-        } else {
-            let rows = old.config()["input_closure"]["coverage"]["rows"]
+        let replacement = crate::validate_test_retirement(old, current, test)?;
+        match retired_obligation(replacement.is_some(), || {
+            old.config()["input_closure"]["coverage"]["rows"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|row| row["consumer"] == *test && row["state"] == "unresolved")
+                .filter(|row| retired_row(row["consumer"] == *test, row["state"].as_str()))
                 .cloned()
-                .collect();
-            retired_domains.insert(test.clone(), rows);
+                .collect()
+        }) {
+            None => {
+                required.insert(test.clone());
+            }
+            Some(rows) => {
+                retired_domains.insert(test.clone(), rows);
+            }
         }
     }
     require_selected(old, &required).map_err(|error| format!("base: {error}"))?;
@@ -375,6 +504,7 @@ pub fn historical_obligations(
 /// The fragment owns complete coverage for its own test plans. It cannot alter
 /// another fragment's test, a judge, an acquisition command, or host policy.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1b992ea924d491e8f47e64d556649809c3bf61260c5265bbea5a5d322c2e1f47 Decode fragment rows and pass each consumer and local plan lookup to fragment_plan.
 pub(crate) fn project_declaration(declaration: &Value, plans: &Value) -> Result<(), String> {
     schema::object(declaration, &["bindings", "coverage"], &[])?;
     let closure = serde_json::json!({
@@ -384,7 +514,7 @@ pub(crate) fn project_declaration(declaration: &Value, plans: &Value) -> Result<
     schema::input_closure(&closure, Some(4))?;
     for scope in schema::array(&declaration["coverage"]["required"])? {
         let consumer = schema::string(&scope["consumer"])?;
-        if !consumer.starts_with("test:") || plans.get(consumer).is_none() {
+        if !fragment_plan(consumer.as_bytes(), plans.get(consumer).is_some()) {
             return Err(format!(
                 "missing execution plan {consumer} in the same fragment"
             ));
@@ -396,22 +526,28 @@ pub(crate) fn project_declaration(declaration: &Value, plans: &Value) -> Result<
 /// Work only on the interpreted host configuration. The captured source digest
 /// and fixed Git documents retain the exact original platform and fragment bytes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 62edf7a40379543d9a708b2c509f3f13204de5c4960b026a3edbd1a367f86b93 Track source locations, append native JSON rows and revalidate the merged closure using admit_fragments and new_reason.
 pub(crate) fn apply_project_declarations(
     config: &mut Value,
     config_path: &str,
     declarations: &[(String, Value)],
 ) -> Result<(), String> {
-    if declarations.is_empty() {
-        return Ok(());
-    }
     let version = config["schema_version"].as_u64();
-    let closure = &mut config["input_closure"];
-    if !matches!(version, Some(4 | 5)) || closure["scope"] != "selected-tests" {
-        return Err(format!(
+    let apply = admit_fragments(
+        declarations.len(),
+        version,
+        config["input_closure"]["scope"] == "selected-tests",
+    )
+    .map_err(|()| {
+        format!(
             "{}#/test_input_closure requires selected-tests on the effective v4 config",
             declarations[0].0
-        ));
+        )
+    })?;
+    if !apply {
+        return Ok(());
     }
+    let closure = &mut config["input_closure"];
     let mut origins = BTreeMap::new();
     for (source, scope, doc) in std::iter::once((config_path, "/input_closure", &*closure)).chain(
         declarations
@@ -447,7 +583,9 @@ pub(crate) fn apply_project_declarations(
             .as_array_mut()
             .ok_or("missing input_closure.unresolved")?;
         for row in schema::array(&project["coverage"]["rows"])? {
-            if row["state"] == "unresolved" && !unresolved.contains(&row["reason"]) {
+            if new_reason(row["state"].as_str(), || {
+                unresolved.contains(&row["reason"])
+            }) {
                 unresolved.push(row["reason"].clone());
             }
         }

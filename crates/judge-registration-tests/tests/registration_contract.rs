@@ -5710,6 +5710,10 @@ fn collection_query_projects_requested_units_through_both_fixed_endpoints() {
     assert_eq!(run(&query), ordinary);
     query["unit"] = json!("one");
     assert_eq!(run(&query), ordinary);
+    let mut empty = query.clone();
+    empty["selected"] = json!([]);
+    empty["unit"] = Value::Null;
+    assert_eq!(run(&empty), json!({"base":[],"candidate":[]}));
     query["unit"] = json!("two");
     assert_eq!(
         run(&query),
@@ -6263,6 +6267,35 @@ fn project_input_coverage_belongs_to_its_fixed_endpoint_and_own_plan() {
     );
     assert_eq!(original["bindings"], json!([]));
 
+    let mut repeated = query.clone();
+    repeated["documents"][fragment]["test_input_closure"]["coverage"]["rows"][1]["reason"] =
+        json!("existing reason");
+    assert_eq!(
+        read(&repeated).unwrap()["config"]["input_closure"]["unresolved"],
+        json!(["existing reason"])
+    );
+
+    let mut incomplete = query.clone();
+    let declaration = &mut incomplete["documents"][fragment]["test_input_closure"];
+    declaration["coverage"]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let error = read(&incomplete).unwrap_err();
+    assert!(
+        error.contains("missing coverage rows") && error.contains("runtime"),
+        "{error}"
+    );
+    let mut omitted = query.clone();
+    let runtime = &mut omitted["documents"][fragment]["test_input_closure"]["coverage"]["rows"][0];
+    runtime["state"] = json!("not-applicable");
+    runtime["bindings"] = json!([]);
+    let error = read(&omitted).unwrap_err();
+    assert!(
+        error.contains("coverage omits binding lab-runtime"),
+        "{error}"
+    );
+
     for (field, value) in [
         ("/bindings/0/consumer", json!("test:other")),
         ("/coverage/required/0/consumer", json!("test:other")),
@@ -6373,6 +6406,24 @@ fn retired_domains_remain_unknown_and_other_selected_domains_still_block() {
     let new = support::load(&candidate);
     let retired = BTreeSet::from(["test:t".to_owned()]);
     let selected = BTreeSet::new();
+    let mut wrong_reasons = base.clone();
+    wrong_reasons.get_mut(support::CONFIG).unwrap()["input_closure"]["unresolved"] =
+        json!(["other"]);
+    let wrong = support::load(&wrong_reasons);
+    let error =
+        chrono_judge_registration::historical_obligations(&wrong, &new, &selected, &retired)
+            .unwrap_err();
+    assert_eq!(
+        error,
+        "base: unresolved declarations must match the reasons of unresolved coverage rows"
+    );
+    let error =
+        chrono_judge_registration::historical_obligations(&wrong, &wrong, &retired, &selected)
+            .unwrap_err();
+    assert!(
+        error.contains("unresolved selected input test:t/runtime"),
+        "{error}"
+    );
     let result =
         chrono_judge_registration::historical_obligations(&old, &new, &selected, &retired).unwrap();
     assert_eq!(result["test:t"], vec![rows[0].clone()]);
