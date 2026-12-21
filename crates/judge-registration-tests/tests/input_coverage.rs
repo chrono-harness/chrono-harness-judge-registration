@@ -43,6 +43,10 @@ fn coverage() -> Value {
 #[cfg(not(verus_keep_ghost))]
 fn scoped_selectors_stop_at_the_first_error_and_forward_fixed_inputs() {
     let mut h = BoundHost::new();
+    h.host.edit(".chrono-harness/FILEMAP.json", |map| {
+        map["schema_version"] = json!(2);
+        map["execution_plans"] = json!({});
+    });
     h.host.edit(".chrono-harness/judges.json", |doc| {
         for name in ["filemap", "routes"] {
             let mut judge = doc["judges"][0].clone();
