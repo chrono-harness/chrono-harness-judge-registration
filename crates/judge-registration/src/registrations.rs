@@ -239,32 +239,51 @@ fn disposition(removed: bool, first: bool, reason: &str, distinct: usize, count:
 enum MappingError { Invalid, Unknown(usize) }
 
 // An invalid disposition wins even if its first target is absent.
-fn check_mapping<T, F: Fn(&T) -> bool>(
-    removed: bool, first: bool, reason: &str, distinct: usize, targets: &[T], known: F,
-) -> (out: std::result::Result<(), MappingError>)
-    requires forall|t: &T| #[trigger] known.requires((t,)),
+fn check_mapping<T, F: Fn(&T) -> (bool, bool)>(
+    removed: bool, first: bool, reason: &str, distinct: usize, targets: &[T], lookup: F,
+) -> (out: std::result::Result<Vec<bool>, MappingError>)
+    requires forall|t: &T| #[trigger] lookup.requires((t,)),
     ensures if !removed || !first || reason@.len() == 0 || distinct != targets.len() {
         out == Err(MappingError::Invalid)
     } else {
         match out {
-            Ok(()) => forall|j: int| 0 <= j < targets.len() ==> known.ensures((&#[trigger] targets@[j],), true),
+            Ok(gaps) => gaps.len() == targets.len() && forall|j: int| 0 <= j < targets.len() ==>
+                lookup.ensures((&#[trigger] targets@[j],), (true, gaps@[j])),
             Err(MappingError::Unknown(i)) => i < targets.len()
-                && known.ensures((&targets@[i as int],), false)
-                && forall|j: int| 0 <= j < i ==> known.ensures((&#[trigger] targets@[j],), true),
+                && (exists|gap: bool| #[trigger] lookup.ensures((&targets@[i as int],), (false, gap)))
+                && forall|j: int| 0 <= j < i ==> (
+                    lookup.ensures((&#[trigger] targets@[j],), (true, true)) ||
+                    lookup.ensures((&targets@[j],), (true, false))),
             _ => false,
         }
     },
 {
     if !disposition(removed, first, reason, distinct, targets.len()) { return Err(MappingError::Invalid); }
+    let mut gaps = Vec::new();
     for i in 0..targets.len()
         invariant
             removed && first && reason@.len() != 0 && distinct == targets.len(),
-            forall|t: &T| #[trigger] known.requires((t,)),
-            forall|j: int| 0 <= j < i ==> known.ensures((&#[trigger] targets@[j],), true),
+            gaps.len() == i,
+            forall|t: &T| #[trigger] lookup.requires((t,)),
+            forall|j: int| 0 <= j < i ==> lookup.ensures((&#[trigger] targets@[j],), (true, gaps@[j])),
     {
-        if !known(&targets[i]) { return Err(MappingError::Unknown(i)); }
+        let (known, gap) = lookup(&targets[i]);
+        if !known {
+            assert forall|j: int| 0 <= j < i implies
+                lookup.ensures((&#[trigger] targets@[j],), (true, true)) ||
+                lookup.ensures((&targets@[j],), (true, false)) by {
+                assert(lookup.ensures((&targets@[j],), (true, gaps@[j])));
+                if gaps@[j] {
+                    assert(lookup.ensures((&targets@[j],), (true, true)));
+                } else {
+                    assert(lookup.ensures((&targets@[j],), (true, false)));
+                }
+            }
+            return Err(MappingError::Unknown(i));
+        }
+        gaps.push(gap);
     }
-    Ok(())
+    Ok(gaps)
 }
 
 fn trace_allowed(field: bool, kind: &str, trimmed: Option<&str>) -> (ok: bool)
@@ -1672,7 +1691,7 @@ impl BoundGraph {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 343f41516e0c7f35549cf41a29c3885c77bfeeb8a8aed2db8687de5bfa1e7a8f Project ordered endpoint map equality to endpoint_change and target membership to check_mapping. Compare native role sets, update gap maps and serialize the delta.
+// verus-boundary 8d447a7b8e257d11063a3c96e18beb6a4b205fa0bc711c6dd05931a5d24a7d92 Project ordered endpoint map equality to endpoint_change and target membership to check_mapping. Compare native role sets, update gap maps and serialize the delta.
 fn reconcile(
     query: &BindingQuery,
     now: &BTreeMap<String, String>,
@@ -1725,13 +1744,13 @@ fn reconcile(
     let mut mapped = BTreeSet::new();
     for mapping in &query.successors {
         let removed_here = removed.contains(&mapping.from);
-        check_mapping(
+        let gaps = check_mapping(
             removed_here,
             removed_here && mapped.insert(mapping.from.clone()),
             mapping.reason.trim(),
             mapping.to.iter().collect::<BTreeSet<_>>().len(),
             &mapping.to,
-            |id| targets.contains(id),
+            |id| (targets.contains(id), current.gaps.contains_key(id)),
         )
         .map_err(|error| match error {
             MappingError::Invalid => {
@@ -1741,8 +1760,8 @@ fn reconcile(
                 format!("unknown successor {} for {}", mapping.to[i], mapping.from)
             }
         })?;
-        for id in &mapping.to {
-            if current.gaps.contains_key(id) {
+        for (id, gap) in mapping.to.iter().zip(gaps) {
+            if gap {
                 current.missing(
                     &mapping.from,
                     format!("successor {id} has unresolved bindings"),

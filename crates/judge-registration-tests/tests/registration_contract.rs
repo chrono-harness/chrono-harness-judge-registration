@@ -4063,6 +4063,16 @@ fn binding_delta_requires_explicit_split_merge_and_rename_destinations() {
     q["successors"] = json!([{"from":old,"to":ids,"reason":"split the old obligation"}]);
     let migrated = run(&q);
     assert_eq!(migrated["coverage"]["gaps"], json!({}));
+    let mut partial = q.clone();
+    partial["documents"]["links.json"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let partial = run(&partial);
+    assert_eq!(
+        partial["coverage"]["gaps"][old.as_str().unwrap()],
+        json!([format!("successor {} has unresolved bindings", ids[1])])
+    );
     let mut rollback = q["base"].clone();
     let mut prior = q.clone();
     prior.as_object_mut().unwrap().remove("base");
