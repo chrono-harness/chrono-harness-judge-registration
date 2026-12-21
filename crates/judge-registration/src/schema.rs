@@ -484,6 +484,72 @@ fn check_rows<T, F>(rows: &[T], check: F) -> (out: std::result::Result<(), Strin
     Ok(())
 }
 
+fn concrete_inventory(reserved: bool) -> (out: std::result::Result<(), String>)
+    ensures out.is_ok() == !reserved,
+        out matches Err(e) ==> e@ == "reserved_files requires filemap-tree-view-v1 with a fixed Git tree"@,
+{
+    if reserved {
+        return Err("reserved_files requires filemap-tree-view-v1 with a fixed Git tree".to_string());
+    }
+    Ok(())
+}
+
+fn check_header<V, F, B>(version: Option<u64>, freeze: bool, current: V, frozen: F, basic: B)
+    -> (out: std::result::Result<(), String>)
+    where V: FnOnce() -> std::result::Result<(), String>,
+        F: FnOnce() -> std::result::Result<(), String>,
+        B: FnOnce() -> std::result::Result<(), String>,
+    requires current.requires(()), frozen.requires(()), basic.requires(()),
+    ensures if version == Some(2u64) { current.ensures((), out) }
+        else if version == Some(1u64) && freeze { frozen.ensures((), out) }
+        else { basic.ensures((), out) },
+{
+    match version {
+        Some(2) => current(),
+        Some(1) if freeze => frozen(),
+        _ => basic(),
+    }
+}
+
+fn check_edge<T,F,K>(explicit: bool, shape: F, kind: K, source: Option<&str>, target: Option<&str>)
+    -> (out: std::result::Result<(), String>)
+    where F: FnOnce(bool) -> std::result::Result<T, String>,
+        K: FnOnce() -> std::result::Result<(), String>,
+    requires shape.requires((explicit,)), kind.requires(()),
+    ensures exists|fields:std::result::Result<T, String>| #[trigger] shape.ensures((explicit,), fields)
+        && match fields {
+            Err(e) => out == Err::<(), String>(e),
+            Ok(_) => (out.is_err() && kind.ensures((), out)) ||
+                (kind.ensures((), Ok(())) && if (!explicit || (source matches Some(s) && s@.len() > 0))
+                    && (target matches Some(t) && t@.len() > 0) { out.is_ok() }
+                    else { out matches Err(e) && e@ == "expected nonempty string"@ }),
+        },
+{
+    let fields = shape(explicit);
+    assert(shape.ensures((explicit,), fields));
+    fields?;
+    kind()?;
+    if explicit { required_string(source)?; }
+    required_string(target)?;
+    Ok(())
+}
+
+fn check_file_fields<S,E>(owner: Option<&str>, cost: Option<&str>, surface: S, edges: E)
+    -> (out: std::result::Result<(), String>)
+    where S: FnOnce() -> std::result::Result<(), String>,
+        E: FnOnce() -> std::result::Result<(), String>,
+    requires surface.requires(()), edges.requires(()),
+    ensures if (owner matches Some(o) && o@.len() > 0) && (cost matches Some(c) && c@.len() > 0) {
+        (out.is_err() && surface.ensures((), out)) ||
+            (surface.ensures((), Ok(())) && edges.ensures((), out))
+    } else { out matches Err(e) && e@ == "expected nonempty string"@ },
+{
+    required_string(owner)?;
+    required_string(cost)?;
+    surface()?;
+    edges()
+}
+
 fn action_count(count: Option<usize>) -> (out: std::result::Result<(), &'static str>)
     ensures match count {
         None => out matches Err(e) && e@ == "actions must be an object"@,
@@ -778,31 +844,36 @@ fn actions(v: &Value) -> Result {
         .try_for_each(|(name, row)| named_action(name, || action(row)))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 324f2d2444414deb53a9ae8c20736b75b201f10cf9cfb2532500720bc7f32228 Pass JSON key sets, the kind allowlist and both endpoints to check_edge.
 pub(crate) fn edge(v: &Value, from: bool) -> Result {
-    object(
-        v,
-        if from {
-            &["from", "kind", "to"]
-        } else {
-            &["kind", "to"]
+    check_edge(
+        from,
+        |explicit| {
+            object(
+                v,
+                if explicit {
+                    &["from", "kind", "to"]
+                } else {
+                    &["kind", "to"]
+                },
+                &[],
+            )
         },
-        &[],
-    )?;
-    choice(
-        &v["kind"],
-        &[
-            "compile",
-            "build-input",
-            "runtime-input",
-            "test-execution",
-            "judge-trigger",
-        ],
-    )?;
-    if from {
-        string(&v["from"])?;
-    }
-    string(&v["to"])?;
-    Ok(())
+        || {
+            choice(
+                &v["kind"],
+                &[
+                    "compile",
+                    "build-input",
+                    "runtime-input",
+                    "test-execution",
+                    "judge-trigger",
+                ],
+            )
+        },
+        v["from"].as_str(),
+        v["to"].as_str(),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary c1cb3cf2042004dcd449b98d0cef86fad8ddf885b34e1dc5befffdae5eef9df5 Project the two unsigned JSON fields for registration_limits and copy its error text.
@@ -1403,75 +1474,80 @@ pub(crate) fn project_bindings(
     Ok(bindings)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0662e488536d8f15044df10ac319f201415702a0eac4a3abc11f8c584422f412 Supply reserved_files presence including explicit JSON null to concrete_inventory.
 pub(crate) fn require_concrete_filemap(v: &Value) -> Result {
-    if v.get("reserved_files").is_some() {
-        return Err("reserved_files requires filemap-tree-view-v1 with a fixed Git tree".into());
-    }
-    Ok(())
+    concrete_inventory(v.get("reserved_files").is_some())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a70e36576010ac6b6fd10b8597d128a7c0f3c8bcfc5e526c7ce4c748601f459e Supply the JSON version, freeze presence, object fields and status checks to check_header.
 pub(crate) fn filemap_header(v: &Value) -> Result {
-    if v["schema_version"] == 2 {
-        object(
-            v,
-            &[
-                "schema_version",
-                "status",
-                "cost_models",
-                "files",
-                "project_edges",
-                "test_costs",
-                "execution_plans",
-            ],
-            &[
-                "execution_scheduling",
-                "configuration_edges",
-                "require_new_file_classification",
-                "reference_syntax",
-                "contract_freeze",
-            ],
-        )?;
-        choice(&v["status"], &["active", "proposed"])
-    } else if v["schema_version"] == 1 && v.get("contract_freeze").is_some() {
-        object(
-            v,
-            &[
-                "schema_version",
-                "status",
-                "cost_models",
-                "files",
-                "project_edges",
-                "test_costs",
-            ],
-            &["contract_freeze"],
-        )?;
-        choice(&v["status"], &["active", "proposed"])
-    } else {
-        common(v, &["cost_models", "files", "project_edges", "test_costs"])
-    }
+    check_header(
+        v["schema_version"].as_u64(),
+        v.get("contract_freeze").is_some(),
+        || {
+            object(
+                v,
+                &[
+                    "schema_version",
+                    "status",
+                    "cost_models",
+                    "files",
+                    "project_edges",
+                    "test_costs",
+                    "execution_plans",
+                ],
+                &[
+                    "execution_scheduling",
+                    "configuration_edges",
+                    "require_new_file_classification",
+                    "reference_syntax",
+                    "contract_freeze",
+                ],
+            )?;
+            choice(&v["status"], &["active", "proposed"])
+        },
+        || {
+            object(
+                v,
+                &[
+                    "schema_version",
+                    "status",
+                    "cost_models",
+                    "files",
+                    "project_edges",
+                    "test_costs",
+                ],
+                &["contract_freeze"],
+            )?;
+            choice(&v["status"], &["active", "proposed"])
+        },
+        || common(v, &["cost_models", "files", "project_edges", "test_costs"]),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9c0b218b86c6e983bb1696e5e2c4a674732c6fe3607048a613995726ac3ba168 Project owner and cost, the surface allowlist and registered edge iteration to check_file_fields and check_rows.
 fn file_registration(v: &Value) -> Result {
-    string(&v["owner"])?;
-    string(&v["cost"])?;
-    choice(
-        &v["surface"],
-        &[
-            "product",
-            "test",
-            "documentation",
-            "membership",
-            "instruction-policy",
-            "judge-policy",
-            "judge-implementation",
-        ],
-    )?;
-    for e in array(&v["edges"])? {
-        edge(e, false)?;
-    }
-    Ok(())
+    check_file_fields(
+        v["owner"].as_str(),
+        v["cost"].as_str(),
+        || {
+            choice(
+                &v["surface"],
+                &[
+                    "product",
+                    "test",
+                    "documentation",
+                    "membership",
+                    "instruction-policy",
+                    "judge-policy",
+                    "judge-implementation",
+                ],
+            )
+        },
+        || check_rows(array(&v["edges"])?, |e| edge(e, false)),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
