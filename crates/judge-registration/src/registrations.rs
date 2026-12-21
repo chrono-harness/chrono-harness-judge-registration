@@ -120,6 +120,26 @@ fn finish_filemap<V, T, E, R, C, F>(view: V, tree: Option<T>, expand: R, concret
     Ok(value)
 }
 
+fn environment_keys<'a>(mut inherited: Vec<&'a str>, mut fixed: Vec<&'a str>)
+    -> (out: Vec<&'a str>)
+    ensures out@ == inherited@ + fixed@,
+{
+    inherited.append(&mut fixed);
+    inherited
+}
+
+fn operation_key<'a>(parts: Option<(&'a str,&'a str)>) -> (out: Option<&'a str>)
+    ensures out == match parts {
+        Some((namespace,key)) if namespace@ == "operation"@ => Some(key),
+        _ => None,
+    },
+{
+    match parts {
+        Some((namespace,key)) if namespace == "operation" => Some(key),
+        _ => None,
+    }
+}
+
 fn operation_node<'a, F: FnOnce(&'a str) -> bool>(name: Option<&'a str>, referenced: F)
     -> (out: Option<&'a str>)
     requires forall|s: &'a str| name == Some(s) ==> #[trigger] referenced.requires((s,)),
@@ -454,6 +474,78 @@ fn check_consumers<S,T,C,R>(scope: Option<T>, state: S, criteria: C, rules: R)
     if let Some(values) = scope { return Ok(criteria(state, values)); }
     rules()?;
     Ok(state)
+}
+
+fn binding_inputs<T,P,D,F,B>(paths: P, documents: D, fragments: F, bindings: B)
+    -> (out: std::result::Result<T,String>)
+    where P: FnOnce() -> std::result::Result<(),String>,
+        D: FnOnce() -> std::result::Result<(),String>,
+        F: FnOnce() -> std::result::Result<(),String>,
+        B: FnOnce() -> std::result::Result<T,String>,
+    requires paths.requires(()), documents.requires(()), fragments.requires(()), bindings.requires(()),
+    ensures (out matches Err(e) && paths.ensures((),Err(e))) ||
+        (paths.ensures((),Ok(())) && (
+            (out matches Err(e) && documents.ensures((),Err(e))) ||
+            (documents.ensures((),Ok(())) && (
+                (out matches Err(e) && fragments.ensures((),Err(e))) ||
+                (fragments.ensures((),Ok(())) && bindings.ensures((),out)))))),
+{
+    paths()?;
+    documents()?;
+    fragments()?;
+    bindings()
+}
+
+fn require_input<F: FnOnce() -> String>(accepted: bool, message: F)
+    -> (out: std::result::Result<(),String>)
+    requires !accepted ==> message.requires(()),
+    ensures if accepted { out == Ok(()) } else { out matches Err(e) && message.ensures((),e) },
+{
+    if !accepted { return Err(message()); }
+    Ok(())
+}
+
+fn ensure_origins<F: FnOnce() -> std::result::Result<(),String>>(empty: bool, register: F)
+    -> (out: std::result::Result<(),String>)
+    requires empty ==> register.requires(()),
+    ensures if empty { register.ensures((),out) } else { out == Ok(()) },
+{
+    if empty { register() } else { Ok(()) }
+}
+
+fn place_link<'a,S,T,R,F>(state: S, digest: Option<&'a str>, rule: R, file: F)
+    -> (out: std::result::Result<T,String>)
+    where R: FnOnce(S,&'a str) -> std::result::Result<T,String>,
+        F: FnOnce(S) -> std::result::Result<T,String>,
+    requires forall|d:&'a str| digest == Some(d) ==> #[trigger] rule.requires((state,d)),
+        digest.is_none() ==> file.requires((state,)),
+    ensures match digest {
+        Some(d) => rule.ensures((state,d),out), None => file.ensures((state,),out),
+    },
+{
+    match digest { Some(d) => rule(state,d), None => file(state) }
+}
+
+fn binding_edge<'a>(condition: &'a str, node: &'a str, rule: bool) -> (ends: (&'a str,&'a str))
+    ensures ends == if rule { (condition,node) } else { (node,condition) },
+{
+    if rule { (condition,node) } else { (node,condition) }
+}
+
+fn finish_link<S,M>(scoped: bool, state: S, result: std::result::Result<(),String>, missing: M)
+    -> (out: std::result::Result<S,String>)
+    where M: FnOnce(S,String) -> S,
+    requires forall|e:String| #[trigger] missing.requires((state,e)),
+    ensures match result {
+        Ok(()) => out == Ok(state),
+        Err(e) => if scoped { out matches Ok(s) && missing.ensures((state,e),s) }
+            else { out == Err::<S,String>(e) },
+    },
+{
+    match binding_result(scoped, result)? {
+        None => Ok(state),
+        Some(e) => Ok(missing(state,e)),
+    }
 }
 
 fn binding_result(scoped: bool, result: std::result::Result<(), String>) -> (out: std::result::Result<Option<String>, String>)
@@ -2119,7 +2211,7 @@ pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 63972a084030ecf9bd5562b4c4dcab70369b3c43d6bfa3c606d2ae700c91029e Supply JSON variants, FILEMAP origins and graph collections to decode_link, admit_link, file_binding, binding_result and check_consumers.
+// verus-boundary 7fcf077aeb486d6a7c52906bb2708e0adb94f965d8232aca1e9ccae5a1b20850 Supply JSON, mode and path observations to binding_inputs and ordered_rows. Materialize place_link nodes, binding_edge endpoints and finish_link gaps in native collections.
 fn binding_graph(
     query: &BindingQuery,
     scope: Option<&BTreeMap<String, String>>,
@@ -2160,98 +2252,126 @@ fn binding_graph(
             Some(TreeMode::Regular | TreeMode::Executable)
         )
     };
-    for path in query.tree.keys() {
-        schema::literal_path(path).map_err(|e| format!("tree: {e}"))?;
-    }
-    for path in query.documents.keys() {
-        if !regular(path) {
-            return Err(format!("{path}: missing regular registry document in tree"));
-        }
-    }
-    let parent = std::path::Path::new(&query.path).parent();
-    for path in query.tree.keys() {
-        let file = std::path::Path::new(path);
-        if missing_fragment(
-            file.parent() == parent,
-            file.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(matches_filemap),
-            query.documents.contains_key(path),
-        ) {
-            return Err(format!("{path}: missing FILEMAP fragment"));
-        }
-    }
     let links = &query.bindings_path;
-    let bindings = query
-        .documents
-        .get(links)
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("{links}: expected binding array"))?;
+    let tree = query.tree.keys().collect::<Vec<_>>();
+    let bindings = binding_inputs(
+        || {
+            super::transition::ordered_rows(&tree, (), |path, ()| {
+                schema::literal_path(path).map_err(|e| format!("tree: {e}"))
+            })
+        },
+        || {
+            let documents = query.documents.keys().collect::<Vec<_>>();
+            super::transition::ordered_rows(&documents, (), |path, ()| {
+                require_input(regular(path), || {
+                    format!("{path}: missing regular registry document in tree")
+                })
+            })
+        },
+        || {
+            let parent = std::path::Path::new(&query.path).parent();
+            super::transition::ordered_rows(&tree, (), |&path, ()| {
+                let file = std::path::Path::new(path);
+                require_input(
+                    !missing_fragment(
+                        file.parent() == parent,
+                        file.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(matches_filemap),
+                        query.documents.contains_key(path),
+                    ),
+                    || format!("{path}: missing FILEMAP fragment"),
+                )
+            })
+        },
+        || {
+            query
+                .documents
+                .get(links)
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("{links}: expected binding array"))
+        },
+    )?;
     let mut view = from_documents(&query.path, &query.documents, Some(&query.tree), None, None)?;
     let files =
         schema::array(&view.filemap["files"]).map_err(|e| format!("{}#/files: {e}", query.path))?;
-    if view.file_origins.is_empty() {
-        register_origins(&query.path, files, &mut view.file_origins)?;
-    }
-    let rows: BTreeMap<_, _> = files
-        .iter()
-        .filter_map(|row| Some((row["path"].as_str()?, row)))
-        .collect();
-    let mut nodes = BTreeMap::new();
-    let mut edges = Vec::new();
-    let mut seen = BTreeMap::new();
-    let mut rules = Vec::new();
-    let mut consumers = BTreeSet::new();
-    let mut graph = BoundGraph::default();
-    for (i, row) in bindings.iter().enumerate() {
-        let locator = format!("{links}#/{i}");
-        let current = format!(
-            "{}@{}:criterion:{}",
-            row["requirement"].as_str().unwrap_or("?"),
-            query.commit,
-            row["criterion"].as_str().unwrap_or("?")
-        );
-        let result = (|| -> Result<()> {
-            let (requirement, criterion, kind, key, owner, rule_digest, contract) = decode_link(
-                row["kind"].as_str(),
-                || {
-                    let Rule {
-                        requirement,
-                        criterion,
-                        kind,
-                        rule,
-                        repository,
-                        sha256,
-                    } = Rule::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
-                    Ok((
-                        requirement,
-                        criterion,
-                        kind,
-                        rule,
-                        repository,
-                        Some(sha256),
-                        None,
-                    ))
-                },
-                || {
-                    let Binding {
-                        requirement,
-                        criterion,
-                        kind,
-                        path,
-                        owner,
-                        trace,
-                    } = Binding::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
-                    if !trace_allowed(row.get("trace").is_some(), kind, trace.map(str::trim)) {
-                        return Err(format!(
-                            "{locator}: trace requires a nonempty source contract"
-                        ));
-                    }
-                    Ok((requirement, criterion, kind, path, owner, None, trace))
-                },
-            )?;
-            let condition = format!("{requirement}@{}:criterion:{criterion}", query.commit);
-            let relation = admit_link(
+    ensure_origins(view.file_origins.is_empty(), || {
+        register_origins(&query.path, files, &mut view.file_origins)
+    })?;
+    let rows = super::index_rows(
+        Some(files),
+        BTreeMap::new(),
+        |row| row["path"].as_str(),
+        |mut map, path, row| {
+            map.insert(path, row);
+            map
+        },
+    );
+    let indexed = bindings.iter().enumerate().collect::<Vec<_>>();
+    let (nodes, edges, _, rules, consumers, graph) = super::transition::ordered_rows(
+        &indexed,
+        (
+            BTreeMap::new(),
+            Vec::new(),
+            BTreeMap::new(),
+            Vec::new(),
+            BTreeSet::new(),
+            BoundGraph::default(),
+        ),
+        |&(i, row), (mut nodes, mut edges, mut seen, mut rules, mut consumers, mut graph)| {
+            let locator = format!("{links}#/{i}");
+            let current = format!(
+                "{}@{}:criterion:{}",
+                row["requirement"].as_str().unwrap_or("?"),
+                query.commit,
+                row["criterion"].as_str().unwrap_or("?")
+            );
+            let result = (|| -> Result<()> {
+                let (requirement, criterion, kind, key, owner, rule_digest, contract) =
+                    decode_link(
+                        row["kind"].as_str(),
+                        || {
+                            let Rule {
+                                requirement,
+                                criterion,
+                                kind,
+                                rule,
+                                repository,
+                                sha256,
+                            } = Rule::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
+                            Ok((
+                                requirement,
+                                criterion,
+                                kind,
+                                rule,
+                                repository,
+                                Some(sha256),
+                                None,
+                            ))
+                        },
+                        || {
+                            let Binding {
+                                requirement,
+                                criterion,
+                                kind,
+                                path,
+                                owner,
+                                trace,
+                            } = Binding::deserialize(row).map_err(|e| format!("{locator}: {e}"))?;
+                            if !trace_allowed(
+                                row.get("trace").is_some(),
+                                kind,
+                                trace.map(str::trim),
+                            ) {
+                                return Err(format!(
+                                    "{locator}: trace requires a nonempty source contract"
+                                ));
+                            }
+                            Ok((requirement, criterion, kind, path, owner, None, trace))
+                        },
+                    )?;
+                let condition = format!("{requirement}@{}:criterion:{criterion}", query.commit);
+                let relation = admit_link(
                 local_requirement(requirement.split_once('/'), product, true),
                 criterion_label(criterion.len(), facts::full_oid(criterion).is_ok()),
                 scope.map(|entries| entries.contains_key(&format!("{requirement}:{criterion}"))),
@@ -2269,18 +2389,22 @@ fn binding_graph(
                     "{locator}: duplicate binding for {condition} {key} with {links}#/{previous}"
                 ),
             })?;
-            if let Some(sha256) = rule_digest {
-                let (rule, repository) = (key, owner);
-                let trace = &query.rules_trace;
-                let context = format!("{locator}: {condition} rule {rule}");
-                if !rule.split('.').all(valid_id) {
-                    return Err(format!("{context}: invalid rule ID"));
-                }
-                check_rule(trace, repository, rule, sha256, |p| {
-                    regular(p) && rows.contains_key(p)
-                })
-                .map_err(|e| format!("{context}: {e}"))?;
-                let id = nodes.entry((kind, rule)).or_insert_with(|| {
+                place_link(
+                    (&mut nodes, &mut graph, &mut edges),
+                    rule_digest,
+                    |(nodes, graph, edges), sha256| {
+                        let (rule, repository) = (key, owner);
+                        let trace = &query.rules_trace;
+                        let context = format!("{locator}: {condition} rule {rule}");
+                        let parts = rule.split('.').collect::<Vec<_>>();
+                        require_input(!bound_owner(&parts, |part| !valid_id(part)), || {
+                            format!("{context}: invalid rule ID")
+                        })?;
+                        check_rule(trace, repository, rule, sha256, |p| {
+                            regular(p) && rows.contains_key(p)
+                        })
+                        .map_err(|e| format!("{context}: {e}"))?;
+                        let id = nodes.entry((kind, rule)).or_insert_with(|| {
                     let id = format!(
                         "{product}@{}:rule:registration:{sha256}:{rule}",
                         query.commit
@@ -2292,25 +2416,28 @@ fn binding_graph(
                         "selection":trace["selection"],"guide":trace["guide"],"use":"unknown"}),
                     )
                 });
-                rules.push(((requirement, criterion), context));
-                graph
-                    .endpoints
-                    .entry(condition.clone())
-                    .or_default()
-                    .insert((kind.into(), sha256.into(), rule.into(), None));
-                edges
-                    .push(json!({"from":condition,"to":id.0,"relation":relation,"source":locator}));
-                return Ok(());
-            }
-            let path = key;
-            let origin = view.file_origins.get(path).ok_or_else(|| {
-                format!(
-                    "{locator}: {}#/files has no registration for {path}",
-                    query.path
-                )
-            })?;
-            let source = format!("{}#{}", origin.path, origin.pointer);
-            let consumes = file_binding(
+                        rules.push(((requirement, criterion), context));
+                        graph
+                            .endpoints
+                            .entry(condition.clone())
+                            .or_default()
+                            .insert((kind.into(), sha256.into(), rule.into(), None));
+                        let (from, to) = binding_edge(&condition, &id.0, true);
+                        edges.push(
+                            json!({"from":from,"to":to,"relation":relation,"source":locator}),
+                        );
+                        Ok(())
+                    },
+                    |(nodes, graph, edges)| {
+                        let path = key;
+                        let origin = view.file_origins.get(path).ok_or_else(|| {
+                            format!(
+                                "{locator}: {}#/files has no registration for {path}",
+                                query.path
+                            )
+                        })?;
+                        let source = format!("{}#{}", origin.path, origin.pointer);
+                        let consumes = file_binding(
                 regular(path),
                 owner,
                 owner.contains(':'),
@@ -2325,44 +2452,53 @@ fn binding_graph(
                     format!("{locator}: owner {owner} disagrees with {source}/owner for {path}")
                 }
             })?;
-            let id = nodes.entry((kind, path)).or_insert_with(|| {
+                        let id = nodes.entry((kind, path)).or_insert_with(|| {
                 let id = format!("{product}@{}:{kind}:registration:{owner}:{path}",query.commit);
                 (id, json!({"kind":kind,"stage":"registration","instance":owner,"key":path,"source":source}))
             });
-            if consumes {
-                consumers.insert((requirement, criterion));
+                        super::apply_if((&mut consumers, graph), consumes, |(consumers, graph)| {
+                            consumers.insert((requirement, criterion));
+                            graph
+                                .endpoints
+                                .entry(condition.clone())
+                                .or_default()
+                                .insert((
+                                    kind.into(),
+                                    owner.into(),
+                                    path.into(),
+                                    contract.map(str::to_owned),
+                                ));
+                            (consumers, graph)
+                        });
+                        let (from, to) = binding_edge(&condition, &id.0, false);
+                        let edge =
+                            json!({"from":from,"to":to,"relation":relation,"source":locator});
+                        edges.push(super::write_optional(edge, contract, |mut edge, trace| {
+                            edge["trace"] = json!(trace);
+                            edge
+                        }));
+                        Ok(())
+                    },
+                )
+            })();
+            let graph = finish_link(scope.is_some(), graph, result, |mut graph, reason| {
+                graph.missing(&current, reason);
                 graph
-                    .endpoints
-                    .entry(condition.clone())
-                    .or_default()
-                    .insert((
-                        kind.into(),
-                        owner.into(),
-                        path.into(),
-                        contract.map(str::to_owned),
-                    ));
-            }
-            let mut edge = json!({"from":id.0,"to":condition,"relation":relation,"source":locator});
-            if let Some(contract) = contract {
-                edge["trace"] = json!(contract);
-            }
-            edges.push(edge);
-            Ok(())
-        })();
-        if let Some(reason) = binding_result(scope.is_some(), result)? {
-            graph.missing(&current, reason);
-        }
-    }
+            })?;
+            Ok((nodes, edges, seen, rules, consumers, graph))
+        },
+    )?;
     let mut graph = check_consumers(
         scope,
         graph,
         |graph, criteria| {
             let ids = criteria.values().collect::<Vec<_>>();
             super::visit_rows(&ids, graph, |graph, _, &id| {
-                let consumer = graph
-                    .endpoints
-                    .get(id)
-                    .is_some_and(|items| items.iter().any(|(kind, _, _, _)| kind != "rule"));
+                let consumer = graph.endpoints.get(id).is_some_and(|items| {
+                    bound_owner(&items.iter().collect::<Vec<_>>(), |(kind, _, _, _)| {
+                        kind != "rule"
+                    })
+                });
                 super::apply_if(
                     graph,
                     coverage_gap(true, consumer) == Ok(true),
@@ -2654,36 +2790,42 @@ impl Registrations {
         Ok(())
     }
 
-    // verus-boundary 59b5c1b54ca2ea6495600d5320f7555bc34f9e2fd8644c7dbb46f3374585cb0f Join inherited and fixed environment keys with their JSON value and credential membership observations.
+    // verus-boundary baa7966993a27694e8245b31d679e9766f9aa08824680f28065e8f9af64a9b1b Read environment JSON for index_rows and environment_keys. Store each observed value and credential membership via visit_rows.
     fn environment_definitions(environment: &Value) -> BTreeMap<String, Value> {
-        let inherited: BTreeSet<_> = environment["inherit"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
+        let inherited = super::index_rows(
+            Some(environment["inherit"].as_array().unwrap()),
+            BTreeSet::new(),
+            Value::as_str,
+            |mut names, name, _| {
+                names.insert(name);
+                names
+            },
+        );
+        let credentials = super::index_rows(
+            environment["credential_environment"].as_array(),
+            BTreeSet::new(),
+            Value::as_str,
+            |mut names, name, _| {
+                names.insert(name);
+                names
+            },
+        );
         let fixed = environment["values"].as_object().unwrap();
-        let credentials: BTreeSet<_> = environment["credential_environment"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        inherited
-            .iter()
-            .copied()
-            .chain(fixed.keys().map(String::as_str))
-            .map(|key| {
-                (
-                    format!("environment:{key}"),
-                    serde_json::json!({
-                        "inherit": inherited.contains(key),
-                        "value": fixed.get(key),
-                        "credential": credentials.contains(key),
-                    }),
-                )
-            })
-            .collect()
+        let keys = environment_keys(
+            inherited.iter().copied().collect(),
+            fixed.keys().map(String::as_str).collect(),
+        );
+        super::visit_rows(&keys, BTreeMap::new(), |mut definitions, _, &key| {
+            definitions.insert(
+                format!("environment:{key}"),
+                serde_json::json!({
+                    "inherit": inherited.contains(key),
+                    "value": fixed.get(key),
+                    "credential": credentials.contains(key),
+                }),
+            );
+            definitions
+        })
     }
     /// Structurally validated values; semantic admissibility is still registration policy.
     // verus-boundary 4a85f4dccc18e3ed4d2f258d39e384b186048d04f250836506370f88026db427 Borrow the validated JSON configuration for downstream policy readers.
@@ -2840,7 +2982,7 @@ impl Registrations {
     }
     /// The authoritative node inventory. Every definition is retained, including alias collisions.
     /// Values borrow immutable validated data; only `NodeView::unique` resolves a single definition.
-    // verus-boundary 78cca977e90a1633b73eb306c28799dfa4c78ce2081435496f47de2f357c2080 Index borrowed JSON declarations, references and historical entries using bound_owner, operation_node and historical_test.
+    // verus-boundary c7631708e82fd1a8eb5d480fabc93c5cbc1a6a338b67e28e9e882526236a1615 Supply borrowed declarations, edge references and historical entries to bound_owner, operation_key, operation_node, visit_rows and historical_test.
     pub fn node_data(&self) -> BTreeMap<String, NodeView<'_>> {
         let mut nodes: BTreeMap<String, NodeView<'_>> = BTreeMap::new();
         let bindings =
@@ -2917,13 +3059,15 @@ impl Registrations {
                         .flat_map(|file| file["edges"].as_array().unwrap())
                         .filter_map(|edge| edge["to"].as_str()),
                 )
-                .filter_map(|node| node.strip_prefix("operation:"))
+                .filter_map(|node| operation_key(node.split_once(':')))
                 .collect();
         let check = &self.config["canonical_check"];
-        for declaration in [check, &check["inputs"]["local"], &check["inputs"]["ci"]] {
-            if let Some(operation) = operation_node(declaration["operation"].as_str(), |op| {
+        let declarations = [check, &check["inputs"]["local"], &check["inputs"]["ci"]];
+        let mut nodes = super::visit_rows(&declarations, nodes, |nodes, _, &declaration| {
+            let selected = operation_node(declaration["operation"].as_str(), |op| {
                 referenced.contains(op)
-            }) {
+            });
+            super::write_optional(nodes, selected, |mut nodes, operation| {
                 let identity = format!("operation:{operation}");
                 nodes.insert(
                     identity.clone(),
@@ -2935,8 +3079,9 @@ impl Registrations {
                         }],
                     },
                 );
-            }
-        }
+                nodes
+            })
+        });
         for (identity, definition) in &self.environment_definitions {
             nodes.insert(
                 identity.clone(),
