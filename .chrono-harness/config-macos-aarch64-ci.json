@@ -297,6 +297,15 @@
         ]
       },
       {
+        "id": "contracts-judge-registration",
+        "consumer": "project:judge-registration",
+        "kind": "rust-contracts",
+        "inputs": [
+          "tool:chrono-judge-registration",
+          "input:chrono-judge-registration"
+        ]
+      },
+      {
         "id": "verify-judge-registration",
         "consumer": "project:judge-registration",
         "kind": "verus-library-verification",

@@ -6,6 +6,192 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+struct ConfigFeatures {
+    current: bool,
+    previous: bool,
+    git: bool,
+    presence: bool,
+}
+
+fn config_features(version: Option<u64>) -> (out: ConfigFeatures)
+    ensures out.current == (version == Some(5)), out.previous == (version == Some(4)),
+        out.git == (version matches Some(v) && 3 <= v <= 5),
+        out.presence == (version matches Some(v) && 2 <= v <= 5),
+{
+    ConfigFeatures {
+        current: version == Some(5),
+        previous: version == Some(4),
+        git: matches!(version, Some(3..=5)),
+        presence: matches!(version, Some(2..=5)),
+    }
+}
+
+fn reservation_suffix(text: &[u8]) -> (ok: bool)
+    ensures ok == (forall|i:int| 0 <= i < text.len() ==> #[trigger] text@[i] != 47 &&
+        text@[i] != 92 && text@[i] != 0 && text@[i] != 10 && text@[i] != 13),
+{
+    for i in 0..text.len()
+        invariant forall|j:int| 0 <= j < i ==> #[trigger] text@[j] != 47 &&
+            text@[j] != 92 && text@[j] != 0 && text@[j] != 10 && text@[j] != 13,
+    {
+        if matches!(text[i], 47 | 92 | 0 | 10 | 13) { return false; }
+    }
+    true
+}
+
+fn source_verdicts<F: FnOnce() -> std::result::Result<Vec<bool>,String>>(sources: usize, check: F)
+    -> (out: std::result::Result<(),String>)
+    requires sources > 0 ==> check.requires(()),
+    ensures if sources == 0 { out == Ok(()) } else {
+        (out matches Err(e) && check.ensures((), Err(e))) ||
+        exists|rows:Vec<bool>| #[trigger] check.ensures((), Ok(rows)) &&
+            if rows.len() == 0 { out == Ok(()) } else {
+                out matches Err(e) && e@ == "E_PROTOCOL: unexpected reference path verdicts"@
+            }
+    },
+{
+    if sources == 0 { return Ok(()); }
+    let rows = check()?;
+    assert(check.ensures((), Ok(rows)));
+    if !rows.is_empty() { return Err("E_PROTOCOL: unexpected reference path verdicts".to_string()); }
+    Ok(())
+}
+
+fn legacy_judge<V,H>(legacy: bool, version: V, hash: H) -> (out: std::result::Result<bool,String>)
+    where V: FnOnce() -> std::result::Result<(),String>, H: FnOnce() -> std::result::Result<(),String>,
+    requires legacy ==> version.requires(()) && hash.requires(()),
+    ensures if !legacy { out == Ok(false) } else { match out {
+        Ok(remove) => remove && version.ensures((), Ok(())) && hash.ensures((), Ok(())),
+        Err(e) => version.ensures((), Err(e)) || (version.ensures((), Ok(())) && hash.ensures((), Err(e))),
+    } },
+{
+    if !legacy { return Ok(false); }
+    version()?;
+    hash()?;
+    Ok(true)
+}
+
+fn optional_target(null: bool, text: Option<&str>) -> (out: std::result::Result<(),String>)
+    ensures out.is_ok() == (null || (text matches Some(s) && s@.len() > 0)),
+        out matches Err(e) ==> e@ == "expected nonempty string"@,
+{
+    if !null { required_string(text)?; }
+    Ok(())
+}
+
+fn unit_count(entries: usize) -> (out: std::result::Result<(), &'static str>)
+    ensures out == if entries > 0 { Ok(()) } else { Err("execution_units.units must be nonempty") },
+{
+    if entries == 0 { return Err("execution_units.units must be nonempty"); }
+    Ok(())
+}
+
+fn historical_profiles(version: Option<u64>) -> (ok: bool)
+    ensures ok == (version == Some(2) || version == Some(3)),
+{ version == Some(2) || version == Some(3) }
+
+fn transition_profile(version: Option<u64>, declared: bool) -> (ok: bool)
+    ensures ok == (version == Some(3) && declared),
+{ version == Some(3) && declared }
+
+fn valid_version(version: Option<u64>) -> (ok: bool)
+    ensures ok == (version matches Some(n) && n > 0),
+{ match version { Some(n) => n > 0, None => false } }
+
+fn method_change(first: bool, from: &str, to: Option<&str>, identical: bool) -> (ok: bool)
+    ensures ok == (first && (to matches Some(name) && name@ == from@) && !identical),
+{ first && to == Some(from) && !identical }
+
+fn conversion_pair(script: bool, test: bool) -> (ok: bool)
+    ensures ok == (script == test),
+{ script == test }
+
+fn migration_mapping(from_null: bool, to_null: bool) -> (ok: bool)
+    ensures ok == (!from_null || !to_null),
+{ !from_null || !to_null }
+
+fn warning_only(acknowledge: Option<bool>) -> (ok: bool)
+    ensures ok == (acknowledge == Some(false)),
+{ acknowledge == Some(false) }
+
+fn reference_verdicts<F: FnOnce() -> std::result::Result<Vec<bool>, String>>(count: usize, query: F)
+    -> (out: std::result::Result<Option<Vec<bool>>, String>)
+    requires count > 0 ==> query.requires(()),
+    ensures if count == 0 { out == Ok(None) } else { match out {
+        Ok(Some(rows)) => rows.len() == count && query.ensures((), Ok(rows)),
+        Ok(None) => false,
+        Err(e) => query.ensures((), Err(e)) ||
+            (e@ == "E_PROTOCOL: incomplete reference path verdicts"@ &&
+                exists|rows:Vec<bool>| #[trigger] query.ensures((), Ok(rows)) && rows.len() != count),
+    } },
+{
+    if count == 0 { return Ok(None); }
+    let rows = query()?;
+    assert(query.ensures((), Ok(rows)));
+    if rows.len() != count { return Err("E_PROTOCOL: incomplete reference path verdicts".to_string()); }
+    Ok(Some(rows))
+}
+
+fn distinct_id<'a>(id: &'a str, inserted: bool) -> (out: std::result::Result<(), &'a str>)
+    ensures out == if inserted { Ok(()) } else { Err(id) },
+{ if inserted { Ok(()) } else { Err(id) } }
+
+fn cost_number(nonnegative: Option<bool>) -> (out: std::result::Result<(), &'static str>)
+    ensures out == if nonnegative == Some(true) { Ok(()) } else { Err("expected nonnegative number") },
+{ if nonnegative == Some(true) { Ok(()) } else { Err("expected nonnegative number") } }
+
+fn installed_program<'a>(program: &'a str, local: bool) -> (out: std::result::Result<&'a str, ()>)
+    ensures out == if local { Ok(program) } else { Err(()) },
+{ if local { Ok(program) } else { Err(()) } }
+
+fn consumer_binding<F: FnOnce() -> std::result::Result<bool, String>>(builtin: Option<bool>, methods: F)
+    -> (out: std::result::Result<bool, String>)
+    requires builtin.is_none() ==> methods.requires(()),
+    ensures match builtin { Some(bound) => out == Ok::<bool,String>(bound), None => methods.ensures((), out) },
+{ match builtin { Some(bound) => Ok(bound), None => methods() } }
+
+fn version_list<F: FnOnce() -> std::result::Result<usize, String>>(pinned: bool, count: F) -> (out: std::result::Result<bool, String>)
+    requires !pinned ==> count.requires(()),
+    ensures if pinned { out == Ok(false) } else { match out {
+        Err(e) => count.ensures((), Err(e)),
+        Ok(valid) => exists|n:usize| #[trigger] count.ensures((), Ok(n)) && valid == (n != 0),
+    } },
+{
+    if pinned { return Ok(false); }
+    Ok(count()? > 0)
+}
+fn fixed_variable(key: &str, forbidden: bool, text: bool) -> (ok: bool)
+    ensures ok == (key@.len() > 0 && !forbidden && text),
+{ !key.is_empty() && !forbidden && text }
+
+fn xcrun_input(enabled: Option<bool>, location: Option<&str>, relative: bool, sysroot: bool, sdk: bool, system: bool) -> (ok: bool)
+    ensures ok == (enabled == Some(true) && (location matches Some(v) && (v@ == "clang"@ || v@ == "ld"@)) && !(relative || sysroot || sdk || system)),
+{ enabled == Some(true) && (location == Some("clang") || location == Some("ld")) && !relative && !sysroot && !sdk && !system }
+
+fn system_input(current: bool, relative: bool, sysroot: bool, sdk: bool, length: bool) -> (ok: bool)
+    ensures ok == (!relative && !sysroot && !sdk && (current || length)),
+{ !relative && !sysroot && !sdk && (current || length) }
+
+fn sdk_input(relative: bool, sysroot: bool) -> (ok: bool)
+    ensures ok == (!relative && !sysroot),
+{ !relative && !sysroot }
+
+fn sysroot_input(current: bool, relative: bool, length: bool) -> (ok: bool)
+    ensures ok == (!relative && (current || length)),
+{ !relative && (current || length) }
+
+fn sysroot_program(path: &str) -> (ok: bool)
+    ensures ok == (path@ == ".chrono-harness/bin/verus"@ || path@ == ".chrono-harness/bin/rustc"@),
+{ path == ".chrono-harness/bin/verus" || path == ".chrono-harness/bin/rustc" }
+
+fn closure_bindings(version: Option<u64>, complete: bool, present: bool) -> (ok: bool)
+    ensures ok == (((version matches Some(v) && 3 <= v <= 5) && complete) ==> present),
+{ !matches!(version, Some(3..=5)) || !complete || present }
+
+fn closure_scope(version: Option<u64>, scope: Option<&str>, incomplete: bool, bindings: bool, coverage: bool) -> (ok: bool)
+    ensures ok == ((scope matches Some(s) && s@ == "selected-tests"@) && (version == Some(4) || version == Some(5)) && incomplete && bindings && coverage),
+{ scope == Some("selected-tests") && (version == Some(4) || version == Some(5)) && incomplete && bindings && coverage }
+
 fn required_array<T>(value: Option<&Vec<T>>) -> (out: std::result::Result<&Vec<T>, String>)
     ensures
         out.is_ok() == value.is_some(),
@@ -631,6 +817,7 @@ fn compiler_query<T: serde::de::DeserializeOwned>(request: &Value) -> Result<T> 
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c73a9cfbd6f3ba8b7a33d3b891730098017dc83900c8ba05b72098b67154d5a6 Deserialize the declared forms and supply compiler replies through reference_verdicts to the reference syntax validator.
 pub fn validate_reference_syntax(declaration: &Value) -> Result {
     use reference_syntax::ReferenceFields;
     #[derive(serde::Deserialize)]
@@ -649,16 +836,15 @@ pub fn validate_reference_syntax(declaration: &Value) -> Result {
     }
     let forms: Vec<Reference> =
         serde::Deserialize::deserialize(declaration).map_err(|e| e.to_string())?;
-    if forms.is_empty() {
+    let Some(canonical) = reference_verdicts(forms.len(), || {
+        let paths: Vec<_> = forms.iter().map(|form| &form.file).collect();
+        compiler_query(&serde_json::json!({
+            "operation":"source-declarations", "files":[], "operations":[], "reference_paths":paths
+        }))
+    })?
+    else {
         return Ok(());
-    }
-    let paths: Vec<_> = forms.iter().map(|form| &form.file).collect();
-    let canonical: Vec<bool> = compiler_query(&serde_json::json!({
-        "operation":"source-declarations", "files":[], "operations":[], "reference_paths":paths
-    }))?;
-    if forms.len() != canonical.len() {
-        return Err("E_PROTOCOL: incomplete reference path verdicts".into());
-    }
+    };
     let fields: Vec<_> = forms
         .into_iter()
         .zip(canonical)
@@ -748,13 +934,12 @@ fn nonempty_strings(v: &Value) -> Result {
     string_elements(array(v)?, true)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 06d4abaab9b68ec4498fb0f6c7ff22e2905bf7601476bb496446917b25914788 Extract row identities and supply each ordered set insertion result to distinct_id.
 fn unique(v: &Value, key: Option<&str>) -> Result {
     let mut seen = BTreeSet::new();
     for row in array(v)? {
         let id = string(if let Some(k) = key { &row[k] } else { row })?;
-        if !seen.insert(id) {
-            return Err(format!("duplicate ID {id}"));
-        }
+        distinct_id(id, seen.insert(id)).map_err(|id| format!("duplicate ID {id}"))?;
     }
     Ok(())
 }
@@ -789,12 +974,9 @@ fn hash(v: &Value) -> Result {
     nullable_digest(v.is_null(), v.as_str())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 861f8dac230edea6b467c0c4001b8e5109806fea3021d11d88747875ba7c03b8 Observe the JSON floating-point value and its sign for cost_number.
 fn number(v: &Value) -> Result {
-    if v.as_f64().is_some_and(|n| n >= 0.0) {
-        Ok(())
-    } else {
-        Err("expected nonnegative number".into())
-    }
+    Ok(cost_number(v.as_f64().map(|n| n >= 0.0))?)
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 92eff96bfe45a9367e0eaa40081b2134e901f3d9dce5e7ed15a7294566a506aa serde_json exposes a boolean or the absence of that type to required_boolean.
@@ -886,6 +1068,7 @@ pub(crate) fn protocol_limits(protocol: &Value) -> std::result::Result<(u64, u64
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4ae0ef186249caeb6f240dbbee398c9e8c9b8c8da17348670db8ef2927f94c75 Look up the declared program, normalize its relative path and compare the parent directory for installed_program.
 pub(crate) fn installed_member_program<'a>(config: &'a Value, id: &str) -> Result<&'a str> {
     use std::path::Path;
     let tool = array(&config["tools"])?
@@ -894,12 +1077,11 @@ pub(crate) fn installed_member_program<'a>(config: &'a Value, id: &str) -> Resul
         .ok_or_else(|| format!("unknown installed tool for input member: {id}"))?;
     let program = string(&tool["program"])?;
     relative_path(program)?;
-    if Path::new(program).parent() != Some(Path::new(".chrono-harness/bin")) {
-        return Err(format!(
-            "input member requires a registered host-local tool: {id}"
-        ));
-    }
-    Ok(program)
+    installed_program(
+        program,
+        Path::new(program).parent() == Some(Path::new(".chrono-harness/bin")),
+    )
+    .map_err(|()| format!("input member requires a registered host-local tool: {id}"))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -919,6 +1101,7 @@ pub(crate) fn validate_tool_version(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1480f17c0d6a8d52b0761445b81582f73b8da51185f191ef43c06b45a796ddbc Supply tool observations and a lazy execution-method lookup to builtin_consumer, consumer_binding and unique_tool_binding.
 pub(crate) fn version_consumers(config: &Value, projects: &Value) -> Result {
     let check = &config["canonical_check"];
     let inputs = &check["inputs"];
@@ -932,29 +1115,30 @@ pub(crate) fn version_consumers(config: &Value, projects: &Value) -> Result {
             let [local, ci, participation] =
                 [&inputs["local"], &inputs["ci"], &check["participation"]]
                     .map(|input| (input["operation"].as_str(), input["tool"] == tool["id"]));
-            let bound = if let Some(bound) = builtin_consumer(
-                consumer,
-                config["facts_git"]["tool"] == tool["id"],
-                local,
-                ci,
-                participation,
-            ) {
-                bound
-            } else {
-                if methods.is_none() {
-                    methods = Some(crate::execution::methods(projects)?);
-                }
-                let actions = methods
-                    .as_ref()
-                    .and_then(|m| m.get(consumer))
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                unique_tool_binding(
-                    actions.len(),
-                    actions.first().map(|action| action.tool.as_str()),
-                    tool["id"].as_str(),
-                )
-            };
+            let bound = consumer_binding(
+                builtin_consumer(
+                    consumer,
+                    config["facts_git"]["tool"] == tool["id"],
+                    local,
+                    ci,
+                    participation,
+                ),
+                || {
+                    if methods.is_none() {
+                        methods = Some(crate::execution::methods(projects)?);
+                    }
+                    let actions = methods
+                        .as_ref()
+                        .and_then(|m| m.get(consumer))
+                        .map(Vec::as_slice)
+                        .unwrap_or_default();
+                    Ok(unique_tool_binding(
+                        actions.len(),
+                        actions.first().map(|action| action.tool.as_str()),
+                        tool["id"].as_str(),
+                    ))
+                },
+            )?;
             if !bound {
                 return Err(format!(
                     "E_REFERENCE: version consumer {consumer} does not name a unique action using tool {}",
@@ -967,6 +1151,7 @@ pub(crate) fn version_consumers(config: &Value, projects: &Value) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 69d93ca848065b469f01180b0312ede79960b33a81b070eb751698c09cb8b5d3 Read versioned JSON fields under config_features, check aliases with xcrun_input, system_input, sdk_input and sysroot_input, and call the registered validators.
 pub fn config(v: &Value) -> Result {
     let mut fields = vec![
         "enforcement",
@@ -980,8 +1165,9 @@ pub fn config(v: &Value) -> Result {
         "environment",
         "input_closure",
     ];
-    let current = v["schema_version"] == 5;
-    if matches!(v["schema_version"].as_u64(), Some(3..=5)) {
+    let features = config_features(v["schema_version"].as_u64());
+    let current = features.current;
+    if features.git {
         fields.push("facts_git");
         if let Some(units) = v.get("execution_units") {
             fields.push("execution_units");
@@ -1010,7 +1196,7 @@ pub fn config(v: &Value) -> Result {
             return Err("duplicate registry path".into());
         }
     }
-    if !current && v["schema_version"] != 4 {
+    if !current && !features.previous {
         object(&v["canonical_check"], &["operation", "argv"], &[])?;
     }
     choice(&v["canonical_check"]["operation"], &["validate.delta"])?;
@@ -1027,7 +1213,7 @@ pub fn config(v: &Value) -> Result {
         if current {
             object(t, &required[..4], &["version_requirements"])
                 .map_err(|e| format!("#/tools/{index}: {e}"))?;
-        } else if v["schema_version"] == 4 {
+        } else if features.previous {
             object(
                 t,
                 &required[..4],
@@ -1043,7 +1229,9 @@ pub fn config(v: &Value) -> Result {
             string(&t["expected_version"])?;
         }
         if let Some(requirements) = t.get("version_requirements") {
-            if !t["expected_version"].is_null() || array(requirements)?.is_empty() {
+            if !version_list(!t["expected_version"].is_null(), || {
+                Ok(array(requirements)?.len())
+            })? {
                 return Err(format!(
                     "tool {} needs nonempty version_requirements without an exact pin",
                     t["id"]
@@ -1085,7 +1273,7 @@ pub fn config(v: &Value) -> Result {
     object(
         &v["environment"],
         &["inherit", "values", "inputs"],
-        if current || v["schema_version"] == 4 {
+        if current || features.previous {
             &["credential_environment"]
         } else {
             &[]
@@ -1096,19 +1284,19 @@ pub fn config(v: &Value) -> Result {
         .as_object()
         .ok_or("environment values must be object")?
     {
-        if k.is_empty() || k.contains(['=', '\0']) || !val.is_string() {
+        if !fixed_variable(k, k.contains(['=', '\0']), val.is_string()) {
             return Err("invalid environment value".into());
         }
     }
     unique(&v["environment"]["inputs"], Some("id"))?;
     for (index, i) in array(&v["environment"]["inputs"])?.iter().enumerate() {
-        if matches!(v["schema_version"].as_u64(), Some(2..=5)) {
+        if features.presence {
             choice(&i["presence"], &["present", "absent"])?;
             if i["presence"] == "absent" {
                 object(i, &["id", "location", "presence"], &[])
                     .map_err(|e| format!("#/environment/inputs/{index}: {e}"))?;
             } else {
-                let optional: &[&str] = if v["schema_version"] == 4 {
+                let optional: &[&str] = if features.previous {
                     &[
                         "relative_to_tool",
                         "relative_to_sysroot",
@@ -1138,27 +1326,26 @@ pub fn config(v: &Value) -> Result {
                     hash(&i["sha256"])?;
                 }
                 if let Some(tool) = i.get("xcrun_tool") {
-                    if tool.as_bool() != Some(true)
-                        || !matches!(i["location"].as_str(), Some("clang" | "ld"))
-                        || [
-                            "relative_to_tool",
-                            "relative_to_sysroot",
-                            "sdk_alias",
-                            "system_alias",
-                        ]
-                        .iter()
-                        .any(|key| i.get(*key).is_some())
-                    {
+                    if !xcrun_input(
+                        tool.as_bool(),
+                        i["location"].as_str(),
+                        i.get("relative_to_tool").is_some(),
+                        i.get("relative_to_sysroot").is_some(),
+                        i.get("sdk_alias").is_some(),
+                        i.get("system_alias").is_some(),
+                    ) {
                         return Err("xcrun_tool requires an independently bound clang or ld".into());
                     }
                 }
                 if let Some(alias) = i.get("system_alias") {
                     let location = string(&i["location"])?;
-                    if i.get("relative_to_tool").is_some()
-                        || i.get("relative_to_sysroot").is_some()
-                        || i.get("sdk_alias").is_some()
-                        || (!current && i["length"].as_u64().is_none())
-                    {
+                    if !system_input(
+                        current,
+                        i.get("relative_to_tool").is_some(),
+                        i.get("relative_to_sysroot").is_some(),
+                        i.get("sdk_alias").is_some(),
+                        i["length"].as_u64().is_some(),
+                    ) {
                         return Err(format!(
                             "{location}: Linux system alias requires its own origin"
                         ));
@@ -1169,8 +1356,10 @@ pub fn config(v: &Value) -> Result {
                 }
                 if let Some(alias) = i.get("sdk_alias") {
                     let location = string(&i["location"])?;
-                    if i.get("relative_to_tool").is_some() || i.get("relative_to_sysroot").is_some()
-                    {
+                    if !sdk_input(
+                        i.get("relative_to_tool").is_some(),
+                        i.get("relative_to_sysroot").is_some(),
+                    ) {
                         return Err(format!("{location}: SDK input requires its own origin"));
                     }
                     crate::sdk_alias::SdkAlias::declaration(alias, location)
@@ -1189,11 +1378,11 @@ pub fn config(v: &Value) -> Result {
                         } else {
                             object(sysroot, &["tool", "toolchain", "target"], &[])?;
                         }
-                        if i.get("relative_to_tool").is_some() || (!current && i["length"].as_u64().is_none()) {
+                    if !sysroot_input(current, i.get("relative_to_tool").is_some(), i["length"].as_u64().is_some()) {
                             return Err("sysroot input requires its own origin".into());
                         }
                         let tool = string(&sysroot["tool"])?;
-                        if !matches!(installed_member_program(v, tool)?, ".chrono-harness/bin/verus" | ".chrono-harness/bin/rustc") {
+                    if !sysroot_program(installed_member_program(v, tool)?) {
                             return Err(
                                 "sysroot input requires the registered Verus launcher or native Rust compiler".into()
                             );
@@ -1233,6 +1422,7 @@ pub fn config(v: &Value) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2c9edbf04f0752fe687eb233d1ef957549a7c12b82c126ff92034c3e3122dcfa Project coverage, bindings and scope from JSON into closure_bindings and closure_scope before checking the coverage shape.
 pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
     let closure_optional = if matches!(version, Some(3..=5)) {
         vec!["bindings", "coverage", "scope"]
@@ -1242,10 +1432,11 @@ pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
     object(closure, &["status", "unresolved"], &closure_optional)?;
     choice(&closure["status"], &["incomplete", "declared-complete"])?;
     strings(&closure["unresolved"])?;
-    if matches!(version, Some(3..=5))
-        && closure["status"] == "declared-complete"
-        && closure.get("bindings").is_none()
-    {
+    if !closure_bindings(
+        version,
+        closure["status"] == "declared-complete",
+        closure.get("bindings").is_some(),
+    ) {
         return Err("schema v3 declared-complete input closure requires bindings".into());
     }
     if let Some(bindings) = closure.get("bindings") {
@@ -1259,12 +1450,13 @@ pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
         }
     }
     if let Some(scope) = closure.get("scope") {
-        if scope != "selected-tests"
-            || !matches!(version, Some(4 | 5))
-            || closure["status"] != "incomplete"
-            || !closure["bindings"].is_array()
-            || !closure["coverage"].is_object()
-        {
+        if !closure_scope(
+            version,
+            scope.as_str(),
+            closure["status"] == "incomplete",
+            closure["bindings"].is_array(),
+            closure["coverage"].is_object(),
+        ) {
             return Err("selected-tests requires a v4 incomplete closure with bindings and explicit coverage".into());
         }
     }
@@ -1275,6 +1467,7 @@ pub(crate) fn input_closure(closure: &Value, version: Option<u64>) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cdfb6a9597f41114d7b12b9d4502d5630c1363e5a60dd83a2bfb93699805c8bb Supply report paths, unit keys, sizes and owner arrays to the report validator, unit_count, registered_name, collection_limit and shared_assignment.
 fn validate_execution_units(v: &Value) -> Result {
     wire::evidence::<()>(
         serde_json::json!({"operation":"report-paths","profile":{"execution_units":v}}),
@@ -1294,9 +1487,7 @@ fn validate_execution_units(v: &Value) -> Result {
         "execution_units.report_path must reside in .chrono-harness/state/",
     )?;
     let units = fields["units"].as_object().ok_or("execution_units.units")?;
-    if units.is_empty() {
-        return Err("execution_units.units must be nonempty".into());
-    }
+    unit_count(units.len())?;
     for (id, unit) in units {
         if !registered_name(id.as_bytes()) {
             return Err(format!("invalid execution unit ID {id}"));
@@ -1333,11 +1524,13 @@ fn validate_execution_units(v: &Value) -> Result {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6de670ff14bed24cf95f11d8c7832138cc678bc6aa246d5e5f6918caa86b5e3a Expose the validation result of project_bindings without its native binding map.
 pub fn projects(v: &Value) -> Result {
     project_bindings(v).map(|_| ())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e387760a8da7c5bc8d3c9425c288f95949c190ae00953008abb48528ce3e37ed Traverse project and script rows and their decoded test bindings for project_registry_pair, assertion_helper_owner and admit_assertion_operation.
 pub(crate) fn project_bindings(
     v: &Value,
 ) -> std::result::Result<
@@ -1551,6 +1744,7 @@ fn file_registration(v: &Value) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4b468f22903056153940836119f51ec31a16f127ba2e9c87fc55667601f0c6c6 Decode the selector object and literal paths and pass directory suffix bytes through reservation_suffix.
 pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::ReservationSelector<'_>> {
     use crate::registrations::ReservationSelector;
     object(
@@ -1570,7 +1764,7 @@ pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::Reservation
         let directory = string(&selector["directory"])?;
         literal_path(directory)?;
         let suffix = string(&selector["suffix"])?;
-        if suffix.contains(['/', '\\', '\0', '\n', '\r']) {
+        if !reservation_suffix(suffix.as_bytes()) {
             return Err(format!("invalid FILEMAP reservation suffix: {suffix:?}"));
         }
         Ok(ReservationSelector::Directory { directory, suffix })
@@ -1578,6 +1772,7 @@ pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::Reservation
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7d236ba629a00608e7c31bb958c519c1bb630cd642ea4db84ca6e89fc84ad6c2 Decode FILEMAP rows, edges, projections and scheduling inputs and use source_verdicts for the conditional compiler query and reply shape.
 pub fn filemap(v: &Value) -> Result {
     require_concrete_filemap(v)?;
     filemap_header(v)?;
@@ -1643,14 +1838,11 @@ pub fn filemap(v: &Value) -> Result {
             choice(&p["scope"], &["managed-block", "whole-file"])?;
         }
     }
-    if !declared_sources.is_empty() {
-        let unused: Vec<bool> =
-            compiler_query(&serde_json::json!({"operation":"source-declarations",
-            "files":declared_sources,"operations":plan_operations,"reference_paths":[]}))?;
-        if !unused.is_empty() {
-            return Err("E_PROTOCOL: unexpected reference path verdicts".into());
-        }
-    }
+    source_verdicts(declared_sources.len(), || {
+        compiler_query(&serde_json::json!({
+            "operation":"source-declarations", "files":declared_sources, "operations":plan_operations, "reference_paths":[]
+        }))
+    })?;
     for e in array(&v["project_edges"])? {
         edge(e, true)?;
     }
@@ -1688,6 +1880,7 @@ pub fn filemap(v: &Value) -> Result {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2cdaa3fbc12e5efdd4e52079232f3636c1b8dc7389f6e5f15b1d3f98f1e27e5e Copy JSON bindings, remove historical fields only after legacy_judge, and pass validated records to the scheduling interface.
 pub fn judges(v: &Value) -> Result {
     common_versions(v, &["migration_validator", "judges"], &[1, 2])?;
     string(&v["migration_validator"])?;
@@ -1695,9 +1888,11 @@ pub fn judges(v: &Value) -> Result {
     let mut bindings = array(&v["judges"])?.to_vec();
     for (index, binding) in bindings.iter_mut().enumerate() {
         path(&binding["executable"])?;
-        if v["schema_version"] == 1 {
-            string(&binding["version"])?;
-            hash(&binding["sha256"])?;
+        if legacy_judge(
+            v["schema_version"] == 1,
+            || string(&binding["version"]).map(|_| ()),
+            || hash(&binding["sha256"]),
+        )? {
             let fields = binding.as_object_mut().ok_or("expected judge object")?;
             fields.remove("version");
             fields.remove("sha256");
@@ -1713,6 +1908,7 @@ pub(crate) fn judge_fields(binding: &Value) -> Result {
     object(binding, &required_judge_fields(), &[]).map(|_| ())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d1584d675c187845324b923ae905c6e10ea3b16fff686703b48e5cb8b05e2b53 Decode historical profiles and mapping tables under transition_profile, method_change, conversion_pair and migration_mapping and retain ordered validation errors.
 pub fn workflow(v: &Value) -> Result {
     let fields = [
         "target_branch",
@@ -1726,7 +1922,7 @@ pub fn workflow(v: &Value) -> Result {
         "retirements",
         "migrations",
     ];
-    if v["schema_version"] == 2 || v["schema_version"] == 3 {
+    if historical_profiles(v["schema_version"].as_u64()) {
         let mut required = vec!["schema_version", "status", "historical_profiles"];
         required.extend(fields);
         object(v, &required, &[])?;
@@ -1741,7 +1937,10 @@ pub fn workflow(v: &Value) -> Result {
                 "legacy_records",
                 "ambiguities",
             ];
-            if v["schema_version"] == 3 && profile.get("from_versions").is_some() {
+            if transition_profile(
+                v["schema_version"].as_u64(),
+                profile.get("from_versions").is_some(),
+            ) {
                 fields.extend(["from_versions", "to_versions"]);
                 object(profile, &fields, &["method_replacements"])?;
                 for side in ["from_versions", "to_versions"] {
@@ -1750,10 +1949,7 @@ pub fn workflow(v: &Value) -> Result {
                         &["config", "filemap", "projects", "judges", "workflow"],
                         &[],
                     )?;
-                    if versions
-                        .values()
-                        .any(|v| !v.as_u64().is_some_and(|n| n > 0))
-                    {
+                    if versions.values().any(|v| !valid_version(v.as_u64())) {
                         return Err("historical schema versions must be positive integers".into());
                     }
                 }
@@ -1798,10 +1994,12 @@ pub fn workflow(v: &Value) -> Result {
                         output_contract(&method["output_contract"])?;
                     }
                     let operation = string(&replacement["from"]["operation"])?;
-                    if !seen.insert(operation)
-                        || replacement["to"]["operation"] != operation
-                        || replacement["from"] == replacement["to"]
-                    {
+                    if !method_change(
+                        seen.insert(operation),
+                        operation,
+                        replacement["to"]["operation"].as_str(),
+                        replacement["from"] == replacement["to"],
+                    ) {
                         return Err("invalid/duplicate historical method replacement".into());
                     }
                 }
@@ -1849,7 +2047,7 @@ pub fn workflow(v: &Value) -> Result {
     )?;
     choice(&v["mixed_change"]["level"], &["warning"])?;
     string(&v["mixed_change"]["code"])?;
-    if v["mixed_change"]["requires_acknowledgement"] != false {
+    if !warning_only(v["mixed_change"]["requires_acknowledgement"].as_bool()) {
         return Err("mixed warning cannot require acknowledgement".into());
     }
     object(&v["integration"], &["tests", "bind", "evidence"], &[])?;
@@ -1871,7 +2069,7 @@ pub fn workflow(v: &Value) -> Result {
             }
         }
         string(&m["reason"])?;
-        if m.get("script").is_some() != m.get("test").is_some() {
+        if !conversion_pair(m.get("script").is_some(), m.get("test").is_some()) {
             return Err("data conversion script and test must be declared together".into());
         }
         for k in ["script", "test"] {
@@ -1881,13 +2079,11 @@ pub fn workflow(v: &Value) -> Result {
         }
         for pair in array(&m["mappings"])? {
             object(pair, &["from", "to"], &[])?;
-            if pair["from"].is_null() && pair["to"].is_null() {
+            if !migration_mapping(pair["from"].is_null(), pair["to"].is_null()) {
                 return Err("empty migration mapping".into());
             }
             for k in ["from", "to"] {
-                if !pair[k].is_null() {
-                    string(&pair[k])?;
-                }
+                optional_target(pair[k].is_null(), pair[k].as_str())?;
             }
         }
     }
@@ -1895,13 +2091,11 @@ pub fn workflow(v: &Value) -> Result {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bcf84c980c23b583cf5b42be87ffca9bdd37a23161f06629e171cb2968bf2dc2 Read retirement identity and reason and pass the replacement null and string observations to optional_target.
 pub(crate) fn retirement(r: &Value) -> Result<()> {
     object(r, &["kind", "id", "replacement", "reason"], &[])?;
     choice(&r["kind"], &["project", "test", "script", "judge"])?;
     string(&r["id"])?;
     string(&r["reason"])?;
-    if !r["replacement"].is_null() {
-        string(&r["replacement"])?;
-    }
-    Ok(())
+    optional_target(r["replacement"].is_null(), r["replacement"].as_str())
 }

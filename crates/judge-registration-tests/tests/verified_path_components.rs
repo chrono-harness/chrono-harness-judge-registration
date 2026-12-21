@@ -494,6 +494,32 @@ fn coverage_marks_required_rows_only_once() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn dispatch_and_delta_keep_endpoint_asymmetry() {
+    use registration::entry::{route, Route, Query, InputView};
+    use registration::{delta_gaps, affected_project, missing_reference, publication_status};
+    let query = route(Some("filemap-tree-view-v1"), false);
+    let view = route(Some("test-bindings-v1"), false);
+    let extra = route(Some("test-bindings-v1"), true);
+    let other = route(Some("rust-contracts"), false);
+    assert(query == Route::Query(Query::FilemapTreeView));
+    assert(view == Route::InputView(InputView::TestBindings));
+    assert(extra == Route::Protocol && other == Route::Protocol);
+    let deleted = delta_gaps("D", true, false);
+    let moved = delta_gaps("M", false, true);
+    let absent = delta_gaps("M", false, false);
+    assert(deleted == (false,false) && moved == (false,false) && absent == (true,true));
+    let dormant = affected_project(false, true, false, false, false, false);
+    let lost = affected_project(false, true, false, true, false, false);
+    let existing = missing_reference(false, true, false, false);
+    let removed = missing_reference(false, true, true, false);
+    assert(!dormant && lost && !existing && removed);
+    let failed = publication_status(false, Some("active"));
+    let first = publication_status(true, Some("proposed"));
+    let active = publication_status(true, Some("active"));
+    assert(failed.is_none() && first == Some("none") && active == Some("enabled"));
+}
+
+#[cfg(verus_keep_ghost)]
 fn command_replies_preserve_limits_and_failures() {
     use registration::entry::{bounded_request, diagnostic_exit, contract_exit};
     let bytes = vec![1u8, 2u8];

@@ -16,6 +16,17 @@
       "root": "crates/judge-registration",
       "test_project": "judge-registration-tests",
       "actions": {
+        "contracts": {
+          "operation": "judge-registration.rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "judge-registration",
+            "--candidate",
+            "{candidate}"
+          ]
+        },
         "verify_path_components": {
           "operation": "verify.registration-path-components",
           "tool": "verus",

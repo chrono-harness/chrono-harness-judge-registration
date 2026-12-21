@@ -5,6 +5,166 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) enum Query {
+    WorktreeInputs,
+    CapturePlan,
+    BaselineCapturePlan,
+    InputProfile,
+    CollectionInputs,
+    ProjectViews,
+    ProjectEvidence,
+    NativeUnitView,
+    CheckProjectRegistry,
+    CheckDocuments,
+    FilemapView,
+    FilemapTreeView,
+    CriterionBindings,
+    CiTransition,
+    RouteViews,
+    RouteInputs,
+    ExecutionDeclarations,
+    ConfigurationEdges,
+    ScopedExecution,
+    SchedulingTests,
+    ScopedStartup,
+    TestRetirements,
+    ImpactViews,
+    WorkflowViews,
+}
+
+pub(crate) enum InputView {
+    ExecutionMethods,
+    TestOwners,
+    TestBindings,
+    ScopedTestBindings,
+    FilemapViews,
+    ClassificationViews,
+}
+
+pub(crate) enum Route { Query(Query), InputView(InputView), Protocol }
+
+pub(crate) fn route(name: Option<&str>, argument: bool) -> (out: Route)
+    ensures match name {
+        None => out == Route::Protocol,
+        Some(s) => out == if argument { Route::Protocol }
+            else if s@ == "worktree-inputs-v1"@ { Route::Query(Query::WorktreeInputs) }
+            else if s@ == "capture-plan-v1"@ { Route::Query(Query::CapturePlan) }
+            else if s@ == "baseline-capture-plan-v1"@ { Route::Query(Query::BaselineCapturePlan) }
+            else if s@ == "input-profile-v1"@ { Route::Query(Query::InputProfile) }
+            else if s@ == "collection-inputs-v1"@ { Route::Query(Query::CollectionInputs) }
+            else if s@ == "project-views-v1"@ { Route::Query(Query::ProjectViews) }
+            else if s@ == "project-evidence-v1"@ { Route::Query(Query::ProjectEvidence) }
+            else if s@ == "native-unit-view-v1"@ { Route::Query(Query::NativeUnitView) }
+            else if s@ == "check-project-registry-v1"@ { Route::Query(Query::CheckProjectRegistry) }
+            else if s@ == "check-documents-v1"@ { Route::Query(Query::CheckDocuments) }
+            else if s@ == "filemap-view-v1"@ { Route::Query(Query::FilemapView) }
+            else if s@ == "filemap-tree-view-v1"@ { Route::Query(Query::FilemapTreeView) }
+            else if s@ == "criterion-bindings-v1"@ { Route::Query(Query::CriterionBindings) }
+            else if s@ == "ci-transition-v1"@ { Route::Query(Query::CiTransition) }
+            else if s@ == "route-views-v1"@ { Route::Query(Query::RouteViews) }
+            else if s@ == "route-inputs-v1"@ { Route::Query(Query::RouteInputs) }
+            else if s@ == "execution-declarations-v1"@ { Route::Query(Query::ExecutionDeclarations) }
+            else if s@ == "configuration-edges-v1"@ { Route::Query(Query::ConfigurationEdges) }
+            else if s@ == "scoped-execution-v1"@ { Route::Query(Query::ScopedExecution) }
+            else if s@ == "scheduling-tests-v1"@ { Route::Query(Query::SchedulingTests) }
+            else if s@ == "scoped-startup-v1"@ { Route::Query(Query::ScopedStartup) }
+            else if s@ == "test-retirements-v1"@ { Route::Query(Query::TestRetirements) }
+            else if s@ == "impact-views-v1"@ { Route::Query(Query::ImpactViews) }
+            else if s@ == "workflow-views-v1"@ { Route::Query(Query::WorkflowViews) }
+            else if s@ == "execution-methods"@ { Route::InputView(InputView::ExecutionMethods) }
+            else if s@ == "test-owners"@ { Route::InputView(InputView::TestOwners) }
+            else if s@ == "test-bindings-v1"@ { Route::InputView(InputView::TestBindings) }
+            else if s@ == "scoped-test-bindings-v1"@ { Route::InputView(InputView::ScopedTestBindings) }
+            else if s@ == "filemap-views"@ { Route::InputView(InputView::FilemapViews) }
+            else if s@ == "classification-views-v1"@ { Route::InputView(InputView::ClassificationViews) }
+            else { Route::Protocol },
+    },
+{
+    if argument { return Route::Protocol; }
+    let Some(s) = name else { return Route::Protocol; };
+    if s == "worktree-inputs-v1" { return Route::Query(Query::WorktreeInputs); }
+    if s == "capture-plan-v1" { return Route::Query(Query::CapturePlan); }
+    if s == "baseline-capture-plan-v1" { return Route::Query(Query::BaselineCapturePlan); }
+    if s == "input-profile-v1" { return Route::Query(Query::InputProfile); }
+    if s == "collection-inputs-v1" { return Route::Query(Query::CollectionInputs); }
+    if s == "project-views-v1" { return Route::Query(Query::ProjectViews); }
+    if s == "project-evidence-v1" { return Route::Query(Query::ProjectEvidence); }
+    if s == "native-unit-view-v1" { return Route::Query(Query::NativeUnitView); }
+    if s == "check-project-registry-v1" { return Route::Query(Query::CheckProjectRegistry); }
+    if s == "check-documents-v1" { return Route::Query(Query::CheckDocuments); }
+    if s == "filemap-view-v1" { return Route::Query(Query::FilemapView); }
+    if s == "filemap-tree-view-v1" { return Route::Query(Query::FilemapTreeView); }
+    if s == "criterion-bindings-v1" { return Route::Query(Query::CriterionBindings); }
+    if s == "ci-transition-v1" { return Route::Query(Query::CiTransition); }
+    if s == "route-views-v1" { return Route::Query(Query::RouteViews); }
+    if s == "route-inputs-v1" { return Route::Query(Query::RouteInputs); }
+    if s == "execution-declarations-v1" { return Route::Query(Query::ExecutionDeclarations); }
+    if s == "configuration-edges-v1" { return Route::Query(Query::ConfigurationEdges); }
+    if s == "scoped-execution-v1" { return Route::Query(Query::ScopedExecution); }
+    if s == "scheduling-tests-v1" { return Route::Query(Query::SchedulingTests); }
+    if s == "scoped-startup-v1" { return Route::Query(Query::ScopedStartup); }
+    if s == "test-retirements-v1" { return Route::Query(Query::TestRetirements); }
+    if s == "impact-views-v1" { return Route::Query(Query::ImpactViews); }
+    if s == "workflow-views-v1" { return Route::Query(Query::WorkflowViews); }
+    if s == "execution-methods" { return Route::InputView(InputView::ExecutionMethods); }
+    if s == "test-owners" { return Route::InputView(InputView::TestOwners); }
+    if s == "test-bindings-v1" { return Route::InputView(InputView::TestBindings); }
+    if s == "scoped-test-bindings-v1" { return Route::InputView(InputView::ScopedTestBindings); }
+    if s == "filemap-views" { return Route::InputView(InputView::FilemapViews); }
+    if s == "classification-views-v1" { return Route::InputView(InputView::ClassificationViews); }
+    Route::Protocol
+}
+
+fn direct_cli<'a,T,E,F: FnOnce() -> bool>(args: &'a std::result::Result<T,E>, missing: F) -> (out: Option<&'a T>)
+    requires args.is_ok() ==> missing.requires(()),
+    ensures match args {
+        Ok(v) => (out == Some(v) && missing.ensures((), true)) || (out.is_none() && missing.ensures((), false)),
+        Err(_) => out.is_none(),
+    },
+{
+    if let Ok(args) = args { if missing() { return Some(args); } }
+    None
+}
+
+fn diagnostics_ready(ready: bool) -> (out: std::result::Result<(), &'static str>)
+    ensures out == if ready { Ok(()) } else { Err("chrono-diagnostics: invalid ready reply") },
+{
+    if ready { Ok(()) } else { Err("chrono-diagnostics: invalid ready reply") }
+}
+
+enum Business<A> { Invalid(A), Diagnostic(String), Finished(u8) }
+
+fn business_result<T, A, F: FnOnce(T) -> std::result::Result<u8, String>>(args: std::result::Result<T, A>, run: F)
+    -> (out: Business<A>)
+    requires forall|v:T| args == Ok::<_, A>(v) ==> #[trigger] run.requires((v,)),
+    ensures match args {
+        Err(e) => out == Business::Invalid(e),
+        Ok(v) => match out {
+            Business::Finished(code) => run.ensures((v,), Ok(code)),
+            Business::Diagnostic(message) => run.ensures((v,), Err(message)),
+            _ => false,
+        },
+    },
+{
+    match args {
+        Err(e) => Business::Invalid(e),
+        Ok(value) => match run(value) {
+            Ok(code) => Business::Finished(code),
+            Err(e) => Business::Diagnostic(e),
+        },
+    }
+}
+
+fn cli_exit<T, F: FnOnce(T)>(outcome: std::result::Result<u8, T>, report: F) -> (code: u8)
+    requires forall|e:T| outcome == Err::<u8,_>(e) ==> #[trigger] report.requires((e,)),
+    ensures match outcome {
+        Ok(exit) => code == exit,
+        Err(error) => code == 2 && report.ensures((error,), ()),
+    },
+{
+    match outcome { Ok(exit) => exit, Err(error) => { report(error); 2 } }
+}
+
 /// Choose this entry only for its literal command and a single selector argument.
 pub(crate) fn classification_selector<T>(command: Option<&str>, selector: Option<T>, extra: usize)
     -> (answer: Option<Result<T, &'static str>>)
@@ -204,6 +364,7 @@ fn run(args: &[String]) -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f699c40c9b169a674478b9b4a9b233e03f26dc57ddd32103b2d5eaee190f09c7 Adapt OS arguments, logging metadata and diagnostic process I/O to direct_cli, diagnostics_ready, business_result and diagnostic_exit.
 fn protocol_cli() -> Result<u8, String> {
     use serde_json::{Value, json};
     use std::{
@@ -232,13 +393,12 @@ fn protocol_cli() -> Result<u8, String> {
         .unwrap_or_else(std::env::current_dir)
         .map_err(|e| e.to_string())?;
     let policy = root.join(".chrono-harness/logging.json");
-    if let Ok(args) = &args {
-        if policy
+    if let Some(args) = direct_cli(&args, || {
+        policy
             .symlink_metadata()
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        {
-            return run(&args[1..]);
-        }
+    }) {
+        return run(&args[1..]);
     }
     let operation = argv.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
     let mut child = Command::new("chrono-diagnostics")
@@ -255,10 +415,10 @@ fn protocol_cli() -> Result<u8, String> {
     let business = (|| -> Result<u8, String> {
         let mut line = String::new();
         reply.read_line(&mut line).map_err(|e| e.to_string())?;
-        if serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())? != json!({"ready":true})
-        {
-            return Err("chrono-diagnostics: invalid ready reply".into());
-        }
+        diagnostics_ready(
+            serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())?
+                == json!({"ready":true}),
+        )?;
         let mut send = |event: Value| -> Result<(), String> {
             serde_json::to_writer(&mut channel, &event).map_err(|e| e.to_string())?;
             channel
@@ -266,19 +426,17 @@ fn protocol_cli() -> Result<u8, String> {
                 .and_then(|()| channel.flush())
                 .map_err(|e| e.to_string())
         };
-        let exit = match args {
-            Err((index, bytes)) => {
+        let exit = match business_result(args, |args| run(&args[1..])) {
+            Business::Invalid((index, bytes)) => {
                 send(json!({"invalid_argument":{"argv_index":index,"bytes":bytes}}))?;
                 2
             }
-            Ok(args) => match run(&args[1..]) {
-                Ok(exit) => exit,
-                Err(message) => {
-                    eprintln!("{message}");
-                    send(json!({"diagnostic":message}))?;
-                    2
-                }
-            },
+            Business::Finished(code) => code,
+            Business::Diagnostic(message) => {
+                eprintln!("{message}");
+                send(json!({"diagnostic":message}))?;
+                2
+            }
         };
         send(json!({"exit_code":exit}))?;
         Ok(exit)
@@ -291,6 +449,7 @@ fn protocol_cli() -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 87c08b47ba7e5744a8a9d5221226f2fb0e75373818a622061961f43ae4493d45 Run the handler selected by classification_selector or route, bridge stdin and stdout, and return cli_exit through the OS exit type.
 fn main() -> std::process::ExitCode {
     use chrono_judge_registration::execution::ExecutionView;
     let mut args = std::env::args_os().skip(1);
@@ -312,116 +471,78 @@ fn main() -> std::process::ExitCode {
             serde_json::to_writer(&mut out, &output).map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string())
         })();
-        return match result {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{error}");
-                2.into()
-            }
-        };
+        return cli_exit(result.map(|()| 0), |error| eprintln!("{error}")).into();
     }
-    if argument.is_none() {
-        let operation = operation.as_deref().and_then(std::ffi::OsStr::to_str);
-        if matches!(
-            operation,
-            Some(
-                "worktree-inputs-v1"
-                    | "capture-plan-v1"
-                    | "baseline-capture-plan-v1"
-                    | "input-profile-v1"
-                    | "collection-inputs-v1"
-                    | "project-views-v1"
-                    | "project-evidence-v1"
-                    | "native-unit-view-v1"
-                    | "check-project-registry-v1"
-                    | "check-documents-v1"
-                    | "filemap-view-v1"
-                    | "filemap-tree-view-v1"
-                    | "criterion-bindings-v1"
-                    | "ci-transition-v1"
-                    | "route-views-v1"
-                    | "route-inputs-v1"
-                    | "execution-declarations-v1"
-                    | "configuration-edges-v1"
-                    | "scoped-execution-v1"
-                    | "scheduling-tests-v1"
-                    | "scoped-startup-v1"
-                    | "test-retirements-v1"
-                    | "impact-views-v1"
-                    | "workflow-views-v1"
-            )
-        ) {
+    let operation = operation.as_deref().and_then(std::ffi::OsStr::to_str);
+    match route(operation, argument.is_some()) {
+        Route::Query(query) => {
             let input = std::io::stdin().lock();
-            let result = match operation {
-                Some("filemap-view-v1") => chrono_judge_registration::filemap_view(input),
-                Some("filemap-tree-view-v1") => chrono_judge_registration::filemap_tree_view(input),
-                Some("criterion-bindings-v1") => {
-                    chrono_judge_registration::criterion_bindings(input)
-                }
-                Some("check-documents-v1") => {
+            let result = match query {
+                Query::FilemapView => chrono_judge_registration::filemap_view(input),
+                Query::FilemapTreeView => chrono_judge_registration::filemap_tree_view(input),
+                Query::CriterionBindings => chrono_judge_registration::criterion_bindings(input),
+                Query::CheckDocuments => {
                     chrono_judge_registration::check_documents(input).map(serde_json::Value::String)
                 }
-                Some("project-views-v1") => chrono_judge_registration::project_views::views(input),
-                Some("check-project-registry-v1") => {
+                Query::ProjectViews => chrono_judge_registration::project_views::views(input),
+                Query::CheckProjectRegistry => {
                     chrono_judge_registration::project_views::check_projects(input)
                 }
-                Some("native-unit-view-v1") => std::env::current_dir()
+                Query::NativeUnitView => std::env::current_dir()
                     .map_err(|e| e.to_string())
                     .and_then(|root| {
                         chrono_judge_registration::project_views::native_unit(&root, input)
                     }),
-                Some("project-evidence-v1") => std::env::current_dir()
+                Query::ProjectEvidence => std::env::current_dir()
                     .map_err(|e| e.to_string())
                     .and_then(|root| {
                         chrono_judge_registration::project_views::evidence(&root, input)
                     }),
-                Some("ci-transition-v1") => std::env::current_dir()
+                Query::CiTransition => std::env::current_dir()
                     .map_err(|e| e.to_string())
                     .and_then(|root| chrono_judge_registration::ci_transition::query(&root, input)),
-                Some("route-views-v1") => chrono_judge_registration::route_views::views(input),
-                Some("route-inputs-v1") => {
+                Query::RouteViews => chrono_judge_registration::route_views::views(input),
+                Query::RouteInputs => {
                     chrono_judge_registration::route_views::effective_inputs(input)
                 }
-                Some("configuration-edges-v1") => {
+                Query::ConfigurationEdges => {
                     chrono_judge_registration::query_configuration_edges(input)
                 }
-                Some("scoped-startup-v1") => {
-                    chrono_judge_registration::execution::scoped_startup(input)
-                }
-                Some("scheduling-tests-v1") => {
+                Query::ScopedStartup => chrono_judge_registration::execution::scoped_startup(input),
+                Query::SchedulingTests => {
                     chrono_judge_registration::execution::scheduling_tests(input)
                         .map(|tests| serde_json::json!(tests))
                 }
-                Some("scoped-execution-v1") => {
+                Query::ScopedExecution => {
                     chrono_judge_registration::execution::scoped_execution(input)
                 }
-                Some("execution-declarations-v1") => {
+                Query::ExecutionDeclarations => {
                     chrono_judge_registration::execution::plan_declarations(input)
                 }
-                Some("test-retirements-v1") => std::env::current_dir()
+                Query::TestRetirements => std::env::current_dir()
                     .map_err(|error| error.to_string())
                     .and_then(|root| {
                         chrono_judge_registration::test_retirements::query(&root, input)
                     }),
-                Some("impact-views-v1") => std::env::current_dir()
+                Query::ImpactViews => std::env::current_dir()
                     .map_err(|error| error.to_string())
                     .and_then(|root| chrono_judge_registration::impact_views::query(&root, input)),
-                Some("workflow-views-v1") => std::env::current_dir()
+                Query::WorkflowViews => std::env::current_dir()
                     .map_err(|error| error.to_string())
                     .and_then(|root| {
                         chrono_judge_registration::workflow_views::query(&root, input)
                     }),
-                Some("input-profile-v1") => chrono_judge_registration::inputs::input_profile(input),
-                Some("capture-plan-v1") => chrono_judge_registration::inputs::capture_plan(input),
-                Some("baseline-capture-plan-v1") => std::env::current_dir()
+                Query::InputProfile => chrono_judge_registration::inputs::input_profile(input),
+                Query::CapturePlan => chrono_judge_registration::inputs::capture_plan(input),
+                Query::BaselineCapturePlan => std::env::current_dir()
                     .map_err(|e| e.to_string())
                     .and_then(|root| {
                         chrono_judge_registration::inputs::baseline_capture_plan_at(input, &root)
                     }),
-                Some("collection-inputs-v1") => {
+                Query::CollectionInputs => {
                     chrono_judge_registration::snapshot_queries::composition(input)
                 }
-                _ => chrono_judge_registration::worktree::query(input),
+                Query::WorktreeInputs => chrono_judge_registration::worktree::query(input),
             }
             .and_then(|reply| {
                 let mut out = std::io::stdout().lock();
@@ -431,39 +552,25 @@ fn main() -> std::process::ExitCode {
                 write_reply(&mut out, &reply, gzip_reply(operation, requested))?;
                 out.flush().map_err(|e| e.to_string())
             });
-            return match result {
-                Ok(()) => std::process::ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("{error}");
-                    2.into()
-                }
-            };
+            return cli_exit(result.map(|()| 0), |error| eprintln!("{error}")).into();
         }
-        if matches!(
-            operation,
-            Some(
-                "execution-methods"
-                    | "test-owners"
-                    | "test-bindings-v1"
-                    | "scoped-test-bindings-v1"
-                    | "filemap-views"
-                    | "classification-views-v1"
-            )
-        ) {
+        Route::InputView(view) => {
             let result = read_request().and_then(|bytes| {
                 let mut out = std::io::stdout().lock();
-                match operation {
-                    Some("execution-methods") => ExecutionView::Methods.write(&bytes, &mut out)?,
-                    Some("test-bindings-v1") => {
+                match view {
+                    InputView::ExecutionMethods => {
+                        ExecutionView::Methods.write(&bytes, &mut out)?
+                    }
+                    InputView::TestBindings => {
                         ExecutionView::TestBindings.write(&bytes, &mut out)?
                     }
-                    Some("scoped-test-bindings-v1") => {
+                    InputView::ScopedTestBindings => {
                         ExecutionView::ScopedTestBindings.write(&bytes, &mut out)?
                     }
-                    Some("test-owners") => ExecutionView::TestOwners.write(&bytes, &mut out)?,
-                    _ => {
+                    InputView::TestOwners => ExecutionView::TestOwners.write(&bytes, &mut out)?,
+                    InputView::ClassificationViews | InputView::FilemapViews => {
                         let request = chrono_judge_registration::wire::decode(&bytes)?;
-                        let views = if operation == Some("classification-views-v1") {
+                        let views = if matches!(view, InputView::ClassificationViews) {
                             chrono_judge_registration::classification_views(&request)
                         } else {
                             chrono_judge_registration::filemap_views(&request)
@@ -474,19 +581,8 @@ fn main() -> std::process::ExitCode {
                 }
                 out.flush().map_err(|error| error.to_string())
             });
-            return match result {
-                Ok(()) => std::process::ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("{error}");
-                    2.into()
-                }
-            };
+            return cli_exit(result.map(|()| 0), |error| eprintln!("{error}")).into();
         }
+        Route::Protocol => cli_exit(protocol_cli(), |message| eprintln!("{message}")).into(),
     }
-    protocol_cli()
-        .unwrap_or_else(|message| {
-            eprintln!("{message}");
-            2
-        })
-        .into()
 }

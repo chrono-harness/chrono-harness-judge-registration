@@ -89,6 +89,188 @@ pub const PROJECTS_INPUT_LIMIT: usize = 64 * 1024 * 1024;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn publication_status(passed: bool, previous: Option<&str>) -> (out: Option<&'static str>)
+    ensures out == if !passed { None } else if facts::same_text(previous, "proposed") {
+        Some("none")
+    } else { Some("enabled") },
+{
+    if !passed { return None; }
+    if previous == Some("proposed") { Some("none") } else { Some("enabled") }
+}
+
+fn expected_tool(version: Option<u64>, pinned: bool, git: bool, observed: bool) -> (ok: bool)
+    ensures ok == (pinned || ((version == Some(4) || version == Some(5)) && (!git || observed))),
+{ pinned || ((version == Some(4) || version == Some(5)) && (!git || observed)) }
+
+fn check_all_inputs(version: Option<u64>, complete: bool, scoped: bool) -> (ok: bool)
+    ensures ok == ((version matches Some(v) && 3 <= v <= 5) && (complete || scoped)),
+{ matches!(version, Some(3..=5)) && (complete || scoped) }
+
+fn removed_reference(old: bool, present: bool) -> (ok: bool)
+    ensures ok == (old && !present),
+{ old && !present }
+
+pub(crate) fn missing_reference(initial: bool, same: bool, old: bool, present: bool) -> (ok: bool)
+    ensures ok == (!present && (initial || !same || old)),
+{ !present && (initial || !same || old) }
+
+fn missing_registration(registered: bool, changed: bool, in_tree: bool, has_owner: bool) -> (ok: bool)
+    ensures ok == (!registered && !changed && in_tree && has_owner),
+{ !registered && !changed && in_tree && has_owner }
+
+fn affected_file(initial: bool, touched: bool, unchanged: bool, target: bool, owner: bool, cost: bool, projection: bool) -> (ok: bool)
+    ensures ok == (initial || touched || !unchanged || target || owner || cost || projection),
+{ initial || touched || !unchanged || target || owner || cost || projection }
+
+pub(crate) fn affected_project(initial: bool, same: bool, tool: bool, pair: bool, input: bool, owner: bool) -> (ok: bool)
+    ensures ok == (initial || !same || tool || pair || input || owner),
+{ initial || !same || tool || pair || input || owner }
+
+fn affected_declaration(initial: bool, changed: bool, removed: bool) -> (ok: bool)
+    ensures ok == (initial || changed || removed),
+{ initial || changed || removed }
+
+fn broken_cost(initial: bool, same: bool, old_test: bool, test: bool, old_cost: bool, cost: bool) -> (ok: bool)
+    ensures ok == ((!test || !cost) && (initial || !same || (old_test && !test) || (old_cost && !cost))),
+{ (initial || !same || removed_reference(old_test,test) || removed_reference(old_cost,cost)) && (!test || !cost) }
+
+fn admit_evidence(passed: bool, available: bool) -> (ok: bool)
+    ensures ok == (passed && available),
+{ passed && available }
+
+pub(crate) fn delta_gaps(kind: &str, base: bool, candidate: bool) -> (gaps: (bool,bool))
+    ensures gaps.0 == (if kind@ == "D"@ { !base } else { !candidate }),
+        gaps.1 == (kind@ != "A"@ && !base && !candidate),
+{
+    (if kind == "D" { !base } else { !candidate }, kind != "A" && !base && !candidate)
+}
+
+fn runner_matches<F: FnOnce() -> bool>(digest: Option<&str>, expected: &str, locations: F)
+    -> (ok: bool)
+    requires facts::same_text(digest, expected) ==> locations.requires(()),
+    ensures if facts::same_text(digest, expected) { locations.ensures((), ok) } else { !ok },
+{
+    facts::matches_text(digest,expected) && locations()
+}
+
+enum InputRole { Missing, Wrong, Valid }
+
+fn input_role(allowed: Option<bool>) -> (role: InputRole)
+    ensures role == match allowed {
+        Some(true) => InputRole::Valid, Some(false) => InputRole::Wrong, None => InputRole::Missing,
+    },
+{
+    match allowed { Some(true) => InputRole::Valid, Some(false) => InputRole::Wrong, None => InputRole::Missing }
+}
+
+fn check_target<T, F>(link: bool, declared: Option<Option<&str>>, read: F) -> (out: std::result::Result<bool,T>)
+    where F: FnOnce() -> std::result::Result<String,T>,
+    requires link ==> read.requires(()),
+    ensures if link { match out {
+        Err(e) => read.ensures((), Err(e)),
+        Ok(ok) => exists|s:String| #[trigger] read.ensures((), Ok(s)) &&
+            ok == (declared matches Some(Some(text)) && text@ == s@),
+    } } else { out == Ok(declared.is_none()) },
+{
+    if !link { return Ok(declared.is_none()); }
+    let actual = read()?;
+    Ok(declared == Some(Some(actual.as_str())))
+}
+
+fn context_time(offset_seconds: i32) -> (out: std::result::Result<(), &'static str>)
+    ensures out == if offset_seconds == 0 { Ok(()) } else { Err("context time must be UTC RFC3339") },
+{
+    if offset_seconds == 0 { Ok(()) } else { Err("context time must be UTC RFC3339") }
+}
+
+fn activity_id(id: Option<u64>) -> (valid: bool)
+    ensures valid == (id matches Some(value) && value > 0),
+{ match id { Some(value) => value != 0, None => false } }
+
+fn publication_matches(kind: Option<&str>, branch: bool, started: bool) -> (ok: bool)
+    ensures ok == (facts::same_text(kind, "integration") && branch && started),
+{ kind == Some("integration") && branch && started }
+
+fn push_origin(event: Option<&str>, source: Option<&str>, initial: Option<bool>,
+    base: bool, candidate: bool) -> (ok: bool)
+    ensures ok == (facts::same_text(event, "push") && facts::same_text(source, "push-before-after")
+        && initial == Some(false) && base && candidate),
+{
+    event == Some("push") && source == Some("push-before-after") &&
+        initial == Some(false) && base && candidate
+}
+
+fn prepared_context(schema: Option<&str>, source: Option<&str>, digest: bool, origin: bool)
+    -> (ok: bool)
+    ensures ok == (facts::same_text(schema,"chrono-check-inputs/v1") && facts::same_text(source,"ci")
+        && digest && origin),
+{ schema == Some("chrono-check-inputs/v1") && source == Some("ci") && digest && origin }
+
+fn push_event<F: FnOnce() -> std::result::Result<bool, String>>(same_repo: bool, check: F,
+    before: bool, after: bool, created: Option<bool>, deleted: Option<bool>) -> (out: std::result::Result<bool,String>)
+    requires same_repo ==> check.requires(()),
+    ensures if same_repo {
+        match out {
+            Err(e) => check.ensures((), Err(e)),
+            Ok(yes) => exists|listed:bool| #[trigger] check.ensures((), Ok(listed))
+                && yes == (listed && before && after && created == Some(false) && deleted == Some(false)),
+        }
+    } else { out == Ok(false) },
+{
+    if !same_repo { return Ok(false); }
+    let listed = check()?;
+    Ok(listed && before && after && created == Some(false) && deleted == Some(false))
+}
+
+fn endpoint_trees<F: FnOnce() -> std::result::Result<String, String>>(actual: &str, base: &str,
+    candidate: &str, read: F) -> (out: std::result::Result<bool,String>)
+    requires actual@ == base@ ==> read.requires(()),
+    ensures if actual@ != base@ { out == Ok(false) } else { match out {
+        Err(e) => read.ensures((), Err(e)),
+        Ok(yes) => exists|tree:String| #[trigger] read.ensures((), Ok(tree)) && yes == (tree@ == candidate@),
+    } },
+{
+    if actual != base { return Ok(false); }
+    let tree = read()?;
+    Ok(tree.as_str() == candidate)
+}
+
+fn context_route(v2: bool, kind: Option<&str>) -> (push: std::result::Result<bool, &'static str>)
+    ensures push == if facts::same_text(kind, "push") {
+        if v2 { Ok(true) } else { Err("native push requires context v2") }
+    } else if !v2 || facts::same_text(kind, "integration") || facts::same_text(kind, "delivery") {
+        Ok(false)
+    } else { Err("context v2 requires integration/delivery run_kind") },
+{
+    if kind == Some("push") {
+        if !v2 { return Err("native push requires context v2"); }
+        return Ok(true);
+    }
+    if !context_mode_matches(v2, kind) { return Err("context v2 requires integration/delivery run_kind"); }
+    Ok(false)
+}
+
+fn evidence_digest(null: bool, text: Option<&str>) -> (ok: bool)
+    ensures ok == (null || (text matches Some(s) && wire::digest_text(s@))),
+{ null || match text { Some(value) => wire::is_digest(value), None => false } }
+
+fn checkout_matches(head: &str, expected: &str, same_tracked: bool, paths: bool, flags: bool) -> (ok: bool)
+    ensures ok == (head@ == expected@ && same_tracked && paths && flags),
+{ head == expected && same_tracked && paths && flags }
+
+fn supported_entry(kind: &str, mode: &str) -> (ok: bool)
+    ensures ok == (kind@ == "blob"@ && (mode@ == "100644"@ || mode@ == "100755"@ || mode@ == "120000"@)),
+{ kind == "blob" && (mode == "100644" || mode == "100755" || mode == "120000") }
+
+fn registration_output<T,U,S>(view: T, unit: bool, narrow: U, shared: S) -> (out: std::result::Result<T, String>)
+    where U: FnOnce(T) -> std::result::Result<T, String>, S: FnOnce(T) -> T,
+    requires unit ==> narrow.requires((view,)), !unit ==> shared.requires((view,)),
+    ensures if unit { narrow.ensures((view,), out) }
+        else { out matches Ok(v) && shared.ensures((view,), v) },
+{
+    if unit { narrow(view) } else { Ok(shared(view)) }
+}
+
 fn recorded_result<E>(evaluation: core::result::Result<(), E>, recording: core::result::Result<(), E>) -> (out: core::result::Result<(), E>)
     ensures out == if evaluation.is_err() { evaluation } else { recording },
 {
@@ -302,16 +484,14 @@ pub fn admitted_registration<T>(passed: bool, completed: bool, output: T)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4fa767cd896ec722710f8c2ac3714b859c334cc5264cd779e9e2c746409af225 Parse RFC3339 with time and supply the observed UTC offset to context_time.
 fn validate_context_time(value: &Value) -> Result<()> {
     let dt = time::OffsetDateTime::parse(
         schema::string(value)?,
         &time::format_description::well_known::Rfc3339,
     )
     .map_err(|e| e.to_string())?;
-    if dt.offset() != time::UtcOffset::UTC {
-        return Err("context time must be UTC RFC3339".into());
-    }
-    Ok(())
+    Ok(context_time(dt.offset().whole_seconds())?)
 }
 
 /// Resolve an additional push target only from the fixed candidate's native CI provider.
@@ -368,6 +548,7 @@ pub fn registered_push_ref(
 
 /// Read the two originals through the retained-artifacts protocol.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5f3cdb18dda8f13a64771149f5056bbb4d589417c95a8304c2b27e1ef79c8b4a Deserialize the retained report and payload and pass the fixed range, provider lookup and observed event fields to push_origin, push_event and admit_push_preparation.
 fn validate_native_push(
     req: &Request,
     reader: &historical_git::InstalledGit<'_>,
@@ -380,14 +561,18 @@ fn validate_native_push(
     let candidate = req.candidate.commit.as_str();
     let scope_matches = preparation["scope"]
         == serde_json::to_value(&req.scope).map_err(|error| error.to_string())?;
-    let context_matches = preparation["schema"] == "chrono-check-inputs/v1"
-        && preparation["source"] == "ci"
-        && preparation["initial"] == false
-        && preparation["base"] == base
-        && preparation["candidate"] == candidate
-        && preparation["context"]["semantic_digest"] == req.context.sha256
-        && evidence["event"] == "push"
-        && evidence["source"] == "push-before-after";
+    let context_matches = prepared_context(
+        preparation["schema"].as_str(),
+        preparation["source"].as_str(),
+        preparation["context"]["semantic_digest"] == req.context.sha256,
+        push_origin(
+            evidence["event"].as_str(),
+            evidence["source"].as_str(),
+            preparation["initial"].as_bool(),
+            preparation["base"] == base,
+            preparation["candidate"] == candidate,
+        ),
+    );
     if !scope_matches || !context_matches {
         return Err("native push context differs from its CI preparation".into());
     }
@@ -408,12 +593,13 @@ fn validate_native_push(
     )?;
     let detection = &report["detection"];
     let matches_range = |record: &Value| {
-        record["event"] == "push"
-            && record["source"] == "push-before-after"
-            && record["initial"] == false
-            && record["base"] == base
-            && record["candidate"] == candidate
-            && record["event_head"] == candidate
+        push_origin(
+            record["event"].as_str(),
+            record["source"].as_str(),
+            record["initial"].as_bool(),
+            record["base"] == base,
+            record["candidate"] == candidate,
+        ) && record["event_head"] == candidate
     };
     let report_matches = report["schema"] == "chrono-ci-inputs/v1"
         && matches_range(&report)
@@ -421,18 +607,22 @@ fn validate_native_push(
     let detection_matches =
         detection["schema"] == "chrono-ci-detection/v2" && matches_range(detection);
     let repository = schema::string(&detection["repository"])?;
-    let event_matches = payload["repository"]["full_name"] == repository
-        && registered_push_ref(
-            config,
-            workflow,
-            &report,
-            schema::string(&payload["ref"])?,
-            |path| reader.blob(&req.candidate.root, candidate, path),
-        )?
-        && payload["before"] == base
-        && payload["after"] == candidate
-        && payload["created"] == false
-        && payload["deleted"] == false;
+    let event_matches = push_event(
+        payload["repository"]["full_name"] == repository,
+        || {
+            registered_push_ref(
+                config,
+                workflow,
+                &report,
+                schema::string(&payload["ref"])?,
+                |path| reader.blob(&req.candidate.root, candidate, path),
+            )
+        },
+        payload["before"] == base,
+        payload["after"] == candidate,
+        payload["created"].as_bool(),
+        payload["deleted"].as_bool(),
+    )?;
     if !admit_push_preparation(
         scope_matches,
         context_matches,
@@ -447,6 +637,7 @@ fn validate_native_push(
 
 /// Validate the published origin's wire shape. Workflow binds the evidence to the native run.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ba8b87ac3a7423fb2d07b1ca47d8d7ba99a57db3889bfbe529b9c59cf51186c8 Read publication fields and OIDs and supply activity IDs, ref and timestamp comparisons to activity_id and publication_matches.
 fn validate_github_branch_publication(context: &Value, publication: &Value) -> Result<()> {
     schema::object(
         publication,
@@ -465,7 +656,7 @@ fn validate_github_branch_publication(context: &Value, publication: &Value) -> R
     )?;
     if let Some(push) = publication.get("head_publication") {
         schema::object(push, &["activity", "head", "published_at"], &[])?;
-        if push["activity"].as_u64().is_none_or(|id| id == 0) {
+        if !activity_id(push["activity"].as_u64()) {
             return Err("head publication activity requires a positive integer".into());
         }
         facts::full_oid(schema::string(&push["head"])?)?;
@@ -484,15 +675,16 @@ fn validate_github_branch_publication(context: &Value, publication: &Value) -> R
         facts::full_oid(schema::string(&publication[field])?)?;
     }
     for field in ["publication_activity", "target_activity"] {
-        if publication[field].as_u64().is_none_or(|id| id == 0) {
+        if !activity_id(publication[field].as_u64()) {
             return Err(format!("publication {field} requires a positive integer"));
         }
     }
     // branch_started_at is independently checked as UTC RFC3339.
-    if context["run_kind"] != "integration"
-        || publication["source_ref"] != context["branch_ref"]
-        || publication["published_at"] != context["branch_started_at"]
-    {
+    if !publication_matches(
+        context["run_kind"].as_str(),
+        publication["source_ref"] == context["branch_ref"],
+        publication["published_at"] == context["branch_started_at"],
+    ) {
         return Err("GitHub publication disagrees with enclosing context".into());
     }
     Ok(())
@@ -500,6 +692,7 @@ fn validate_github_branch_publication(context: &Value, publication: &Value) -> R
 
 /// Validate the explicit projects document without requiring a full-governance host.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 96927832127eecd1f3b59e8b637379ff612993693bddbfa178beb4be8b325d8f Expose the schema projects validator through the public JSON interface.
 pub fn validate_projects(projects: &Value) -> std::result::Result<(), String> {
     schema::projects(projects)
 }
@@ -599,6 +792,7 @@ fn issue(
     );
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 03a9f2daeb58a565300c60c6c4e30b97de6d65ca0ccfc02d91ea8d240e302712 Index borrowed JSON rows in a BTreeMap using the supplied field names.
 fn rows(v: &Value, key: &str, id: &str) -> BTreeMap<String, Value> {
     v[key]
         .as_array()
@@ -608,6 +802,7 @@ fn rows(v: &Value, key: &str, id: &str) -> BTreeMap<String, Value> {
         .collect()
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 357db85c6ebd736093ea5aa261d62c96cc5263f78190f90602e3af952637531d Collect the JSON string array into the reference membership set.
 fn strings(v: &Value) -> BTreeSet<String> {
     v.as_array()
         .into_iter()
@@ -672,6 +867,7 @@ pub(crate) fn endpoint_bindings_match(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8612b78dd4431bdb31497285b4021db8ba2f0f4b7d2f8c547573d4b1cb25b1b5 Read request-bound Git, disk and context evidence, render findings and publish the view using endpoint_trees, context_route, checkout_matches, publication_status and registration_output.
 fn evaluate(
     req: &Request,
     r: &mut Response,
@@ -691,10 +887,12 @@ fn evaluate(
         );
         return Ok(());
     }
-    if reader.query::<String>(value!({"op":"verify-tree","endpoint":"base"}))? != req.base.tree
-        || reader.query::<String>(value!({"op":"verify-tree","endpoint":"candidate"}))?
-            != req.candidate.tree
-    {
+    if !endpoint_trees(
+        &reader.query::<String>(value!({"op":"verify-tree","endpoint":"base"}))?,
+        &req.base.tree,
+        &req.candidate.tree,
+        || reader.query(value!({"op":"verify-tree","endpoint":"candidate"})),
+    )? {
         issue(
             r,
             "E_IDENTITY",
@@ -850,18 +1048,12 @@ fn evaluate(
         );
         return Ok(());
     }
-    if push {
-        if !context_v2 {
-            return Err("native push requires context v2".into());
-        }
+    if context_route(context_v2, context["run_kind"].as_str())? {
         let config = &cv[&candidate_identity.effective_path];
         let workflow_path = schema::string(&config["registries"]["workflow"])?;
         let workflow = cv.get(workflow_path).ok_or("missing candidate workflow")?;
         validate_native_push(req, reader, config, workflow)?;
     } else {
-        if !context_mode_matches(context_v2, context["run_kind"].as_str()) {
-            return Err("context v2 requires integration/delivery run_kind".into());
-        }
         if let Some(publication) = context.get("github_branch_publication") {
             validate_github_branch_publication(&context, publication)?;
         }
@@ -872,11 +1064,10 @@ fn evaluate(
         for k in ["branch_started_at", "observed_at"] {
             validate_context_time(&context[k])?;
         }
-        if !context["integration_evidence"].is_null()
-            && !context["integration_evidence"]
-                .as_str()
-                .is_some_and(wire::is_digest)
-        {
+        if !evidence_digest(
+            context["integration_evidence"].is_null(),
+            context["integration_evidence"].as_str(),
+        ) {
             return Err("invalid integration evidence digest".into());
         }
     }
@@ -914,11 +1105,13 @@ fn evaluate(
         }
     };
     let observed_paths = outside_artifacts(&artifact_directories, &observed.untracked);
-    if observed.head != req.checkout.head
-        || observed.tracked != req.checkout.tracked
-        || observed_paths != outside_artifacts(&artifact_directories, &req.checkout.untracked)
-        || observed.index_flags != req.checkout.index_flags
-    {
+    if !checkout_matches(
+        &observed.head,
+        &req.checkout.head,
+        observed.tracked == req.checkout.tracked,
+        observed_paths == outside_artifacts(&artifact_directories, &req.checkout.untracked),
+        observed.index_flags == req.checkout.index_flags,
+    ) {
         issue(
             r,
             "E_IDENTITY",
@@ -957,9 +1150,7 @@ fn evaluate(
     }
     let unsupported: Vec<_> = ct
         .iter()
-        .filter(|(_, e)| {
-            e.kind != "blob" || !matches!(e.mode.as_str(), "100644" | "100755" | "120000")
-        })
+        .filter(|(_, e)| !supported_entry(&e.kind, &e.mode))
         .map(|(path, _)| path)
         .collect();
     if !unsupported.is_empty() {
@@ -982,7 +1173,9 @@ fn evaluate(
         &ct,
         r,
     )?;
-    if r.status == Status::Pass {
+    if let Some(enforcement) =
+        publication_status(r.status == Status::Pass, old.config["status"].as_str())
+    {
         if let Some(coverage) = new.config["input_closure"].get("coverage") {
             admitted.insert(
                 "input_coverage".into(),
@@ -998,17 +1191,19 @@ fn evaluate(
         }
         admitted.insert(
             "registration_view".into(),
-            if matches!(req.scope, Some(wire::Scope::Unit { .. })) {
-                transition::unit_view(view)?
-            } else {
-                transition::shared_base_documents(view)
-            },
+            registration_output(
+                view,
+                matches!(req.scope, Some(wire::Scope::Unit { .. })),
+                transition::unit_view,
+                transition::shared_base_documents,
+            )?,
         );
-        admitted.insert("registration".into(),value!({"scope":"registration-only","base":req.base.commit,"candidate":req.candidate.commit,"registry_digest":req.registries.digest,"input_closure":new.config["input_closure"]["status"],"completeness_proven":false,"previous_enforcement":if old.config["status"]=="proposed"{"none"}else{"enabled"}}));
+        admitted.insert("registration".into(),value!({"scope":"registration-only","base":req.base.commit,"candidate":req.candidate.commit,"registry_digest":req.registries.digest,"input_closure":new.config["input_closure"]["status"],"completeness_proven":false,"previous_enforcement":enforcement}));
     }
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dd27e62e921d199528f2ec0d622af3b95e0887ffcccccf545867c45e8a503a02 Read the selected unit, runner, registry and tool observations for verified_readiness, runner_matches, expected_tool and admit_evidence and report validation failures.
 fn readiness(
     req: &Request,
     old: &Registrations,
@@ -1064,14 +1259,17 @@ fn readiness(
     }
     let root = &req.candidate.root;
     let runner = &n.config["runner"];
-    if fs::read(&req.runner.path)
-        .ok()
-        .map(|bytes| sha256(&bytes))
-        .as_deref()
-        != Some(&req.runner.sha256)
-        || fs::canonicalize(root.join(runner["path"].as_str().unwrap())).ok()
-            != fs::canonicalize(&req.runner.path).ok()
-    {
+    if !runner_matches(
+        fs::read(&req.runner.path)
+            .ok()
+            .map(|bytes| sha256(&bytes))
+            .as_deref(),
+        &req.runner.sha256,
+        || {
+            fs::canonicalize(root.join(runner["path"].as_str().unwrap())).ok()
+                == fs::canonicalize(&req.runner.path).ok()
+        },
+    ) {
         issue(
             r,
             "E_EXECUTABLE_BINDING",
@@ -1096,9 +1294,12 @@ fn readiness(
     // when the session closes, including for v4 hosts without a version pin.
     let git_binding = &req.observations["git_facts"]["binding"];
     for t in n.config["tools"].as_array().unwrap() {
-        let can_observe = matches!(n.config["schema_version"].as_u64(), Some(4 | 5))
-            && (n.config["facts_git"]["tool"] != t["id"] || git_binding["tool"] == t["id"]);
-        if t["expected_version"].is_null() && !can_observe {
+        if !expected_tool(
+            n.config["schema_version"].as_u64(),
+            !t["expected_version"].is_null(),
+            n.config["facts_git"]["tool"] == t["id"],
+            git_binding["tool"] == t["id"],
+        ) {
             issue(
                 r,
                 "E_INPUT_UNDECLARED",
@@ -1110,7 +1311,7 @@ fn readiness(
     }
     match inputs::validate(req, old, n) {
         Ok(evidence) => {
-            if r.status == Status::Pass && !evidence.is_null() {
+            if admit_evidence(r.status == Status::Pass, !evidence.is_null()) {
                 r.outputs.insert("effective_inputs".into(), evidence);
             }
         }
@@ -1126,7 +1327,7 @@ fn readiness(
         r.add_finding(Status::Fail, finding);
     }
     input_coverage::validate(n, r);
-    if scoped && r.status == Status::Pass {
+    if admit_evidence(r.status == Status::Pass, scoped) {
         match input_coverage::selection(req, old, n, view).and_then(|(selected, retired)| {
             input_coverage::require_selected(n, &selected).map_err(|e| format!("candidate: {e}"))?;
             let joint_retirements = input_coverage::historical_obligations(old, n, &selected, &retired)?;
@@ -1143,6 +1344,7 @@ fn readiness(
 /// node inventory, but it never discovers additional dependencies from the
 /// filesystem, commands, language or directory layout.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8ecdb9ee637342c97157a9f59c136bf9ca95481cd0de742f2095633e7622156f Project node kinds, binding keys and project-edge membership for input_role and check_all_inputs and format findings at the observed indexes.
 pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut issue = |code: &str, message: String, reference: String| {
@@ -1182,14 +1384,14 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
     for (binding_index, binding) in bindings.iter().enumerate() {
         let consumer = binding["consumer"].as_str().unwrap_or_default();
         let consumer_reference = format!("/config/input_closure/bindings/{binding_index}/consumer");
-        match nodes.get(consumer).map(|view| view.kind) {
-            Some(kind) if kind.input_consumer() => {}
-            Some(_) => issue(
+        match input_role(nodes.get(consumer).map(|view| view.kind.input_consumer())) {
+            InputRole::Valid => {}
+            InputRole::Wrong => issue(
                 "E_REFERENCE",
                 format!("input closure consumer is not an executable node: {consumer}"),
                 consumer_reference,
             ),
-            None => issue(
+            InputRole::Missing => issue(
                 "E_REFERENCE",
                 format!("unknown input closure consumer {consumer}"),
                 consumer_reference,
@@ -1205,14 +1407,14 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
             let reference =
                 format!("/config/input_closure/bindings/{binding_index}/inputs/{input_index}");
             bound_inputs.insert(input.to_owned());
-            match nodes.get(input).map(|view| view.kind) {
-                Some(kind) if kind.external_input() => {}
-                Some(_) => issue(
+            match input_role(nodes.get(input).map(|view| view.kind.external_input())) {
+                InputRole::Valid => {}
+                InputRole::Wrong => issue(
                     "E_REFERENCE",
                     format!("input closure reference is not an external input node: {input}"),
                     reference.clone(),
                 ),
-                None => issue(
+                InputRole::Missing => issue(
                     "E_REFERENCE",
                     format!("unknown input closure reference {input}"),
                     reference.clone(),
@@ -1229,10 +1431,11 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
             }
         }
     }
-    if matches!(n.config["schema_version"].as_u64(), Some(3..=5))
-        && (n.config["input_closure"]["status"] == "declared-complete"
-            || n.config["input_closure"]["scope"] == "selected-tests")
-    {
+    if check_all_inputs(
+        n.config["schema_version"].as_u64(),
+        n.config["input_closure"]["status"] == "declared-complete",
+        n.config["input_closure"]["scope"] == "selected-tests",
+    ) {
         for (identity, view) in &nodes {
             if !view.kind.external_input() {
                 continue;
@@ -1250,6 +1453,7 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1614d7290fe85f2a2c4edbb4d1b67cbca2caf8f0631e69eecdaddbf6b5b17670 Traverse the two indexed registries and render diagnostics from delta_gaps, affected_file, affected_project, check_target, broken_cost and missing_reference.
 fn references(
     reader: &historical_git::InstalledGit<'_>,
     root: &Path,
@@ -1270,9 +1474,9 @@ fn references(
     let old_nodes = old.nodes();
     let changed_paths: BTreeSet<_> = changes.iter().map(|d| d.path.clone()).collect();
     for d in changes {
-        if (d.kind == "D" && !a.contains_key(&d.path))
-            || (d.kind != "D" && !b.contains_key(&d.path))
-        {
+        let (unregistered, missing_base) =
+            delta_gaps(&d.kind, a.contains_key(&d.path), b.contains_key(&d.path));
+        if unregistered {
             issue(
                 r,
                 "E_UNREGISTERED",
@@ -1281,7 +1485,7 @@ fn references(
                 false,
             );
         }
-        if d.kind != "A" && !a.contains_key(&d.path) && a.get(&d.path) == b.get(&d.path) {
+        if missing_base {
             issue(
                 r,
                 "E_UNREGISTERED",
@@ -1292,12 +1496,14 @@ fn references(
         }
     }
     let owners = strings(&new.projects["owners"]);
+    let old_owners = strings(&old.projects["owners"]);
     for (path, former) in &a {
-        if !b.contains_key(path)
-            && !changed_paths.contains(path)
-            && ct.contains_key(path)
-            && owners.contains(former["owner"].as_str().unwrap())
-        {
+        if missing_registration(
+            b.contains_key(path),
+            changed_paths.contains(path),
+            ct.contains_key(path),
+            owners.contains(former["owner"].as_str().unwrap()),
+        ) {
             issue(
                 r,
                 "E_UNREGISTERED",
@@ -1339,10 +1545,10 @@ fn references(
         let removed_target = f["edges"].as_array().unwrap().iter().any(|e| {
             e["to"]
                 .as_str()
-                .is_some_and(|s| old_nodes.contains(s) && !nodes.contains(s))
+                .is_some_and(|s| removed_reference(old_nodes.contains(s), nodes.contains(s)))
         });
         let owner_removed = !owners.contains(f["owner"].as_str().unwrap())
-            && strings(&old.projects["owners"]).contains(f["owner"].as_str().unwrap());
+            && old_owners.contains(f["owner"].as_str().unwrap());
         let cost_removed = new.filemap["cost_models"]
             .get(f["cost"].as_str().unwrap())
             .is_none()
@@ -1355,13 +1561,15 @@ fn references(
             }) || (old_nodes.contains(pr["producer"].as_str().unwrap())
                 && !nodes.contains(pr["producer"].as_str().unwrap()))
         });
-        let affected = initial
-            || changed_paths.contains(p)
-            || a.get(p) != Some(f)
-            || removed_target
-            || owner_removed
-            || cost_removed
-            || projection_removed;
+        let affected = affected_file(
+            initial,
+            changed_paths.contains(p),
+            a.get(p) == Some(f),
+            removed_target,
+            owner_removed,
+            cost_removed,
+            projection_removed,
+        );
         if !affected {
             continue;
         }
@@ -1424,22 +1632,18 @@ fn references(
             }
         }
         if let Some(e) = ct.get(p) {
-            if e.mode == "120000" {
-                let actual = facts::utf8(reader.blob(root, candidate, p)?)?;
-                if f["symlink"].as_str() != Some(actual.as_str()) {
-                    issue(
-                        r,
-                        "E_REFERENCE",
-                        "symlink literal differs from registration",
-                        &reference,
-                        false,
-                    );
-                }
-            } else if f.get("symlink").is_some() {
+            let link = e.mode == "120000";
+            if !check_target(link, f.get("symlink").map(Value::as_str), || {
+                facts::utf8(reader.blob(root, candidate, p)?)
+            })? {
                 issue(
                     r,
                     "E_REFERENCE",
-                    "registered symlink is ordinary file",
+                    if link {
+                        "symlink literal differs from registration"
+                    } else {
+                        "registered symlink is ordinary file"
+                    },
                     &reference,
                     false,
                 );
@@ -1450,9 +1654,9 @@ fn references(
         let added = !old.filemap["project_edges"].as_array().unwrap().contains(e);
         let removed_target = ["from", "to"].iter().any(|k| {
             e[k].as_str()
-                .is_some_and(|s| old_nodes.contains(s) && !nodes.contains(s))
+                .is_some_and(|s| removed_reference(old_nodes.contains(s), nodes.contains(s)))
         });
-        if initial || added || removed_target {
+        if affected_declaration(initial, added, removed_target) {
             edge_check(e, "/filemap/project_edges", r);
         }
     }
@@ -1465,26 +1669,28 @@ fn references(
             let removed_tool = p["actions"].as_object().unwrap().values().any(|a| {
                 a["tool"]
                     .as_str()
-                    .is_some_and(|s| old_tools.contains(s) && !tools.contains(s))
+                    .is_some_and(|s| removed_reference(old_tools.contains(s), tools.contains(s)))
             });
             let removed_pair = ["test_project", "tests_for", "test_script"]
                 .iter()
                 .any(|k| {
-                    p[k].as_str()
-                        .is_some_and(|s| before.contains_key(s) && !after.contains_key(s))
+                    p[k].as_str().is_some_and(|s| {
+                        removed_reference(before.contains_key(s), after.contains_key(s))
+                    })
                 });
             let affected_input = ["manifest", "lockfile", "path"].iter().any(|k| {
                 p[k].as_str().is_some_and(|s| {
                     changed_paths.contains(s) || (a.contains_key(s) && !b.contains_key(s))
                 })
             });
-            if !initial
-                && before.get(id) == Some(p)
-                && !removed_tool
-                && !removed_pair
-                && !affected_input
-                && !(strings(&old.projects["owners"]).contains(id) && !owners.contains(id))
-            {
+            if !affected_project(
+                initial,
+                before.get(id) == Some(p),
+                removed_tool,
+                removed_pair,
+                affected_input,
+                removed_reference(old_owners.contains(id), owners.contains(id)),
+            ) {
                 continue;
             }
             if !owners.contains(id) {
@@ -1565,11 +1771,14 @@ fn references(
                 .unwrap()
                 .iter()
                 .filter_map(Value::as_str)
-                .any(|op| old_methods.contains_key(op) && !methods.contains_key(op));
-            if !initial
-                && old.filemap.get("execution_plans").and_then(|p| p.get(test)) == Some(plan)
-                && !removed_method
-            {
+                .any(|op| {
+                    removed_reference(old_methods.contains_key(op), methods.contains_key(op))
+                });
+            if !affected_declaration(
+                initial,
+                old.filemap.get("execution_plans").and_then(|p| p.get(test)) != Some(plan),
+                removed_method,
+            ) {
                 continue;
             }
             if !nodes.contains(test) {
@@ -1612,12 +1821,14 @@ fn references(
     for cost in new.filemap["test_costs"].as_array().unwrap() {
         let test = format!("test:{}", cost["test"].as_str().unwrap());
         let name = cost["cost"].as_str().unwrap();
-        let affected = initial
-            || !old.filemap["test_costs"].as_array().unwrap().contains(cost)
-            || (old_nodes.contains(&test) && !nodes.contains(&test))
-            || (old.filemap["cost_models"].get(name).is_some()
-                && new.filemap["cost_models"].get(name).is_none());
-        if affected && (!nodes.contains(&test) || new.filemap["cost_models"].get(name).is_none()) {
+        if broken_cost(
+            initial,
+            old.filemap["test_costs"].as_array().unwrap().contains(cost),
+            old_nodes.contains(&test),
+            nodes.contains(&test),
+            old.filemap["cost_models"].get(name).is_some(),
+            new.filemap["cost_models"].get(name).is_some(),
+        ) {
             issue(
                 r,
                 "E_REFERENCE",
@@ -1629,13 +1840,15 @@ fn references(
     }
     for artifact in new.config["artifacts"].as_array().unwrap() {
         let owner = artifact["owner"].as_str().unwrap();
-        let affected = initial
-            || !old.config["artifacts"]
+        if missing_reference(
+            initial,
+            old.config["artifacts"]
                 .as_array()
                 .unwrap()
-                .contains(artifact)
-            || (strings(&old.projects["owners"]).contains(owner) && !owners.contains(owner));
-        if affected && !owners.contains(owner) {
+                .contains(artifact),
+            old_owners.contains(owner),
+            owners.contains(owner),
+        ) {
             issue(
                 r,
                 "E_REFERENCE",
@@ -1647,13 +1860,15 @@ fn references(
     }
     for field in new.config["semantic_fields"].as_array().unwrap() {
         let path = field["path"].as_str().unwrap();
-        let affected = initial
-            || !old.config["semantic_fields"]
+        if missing_reference(
+            initial,
+            old.config["semantic_fields"]
                 .as_array()
                 .unwrap()
-                .contains(field)
-            || (a.contains_key(path) && !b.contains_key(path));
-        if affected && !b.contains_key(path) {
+                .contains(field),
+            a.contains_key(path),
+            b.contains_key(path),
+        ) {
             issue(
                 r,
                 "E_REFERENCE",
@@ -1668,7 +1883,7 @@ fn references(
         let changed = initial || old_stability.get(rule["id"].as_str().unwrap()) != Some(rule);
         for path in rule["paths"].as_array().unwrap() {
             let p = path.as_str().unwrap();
-            if !b.contains_key(p) && (changed || a.contains_key(p)) {
+            if missing_reference(initial, !changed, a.contains_key(p), b.contains_key(p)) {
                 issue(
                     r,
                     "E_REFERENCE",
@@ -1680,7 +1895,12 @@ fn references(
         }
         for test in strings(&rule["tests"]) {
             let id = format!("test:{test}");
-            if !nodes.contains(&id) && (changed || old_nodes.contains(&id)) {
+            if missing_reference(
+                initial,
+                !changed,
+                old_nodes.contains(&id),
+                nodes.contains(&id),
+            ) {
                 issue(
                     r,
                     "E_REFERENCE",
@@ -1694,9 +1914,12 @@ fn references(
     let old_tests = strings(&old.workflow["integration"]["tests"]);
     for test in strings(&new.workflow["integration"]["tests"]) {
         let id = format!("test:{test}");
-        if !nodes.contains(&id)
-            && (initial || !old_tests.contains(&test) || old_nodes.contains(&id))
-        {
+        if missing_reference(
+            initial,
+            old_tests.contains(&test),
+            old_nodes.contains(&id),
+            nodes.contains(&id),
+        ) {
             issue(
                 r,
                 "E_REFERENCE",
@@ -1712,11 +1935,12 @@ fn references(
                 continue;
             };
             let id = format!("script:{script}");
-            if !nodes.contains(&id)
-                && (initial
-                    || !old.workflow["migrations"].as_array().unwrap().contains(m)
-                    || old_nodes.contains(&id))
-            {
+            if missing_reference(
+                initial,
+                old.workflow["migrations"].as_array().unwrap().contains(m),
+                old_nodes.contains(&id),
+                nodes.contains(&id),
+            ) {
                 issue(
                     r,
                     "E_REFERENCE",
@@ -1731,6 +1955,7 @@ fn references(
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 14c9179213162f7bb29430292da1be494d187dfba2a175ddcd8b80273d0bae7b Index the ID strings of the supplied JSON tool rows for reference lookups.
 fn strings_ids(v: &Value) -> BTreeSet<String> {
     v.as_array()
         .into_iter()
