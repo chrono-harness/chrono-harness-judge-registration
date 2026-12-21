@@ -68,6 +68,39 @@ fn invalid_registration_cannot_be_interpreted_as_empty_impact() {
 }
 
 #[test]
+fn endpoints_distinguish_absent_conflicting_and_invalid_claims() {
+    let base = values();
+    let mut current = base.clone();
+    let fm = current.get_mut(FM).unwrap();
+    fm["schema_version"] = json!(2);
+    fm["execution_plans"] = json!({});
+    fm["execution_scheduling"] = json!({
+        "max_running":2, "resources":["shared"], "claims":{
+            "writer":{"resources":["shared"],"outputs":[]},
+            "other":{"resources":[],"outputs":[]},
+            "reader":{"resources":["shared"],"outputs":[]}
+        }
+    });
+    let out = fixed(&base, &current).unwrap();
+    assert_eq!(out["base"]["claim_conflicts"], json!({}));
+    assert_eq!(
+        out["candidate"]["claim_conflicts"],
+        json!({
+            "other":["other"], "reader":["reader","writer"], "writer":["reader","writer"]
+        })
+    );
+    current.get_mut(FM).unwrap()["execution_scheduling"]["max_running"] = json!(0);
+    let failure = fixed(&base, &current).unwrap_err();
+    assert!(failure.contains("positive max_running"), "{failure}");
+    let mut bad_base = base.clone();
+    bad_base.get_mut(FM).unwrap()["files"] = json!({});
+    assert_eq!(
+        fixed(&bad_base, &current).unwrap_err(),
+        fixed(&bad_base, &base).unwrap_err()
+    );
+}
+
+#[test]
 fn projection_preserves_colliding_and_unique_test_definitions() {
     let mut base = values();
     script_pair(&mut base, "t");

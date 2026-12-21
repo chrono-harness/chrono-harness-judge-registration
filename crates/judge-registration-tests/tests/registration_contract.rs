@@ -7846,6 +7846,32 @@ fn canonical_operations_are_consumers_only_at_the_endpoint_that_declares_them() 
         );
         assert!(!old_nodes.contains_key(&key));
     }
+    // Each reference source must select a declaration on its own.
+    let mut isolated = candidate.clone();
+    isolated.get_mut(FM).unwrap()["project_edges"] = json!([]);
+    let local = "operation:prepare.check.local";
+    let canonical = "operation:validate.delta";
+    let ci = "operation:prepare.check.ci";
+    let check_references = |docs: &support::Values, expected: &[&str]| {
+        let registry = load(docs);
+        let actual = registry.node_data();
+        for key in [canonical, local, ci, "operation:unknown"] {
+            assert_eq!(actual.contains_key(key), expected.contains(&key), "{key}");
+        }
+    };
+    check_references(&isolated, &[local]);
+    isolated.get_mut(CONFIG).unwrap()["input_closure"]["bindings"] = json!([]);
+    check_references(&isolated, &[]);
+    isolated.get_mut(FM).unwrap()["project_edges"] =
+        json!([{"from":ci,"kind":"runtime-input","to":canonical}]);
+    check_references(&isolated, &[ci, canonical]);
+    isolated.get_mut(FM).unwrap()["project_edges"] = json!([]);
+    isolated.get_mut(FM).unwrap()["files"][0]["edges"] = json!([
+        {"kind":"runtime-input","to":ci},
+        {"kind":"runtime-input","to":"operation:unknown"}
+    ]);
+    check_references(&isolated, &[ci]);
+
     let scoped = |values: &support::Values| {
         chrono_judge_registration::inputs::required_plan_files(
             &load(values),
@@ -8146,6 +8172,14 @@ fn retired_domains_remain_unknown_and_other_selected_domains_still_block() {
     ]);
     let old = support::load(&base);
     let new = support::load(&candidate);
+    let nodes = old.node_data();
+    for id in [
+        "operation:validate.delta",
+        "operation:prepare.local",
+        "operation:prepare.ci",
+    ] {
+        assert_eq!(nodes[id].unique().unwrap().identity, id);
+    }
     let retired = BTreeSet::from(["test:t".to_owned()]);
     let selected = BTreeSet::new();
     for (omitted, first) in [

@@ -128,6 +128,28 @@ fn environment_keys<'a>(mut inherited: Vec<&'a str>, mut fixed: Vec<&'a str>)
     inherited
 }
 
+fn edge_nodes<'a>(project: bool, from: Option<&'a str>, to: Option<&'a str>)
+    -> (out: (Option<&'a str>, Option<&'a str>))
+    ensures out == (if project { from } else { None }, to),
+{
+    (if project { from } else { None }, to)
+}
+
+fn alias_owner(owner: &str, identity: &str) -> (bound: bool)
+    ensures bound == (owner@ == identity@),
+{ owner == identity }
+
+fn append_definition<T>(definitions: &mut Vec<T>, definition: T)
+    ensures final(definitions)@ == old(definitions)@.push(definition),
+{ definitions.push(definition); }
+
+fn historical_kind<K>(id: &[u8], test: K, script: K) -> (kind: K)
+    ensures kind == if id.len() >= 5 && id@[0] == 116 && id@[1] == 101 && id@[2] == 115
+        && id@[3] == 116 && id@[4] == 58 { test } else { script },
+{
+    if historical_test(id) { test } else { script }
+}
+
 fn operation_key<'a>(parts: Option<(&'a str,&'a str)>) -> (out: Option<&'a str>)
     ensures out == match parts {
         Some((namespace,key)) if namespace@ == "operation"@ => Some(key),
@@ -2982,12 +3004,12 @@ impl Registrations {
     }
     /// The authoritative node inventory. Every definition is retained, including alias collisions.
     /// Values borrow immutable validated data; only `NodeView::unique` resolves a single definition.
-    // verus-boundary c7631708e82fd1a8eb5d480fabc93c5cbc1a6a338b67e28e9e882526236a1615 Supply borrowed declarations, edge references and historical entries to bound_owner, operation_key, operation_node, visit_rows and historical_test.
+    // verus-boundary b38f0e268a3a1b03c94bd1e9cde5bea436a606f27ca8dcf9c8c607caaa3361f4 Index native JSON declarations and references in visit_rows order. Bind aliases via bound_owner, collect operation_key from edge_nodes and retain historical_kind definitions via append_definition.
     pub fn node_data(&self) -> BTreeMap<String, NodeView<'_>> {
-        let mut nodes: BTreeMap<String, NodeView<'_>> = BTreeMap::new();
         let bindings =
             crate::execution::test_bindings(&self.projects).expect("validated test bindings");
-        for (prefix, kind, value, key, id) in [
+        let bindings = bindings.iter().collect::<Vec<_>>();
+        let groups = [
             ("file", NodeKind::File, &self.filemap, "files", "path"),
             (
                 "project",
@@ -3006,64 +3028,87 @@ impl Registrations {
             ),
             ("judge", NodeKind::Judge, &self.judges, "judges", "id"),
             ("tool", NodeKind::Tool, &self.config, "tools", "id"),
-        ] {
-            for row in value[key].as_array().unwrap() {
-                let identity = format!("{prefix}:{}", row[id].as_str().unwrap());
-                let definition = NodeDefinition {
-                    identity: identity.clone(),
-                    value: row,
-                };
-                nodes.insert(
-                    identity.clone(),
-                    NodeView {
-                        kind,
-                        definitions: vec![definition.clone()],
-                    },
-                );
-                for (test, _) in bindings.iter().filter(|(_, binding)| {
-                    bound_owner(binding, |binding| binding.owner == identity)
-                }) {
-                    nodes
-                        .entry(test.clone())
-                        .or_insert_with(|| NodeView {
-                            kind: NodeKind::Test,
-                            definitions: vec![],
+        ];
+        let nodes = super::visit_rows(
+            &groups,
+            BTreeMap::new(),
+            |nodes, _, &(prefix, kind, value, key, id)| {
+                super::visit_rows(
+                    value[key].as_array().unwrap(),
+                    nodes,
+                    |mut nodes, _, row| {
+                        let identity = format!("{prefix}:{}", row[id].as_str().unwrap());
+                        let definition = NodeDefinition {
+                            identity: identity.clone(),
+                            value: row,
+                        };
+                        nodes.insert(
+                            identity.clone(),
+                            NodeView {
+                                kind,
+                                definitions: vec![definition.clone()],
+                            },
+                        );
+                        super::visit_rows(&bindings, nodes, |nodes, _, &(test, owners)| {
+                            let owns = bound_owner(owners, |binding| {
+                                alias_owner(&binding.owner, &identity)
+                            });
+                            super::apply_if(nodes, owns, |mut nodes| {
+                                let alias = nodes.entry(test.clone()).or_insert_with(|| NodeView {
+                                    kind: NodeKind::Test,
+                                    definitions: vec![],
+                                });
+                                append_definition(&mut alias.definitions, definition.clone());
+                                nodes
+                            })
                         })
-                        .definitions
-                        .push(definition.clone());
-                }
-            }
-        }
-        // Only hosts that address a check operation need its new graph role.
+                    },
+                )
+            },
+        );
         // A reference selects a declaration; it cannot define the operation.
         let closure = &self.config["input_closure"];
-        let project_edges = self.filemap["project_edges"].as_array().unwrap();
-        let referenced: BTreeSet<_> =
-            [closure.get("bindings"), closure["coverage"].get("required")]
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_array)
-                .flatten()
-                .filter_map(|row| row["consumer"].as_str())
-                .chain(
-                    project_edges
-                        .iter()
-                        .flat_map(|edge| [edge["from"].as_str(), edge["to"].as_str()])
-                        .flatten(),
-                )
-                .chain(
-                    self.filemap["files"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .flat_map(|file| file["edges"].as_array().unwrap())
-                        .filter_map(|edge| edge["to"].as_str()),
-                )
-                .filter_map(|node| operation_key(node.split_once(':')))
-                .collect();
+        let consumers = [
+            closure["bindings"].as_array(),
+            closure["coverage"]["required"].as_array(),
+        ];
+        let referenced = super::visit_rows(&consumers, BTreeSet::new(), |refs, _, &rows| {
+            super::index_rows(
+                rows,
+                refs,
+                |row| operation_key(row["consumer"].as_str()?.split_once(':')),
+                |mut refs, key, _| {
+                    refs.insert(key);
+                    refs
+                },
+            )
+        });
+        let edges = |refs, rows, project| {
+            let rows: &[Value] = rows;
+            super::visit_rows(rows, refs, |refs: BTreeSet<_>, _, edge| {
+                let (from, to) = edge_nodes(project, edge["from"].as_str(), edge["to"].as_str());
+                super::visit_rows(&[from, to], refs, |refs, _, &node| {
+                    let key = operation_key(node.and_then(|n| n.split_once(':')));
+                    super::write_optional(refs, key, |mut refs, key| {
+                        refs.insert(key);
+                        refs
+                    })
+                })
+            })
+        };
+        let referenced = edges(
+            referenced,
+            self.filemap["project_edges"].as_array().unwrap().as_slice(),
+            true,
+        );
+        let referenced = super::visit_rows(
+            self.filemap["files"].as_array().unwrap(),
+            referenced,
+            |refs, _, file| edges(refs, file["edges"].as_array().unwrap().as_slice(), false),
+        );
         let check = &self.config["canonical_check"];
         let declarations = [check, &check["inputs"]["local"], &check["inputs"]["ci"]];
-        let mut nodes = super::visit_rows(&declarations, nodes, |nodes, _, &declaration| {
+        let nodes = super::visit_rows(&declarations, nodes, |nodes, _, &declaration| {
             let selected = operation_node(declaration["operation"].as_str(), |op| {
                 referenced.contains(op)
             });
@@ -3082,36 +3127,46 @@ impl Registrations {
                 nodes
             })
         });
-        for (identity, definition) in &self.environment_definitions {
-            nodes.insert(
-                identity.clone(),
-                NodeView {
-                    kind: NodeKind::Environment,
-                    definitions: vec![NodeDefinition {
-                        identity: identity.clone(),
-                        value: definition,
-                    }],
-                },
-            );
-        }
-        for (identity, definitions) in &self.historical {
-            let kind = if historical_test(identity.as_bytes()) {
-                NodeKind::Test
-            } else {
-                NodeKind::Script
-            };
+        let environment = self.environment_definitions.iter().collect::<Vec<_>>();
+        let nodes = super::visit_rows(
+            &environment,
+            nodes,
+            |mut nodes, _, &(identity, definition)| {
+                nodes.insert(
+                    identity.clone(),
+                    NodeView {
+                        kind: NodeKind::Environment,
+                        definitions: vec![NodeDefinition {
+                            identity: identity.clone(),
+                            value: definition,
+                        }],
+                    },
+                );
+                nodes
+            },
+        );
+        let history = self.historical.iter().collect::<Vec<_>>();
+        super::visit_rows(&history, nodes, |mut nodes, _, &(identity, definitions)| {
             let view = nodes.entry(identity.clone()).or_insert_with(|| NodeView {
-                kind,
+                kind: historical_kind(identity.as_bytes(), NodeKind::Test, NodeKind::Script),
                 definitions: vec![],
             });
-            for (source, value) in definitions {
-                view.definitions.push(NodeDefinition {
-                    identity: source.clone(),
-                    value,
-                });
-            }
-        }
-        nodes
+            super::visit_rows(
+                definitions,
+                &mut view.definitions,
+                |entries, _, (source, value)| {
+                    append_definition(
+                        entries,
+                        NodeDefinition {
+                            identity: source.clone(),
+                            value,
+                        },
+                    );
+                    entries
+                },
+            );
+            nodes
+        })
     }
 }
 #[cfg(not(verus_keep_ghost))]
