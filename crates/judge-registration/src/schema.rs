@@ -456,6 +456,84 @@ pub(crate) fn admit_assertion_operation<'a>(
     }
 }
 
+#[verifier::prophetic]
+spec fn passed<T, F: Fn(&T) -> std::result::Result<(), String>>(row: &T, check: F) -> bool {
+    exists|reply:std::result::Result<(), String>| reply.is_ok() && #[trigger] check.ensures((row,), reply)
+}
+
+/// Stop at the first failing row. Preserve the failure produced for that row.
+fn check_rows<T, F>(rows: &[T], check: F) -> (out: std::result::Result<(), String>)
+    where F: Fn(&T) -> std::result::Result<(), String>,
+    requires forall|i:int| 0 <= i < rows.len() ==> #[trigger] check.requires((&rows[i],)),
+    ensures match out {
+        Ok(()) => forall|i:int| 0 <= i < rows.len() ==> #[trigger] passed(&rows[i], check),
+        Err(e) => exists|i:int| 0 <= i < rows.len() && #[trigger] check.ensures((&rows[i],), Err(e))
+            && forall|j:int| 0 <= j < i ==> #[trigger] passed(&rows[j], check),
+    },
+{
+    for i in 0..rows.len()
+        invariant
+            forall|j:int| 0 <= j < rows.len() ==> #[trigger] check.requires((&rows[j],)),
+            forall|j:int| 0 <= j < i ==> #[trigger] passed(&rows[j], check),
+    {
+        let checked = check(&rows[i]);
+        assert(check.ensures((&rows[i as int],), checked));
+        if let Err(e) = checked { return Err(e); }
+        assert(passed(&rows[i as int], check));
+    }
+    Ok(())
+}
+
+fn action_count(count: Option<usize>) -> (out: std::result::Result<(), &'static str>)
+    ensures match count {
+        None => out matches Err(e) && e@ == "actions must be an object"@,
+        Some(n) => if n == 0 { out matches Err(e) && e@ == "empty actions"@ } else { out.is_ok() },
+    },
+{
+    match count {
+        None => Err("actions must be an object"),
+        Some(0) => Err("empty actions"),
+        Some(_) => Ok(()),
+    }
+}
+
+fn named_action<F>(name: &str, validate: F) -> (out: std::result::Result<(), String>)
+    where F: FnOnce() -> std::result::Result<(), String>,
+    requires name@.len() > 0 ==> validate.requires(()),
+    ensures if name@.len() == 0 { out matches Err(e) && e@ == "empty action name"@ }
+        else { validate.ensures((), out) },
+{
+    if name.is_empty() { return Err("empty action name".to_string()); }
+    validate()
+}
+
+fn check_action<T,A,C>(fields: std::result::Result<T, String>, operation: Option<&str>,
+    tool: Option<&str>, arguments: A, contract: C) -> (out: std::result::Result<(), String>)
+    where A: FnOnce() -> std::result::Result<(), String>, C: FnOnce() -> std::result::Result<(), String>,
+    requires arguments.requires(()), contract.requires(()),
+    ensures match fields {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(_) => if (operation matches Some(s) && s@.len() > 0) && (tool matches Some(s) && s@.len() > 0) {
+            (out.is_err() && arguments.ensures((), out)) ||
+                (arguments.ensures((), Ok(())) && contract.ensures((), out))
+        } else { out matches Err(e) && e@ == "expected nonempty string"@ },
+    },
+{
+    fields?;
+    required_string(operation)?;
+    required_string(tool)?;
+    arguments()?;
+    contract()
+}
+
+fn validate_output<F>(absent: bool, query: F) -> (out: std::result::Result<(), String>)
+    where F: FnOnce() -> std::result::Result<(), String>,
+    requires !absent ==> query.requires(()),
+    ensures if absent { out.is_ok() } else { query.ensures((), out) },
+{
+    if absent { Ok(()) } else { query() }
+}
+
 /// Keep the scheduling decision and translate its specific field error to the caller's diagnostic.
 pub(crate) fn registration_limits(time: Option<u64>, size: Option<u64>)
     -> (out: std::result::Result<(u64, u64), &'static str>)
@@ -635,11 +713,9 @@ pub(crate) fn state_path(v: &Value, context: &str) -> Result {
     check_path(string(v)?, PathUse::State, context)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 77b40200c098c81b66365bfe2a3ea3761967d01f5e333ac8f4762396a39f22a2 Borrow the JSON array and invoke check_rows with the literal path validator.
 fn paths(v: &Value) -> Result {
-    for p in array(v)? {
-        path(p)?;
-    }
-    Ok(())
+    check_rows(array(v)?, path)
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 0100ab6e0dc859acd423ec3487dc7e224f3e0ce05b513237a0ecf0ecdab0733d serde_json supplies the null flag and borrowed text to the verified digest check.
@@ -660,6 +736,7 @@ fn boolean(v: &Value) -> Result {
     required_boolean(v.as_bool())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4fa8269c4d5ab945fa22063027239dea4b5f4d69a833a94590c30ab7a6a6dba2 Forward schema version one and the caller's field list to common_versions.
 fn common(v: &Value, fields: &[&str]) -> Result {
     common_versions(v, fields, &[1])
 }
@@ -673,33 +750,32 @@ fn common_versions(v: &Value, fields: &[&str], versions: &[u64]) -> Result {
     choice(&v["status"], &["active", "proposed"])
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b0c477d520dd0e4da07caf2f2a460373067fd0c8af38d3937cb0ee58bbb45d59 Pass JSON shape, name fields, argument and output validators to check_action.
 fn action(v: &Value) -> Result {
-    object(v, &["operation", "tool", "argv"], &["output_contract"])?;
-    string(&v["operation"])?;
-    string(&v["tool"])?;
-    strings(&v["argv"])?;
-    output_contract(&v["output_contract"])
+    check_action(
+        object(v, &["operation", "tool", "argv"], &["output_contract"]),
+        v["operation"].as_str(),
+        v["tool"].as_str(),
+        || strings(&v["argv"]),
+        || output_contract(&v["output_contract"]),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4735d6e394c3690f84b1c628401a8d30abefaf297b8b77722b9a66b2fd2df814 Supply the null flag and the compiler-output-v1 validation request to validate_output.
 pub(crate) fn output_contract(v: &Value) -> Result {
-    if v.is_null() {
-        return Ok(());
-    }
-    compiler_query(&serde_json::json!({"operation":"validate-contract","contract":v}))
+    validate_output(v.is_null(), || {
+        compiler_query(&serde_json::json!({"operation":"validate-contract","contract":v}))
+    })
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 49dc2f72a4568e45ae49a485047b367ac9fc89f9741a34051610a268ca3b8d54 Use Serde map length and iteration order with action_count, named_action and try_for_each to retain the first error.
 fn actions(v: &Value) -> Result {
-    let o = v.as_object().ok_or("actions must be an object")?;
-    if o.is_empty() {
-        return Err("empty actions".into());
-    }
-    for (name, a) in o {
-        if name.is_empty() {
-            return Err("empty action name".into());
-        }
-        action(a)?;
-    }
-    Ok(())
+    let object = v.as_object();
+    action_count(object.map(Map::len))?;
+    object
+        .into_iter()
+        .flatten()
+        .try_for_each(|(name, row)| named_action(name, || action(row)))
 }
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn edge(v: &Value, from: bool) -> Result {

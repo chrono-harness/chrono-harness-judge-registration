@@ -307,6 +307,26 @@ fn project_registry_query_preserves_first_error_during_pair_and_helper_repairs()
         .remove("tests_for");
     registry["projects"][0]["test_project"] = "t".into();
     assert_eq!(query(&registry).unwrap_err(), "empty actions");
+    for (actions, first_error) in [
+        (json!([]), "actions must be an object"),
+        (json!({"": null}), "empty action name"),
+        (
+            json!({"build":{"operation":"","tool":"host","argv":false,"output_contract":{}}}),
+            "expected nonempty string",
+        ),
+        (
+            json!({"build":{"operation":"build","tool":null,"argv":false,"output_contract":{}}}),
+            "expected nonempty string",
+        ),
+        (
+            json!({"build":{"operation":"build","tool":"host","argv":false,"output_contract":{}}}),
+            "expected array",
+        ),
+    ] {
+        let mut invalid = registry.clone();
+        invalid["scripts"][0]["actions"] = actions;
+        assert_eq!(query(&invalid).unwrap_err(), first_error);
+    }
     registry["scripts"][0]["path"] = "../bad".into();
     assert_eq!(
         query(&registry).unwrap_err(),

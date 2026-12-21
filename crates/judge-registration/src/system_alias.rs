@@ -94,8 +94,8 @@ fn checked_identity<P, F>(
         }
     }
     match recheck() {
-        Ok(path) => {
-            assert(recheck.ensures((), Ok(path)));
+        Ok(_path) => {
+            assert(recheck.ensures((), Ok(_path)));
             Ok(identity)
         }
         Err(e) => Err(e),
