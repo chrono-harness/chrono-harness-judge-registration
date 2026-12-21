@@ -102,6 +102,45 @@ fn expected_tool(version: Option<u64>, pinned: bool, git: bool, observed: bool) 
     ensures ok == (pinned || ((version == Some(4) || version == Some(5)) && (!git || observed))),
 { pinned || ((version == Some(4) || version == Some(5)) && (!git || observed)) }
 
+fn finish_evaluation<S,T,R,F,P>(state: S, previous: Option<&str>, readiness: R, references: F, publish: P)
+    -> (out: Result<()>)
+    where R: FnOnce(S) -> Result<S>, F: FnOnce(S) -> Result<(bool,T)>,
+        P: FnOnce(T, &'static str) -> Result<()>,
+    requires readiness.requires((state,)), forall|s:S| #[trigger] references.requires((s,)),
+        forall|v:T, key:&'static str| #[trigger] publish.requires((v,key)),
+    ensures (out matches Err(e) && readiness.ensures((state,), Err(e))) ||
+        exists|s:S| #[trigger] readiness.ensures((state,), Ok(s)) && (
+            (out matches Err(e) && references.ensures((s,), Err(e))) ||
+            exists|pass:bool,v:T| #[trigger] references.ensures((s,), Ok((pass,v))) &&
+                if !pass { out == Ok(()) }
+                else { publish.ensures((v, if facts::same_text(previous, "proposed") {
+                    "none"
+                } else { "enabled" }), out) }),
+{
+    let ready = readiness(state)?;
+    let (passed, view) = references(ready)?;
+    assert(references.ensures((ready,), Ok((passed,view))));
+    if let Some(enforcement) = publication_status(passed, previous) {
+        return publish(view, enforcement);
+    }
+    Ok(())
+}
+
+fn closure_input(allowed: Option<bool>, edge: bool) -> (out: (InputRole, bool))
+    ensures out.0 == match allowed {
+        None => InputRole::Missing, Some(false) => InputRole::Wrong, Some(true) => InputRole::Valid,
+    }, out.1 == !edge,
+{
+    (input_role(allowed), !edge)
+}
+
+fn unbound_input<F: FnOnce() -> bool>(external: bool, bound: F) -> (missing: bool)
+    requires external ==> bound.requires(()),
+    ensures if external { bound.ensures((), !missing) } else { !missing },
+{
+    external && !bound()
+}
+
 fn check_all_inputs(version: Option<u64>, complete: bool, scoped: bool) -> (ok: bool)
     ensures ok == ((version matches Some(v) && 3 <= v <= 5) && (complete || scoped)),
 { matches!(version, Some(3..=5)) && (complete || scoped) }
@@ -193,6 +232,55 @@ fn runner_matches<F: FnOnce() -> bool>(digest: Option<&str>, expected: &str, loc
     ensures if facts::same_text(digest, expected) { locations.ensures((), ok) } else { !ok },
 {
     facts::matches_text(digest,expected) && locations()
+}
+
+// Successful observations are inserted in source order. Missing fields leave the index alone.
+#[verifier::prophetic]
+spec fn index_step<'a, T, K, S, F, I>(row: &'a T, before: S, after: S, key: F, insert: I) -> bool
+    where F: Fn(&'a T) -> Option<K>, I: Fn(S, K, &'a T) -> S,
+{
+    (key.ensures((row,), None) && after == before) ||
+    exists|k: K| #[trigger] key.ensures((row,), Some(k)) && insert.ensures((before, k, row), after)
+}
+
+fn index_rows<'a, T, K, S, F, I>(rows: Option<&'a Vec<T>>, initial: S, key: F, insert: I)
+    -> (out: S)
+    where F: Fn(&'a T) -> Option<K>, I: Fn(S, K, &'a T) -> S,
+    requires forall|r:&'a T| #[trigger] key.requires((r,)),
+        forall|s:S,k:K,r:&'a T| #[trigger] insert.requires((s,k,r)),
+    ensures match rows {
+        None => out == initial,
+        Some(items) => exists|states:Seq<S>| states.len() == items.len()+1 &&
+            states[0] == initial && states.last() == out &&
+            forall|j:int| 0 <= j < items.len() ==> #[trigger] index_step(
+                &items@[j], states[j], states[j+1], key, insert),
+    },
+{
+    let Some(items) = rows else { return initial; };
+    let mut state = initial;
+    let ghost mut states = seq![initial];
+    for i in 0..items.len()
+        invariant
+            forall|r:&'a T| #[trigger] key.requires((r,)),
+            forall|s:S,k:K,r:&'a T| #[trigger] insert.requires((s,k,r)),
+            states.len() == i+1, states[0] == initial, states.last() == state,
+            forall|j:int| 0 <= j < i ==> #[trigger] index_step(
+                &items@[j], states[j], states[j+1], key, insert),
+    {
+        let row = &items[i];
+        if let Some(k) = key(row) {
+            state = insert(state, k, row);
+            assert(key.ensures((row,), Some(k)));
+        }
+        proof {
+            assert forall|j:int| 0 <= j <= i implies #[trigger] index_step(
+                &items@[j], states.push(state)[j], states.push(state)[j+1], key, insert) by {
+                if j < i { assert(index_step(&items@[j], states[j], states[j+1], key, insert)); }
+            }
+            states = states.push(state);
+        }
+    }
+    state
 }
 
 enum InputRole { Missing, Wrong, Valid }
@@ -366,6 +454,79 @@ fn push_event<F: FnOnce() -> std::result::Result<bool, String>>(same_repo: bool,
     Ok(listed && before && after && created == Some(false) && deleted == Some(false))
 }
 
+enum Endpoint<T> { Root, Trees, Delta, Ready(T) }
+
+fn check_endpoints<T, F, G>(same_root: bool, trees: F, inventory: G) -> (out: Result<Endpoint<T>>)
+    where F: FnOnce() -> Result<bool>, G: FnOnce() -> Result<(bool, T)>,
+    requires trees.requires(()), inventory.requires(()),
+    ensures if !same_root { out == Ok(Endpoint::Root) }
+        else { (out matches Err(e) && trees.ensures((), Err(e))) ||
+            (trees.ensures((), Ok(false)) && out == Ok(Endpoint::Trees)) ||
+            (trees.ensures((), Ok(true)) && (
+                (out matches Err(e) && inventory.ensures((), Err(e))) ||
+                exists|same:bool, entries:T| #[trigger] inventory.ensures((), Ok((same, entries)))
+                    && out == if same { Ok(Endpoint::Ready(entries)) } else { Ok(Endpoint::Delta) })) },
+{
+    if !same_root { return Ok(Endpoint::Root); }
+    if !trees()? { return Ok(Endpoint::Trees); }
+    let (same, entries) = inventory()?;
+    assert(inventory.ensures((), Ok((same, entries))));
+    if !same { return Ok(Endpoint::Delta); }
+    Ok(Endpoint::Ready(entries))
+}
+
+fn first_difference<'a, P, F>(files: &[(&'a P, &'a Vec<u8>)], compare: F)
+    -> (out: Result<Option<&'a P>>)
+    where F: Fn(&'a P, &'a Vec<u8>) -> Result<bool>,
+    requires forall|p:&'a P, b:&'a Vec<u8>| #[trigger] compare.requires((p,b)),
+    ensures (out == Ok(None) && forall|j:int| 0 <= j < files.len() ==>
+            compare.ensures(#[trigger] files@[j], Ok(true))) ||
+        exists|i:int| 0 <= i < files.len()
+            && (forall|j:int| 0 <= j < i ==> compare.ensures(#[trigger] files@[j], Ok(true)))
+            && match out {
+                Err(e) => compare.ensures(#[trigger] files@[i], Err(e)),
+                Ok(found) => found == Some(files@[i].0) && compare.ensures(files@[i], Ok(false)),
+            },
+{
+    for i in 0..files.len()
+        invariant
+            forall|p:&'a P, b:&'a Vec<u8>| #[trigger] compare.requires((p,b)),
+            forall|j:int| 0 <= j < i ==> compare.ensures(#[trigger] files@[j], Ok(true)),
+    {
+        let (path, original) = files[i];
+        let observed = compare(path, original);
+        assert(compare.ensures(files@[i as int], observed));
+        if !observed? { return Ok(Some(path)); }
+    }
+    Ok(None)
+}
+
+enum Snapshot<'a, P> { Binding, Base, Candidate(&'a P), Ready }
+
+fn check_snapshots<'a, P, B, C>(bound: bool, base: B, candidate: C)
+    -> (out: Result<Snapshot<'a, P>>)
+    where B: FnOnce() -> Result<Option<&'a P>>, C: FnOnce() -> Result<Option<&'a P>>,
+    requires base.requires(()), candidate.requires(()),
+    ensures if !bound { out == Ok(Snapshot::Binding) } else {
+        (out matches Err(e) && base.ensures((), Err(e))) ||
+        (exists|p:&'a P| #[trigger] base.ensures((), Ok(Some(p))) && out == Ok(Snapshot::Base)) ||
+        (base.ensures((), Ok(None)) && match out {
+            Err(e) => candidate.ensures((), Err(e)),
+            Ok(Snapshot::Candidate(path)) => candidate.ensures((), Ok(Some(path))),
+            Ok(Snapshot::Ready) => candidate.ensures((), Ok(None)),
+            _ => false,
+        })
+    },
+{
+    if !bound { return Ok(Snapshot::Binding); }
+    if let Some(_p) = base()? {
+        assert(base.ensures((), Ok(Some(_p))));
+        return Ok(Snapshot::Base);
+    }
+    if let Some(path) = candidate()? { return Ok(Snapshot::Candidate(path)); }
+    Ok(Snapshot::Ready)
+}
+
 fn endpoint_trees<F: FnOnce() -> std::result::Result<String, String>>(actual: &str, base: &str,
     candidate: &str, read: F) -> (out: std::result::Result<bool,String>)
     requires actual@ == base@ ==> read.requires(()),
@@ -377,6 +538,78 @@ fn endpoint_trees<F: FnOnce() -> std::result::Result<String, String>>(actual: &s
     if actual != base { return Ok(false); }
     let tree = read()?;
     Ok(tree.as_str() == candidate)
+}
+
+enum Context { Digest, Identity, Ready(bool) }
+
+fn context_checks<P,R,L,I>(digest: bool, v2: bool, kind: Option<&str>,
+    push: P, retained: R, local: L, identity: I) -> (out: Result<Context>)
+    where P: FnOnce() -> Result<()>, R: FnOnce() -> Result<()>,
+        L: FnOnce(bool) -> Result<()>, I: FnOnce() -> bool,
+    requires push.requires(()), retained.requires(()), local.requires((v2,)), identity.requires(()),
+    ensures if !digest { out == Ok(Context::Digest) } else {
+        (out matches Err(e) && if facts::same_text(kind, "push") {
+            push.ensures((), Err(e)) || (push.ensures((), Ok(())) && retained.ensures((), Err(e)))
+        } else { local.ensures((v2,), Err(e)) }) ||
+        ((if facts::same_text(kind, "push") {
+            push.ensures((), Ok(())) && retained.ensures((), Ok(()))
+        } else { local.ensures((v2,), Ok(())) }) &&
+        ((identity.ensures((), false) && out == Ok(Context::Identity)) ||
+        (identity.ensures((), true) && if facts::same_text(kind, "push") {
+            if v2 { out == Ok(Context::Ready(true)) }
+            else { out matches Err(e) && e@ == "native push requires context v2"@ }
+        } else if !v2 || facts::same_text(kind, "integration") || facts::same_text(kind, "delivery") {
+            out == Ok(Context::Ready(false))
+        } else { out matches Err(e) && e@ == "context v2 requires integration/delivery run_kind"@ })))
+    },
+{
+    if !digest { return Ok(Context::Digest); }
+    if kind == Some("push") {
+        push()?;
+        retained()?;
+    } else {
+        local(v2)?;
+    }
+    if !identity() { return Ok(Context::Identity); }
+    match context_route(v2, kind) {
+        Ok(is_push) => Ok(Context::Ready(is_push)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn local_origin<F,T>(branch: Result<()>, fork: F, time: T, null: bool, evidence: Option<&str>)
+    -> (out: Result<()>)
+    where F: FnOnce() -> Result<()>, T: Fn(&'static str) -> Result<()>,
+    requires fork.requires(()), forall|key: &'static str| #[trigger] time.requires((key,)),
+    ensures if branch.is_err() { out == branch } else {
+        (out.is_err() && fork.ensures((), out)) ||
+        (fork.ensures((), Ok(())) && (
+            (out.is_err() && time.ensures(("branch_started_at",), out)) ||
+            (time.ensures(("branch_started_at",), Ok(())) && (
+                (out.is_err() && time.ensures(("observed_at",), out)) ||
+                (time.ensures(("observed_at",), Ok(())) &&
+                    if null || (evidence matches Some(s) && wire::digest_text(s@)) { out == Ok(()) }
+                    else { out matches Err(e) && e@ == "invalid integration evidence digest"@ })
+            ))))
+    },
+{
+    branch?;
+    fork()?;
+    time("branch_started_at")?;
+    time("observed_at")?;
+    if !evidence_digest(null, evidence) {
+        return Err("invalid integration evidence digest".to_string());
+    }
+    Ok(())
+}
+
+fn candidate_views<T, E, V>(v5: bool, error: E, views: V) -> (out: Result<T>)
+    where E: FnOnce() -> String, V: FnOnce() -> Result<T>,
+    requires error.requires(()), views.requires(()),
+    ensures if v5 { views.ensures((), out) } else { out matches Err(e) && error.ensures((), e) },
+{
+    if !v5 { return Err(error()); }
+    views()
 }
 
 fn context_route(v2: bool, kind: Option<&str>) -> (push: std::result::Result<bool, &'static str>)
@@ -1120,24 +1353,30 @@ fn issue(
     );
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 03a9f2daeb58a565300c60c6c4e30b97de6d65ca0ccfc02d91ea8d240e302712 Index borrowed JSON rows in a BTreeMap using the supplied field names.
+// verus-boundary f0b3ad527abe0edad021b8afd82ba6668de5832b0694ef31ab86ba7cbbd47fc6 Supply JSON keys and BTreeMap insertion to index_rows for files, projects, judges and stability.
 fn rows(v: &Value, key: &str, id: &str) -> BTreeMap<String, Value> {
-    v[key]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r[id].as_str().map(|s| (s.into(), r.clone())))
-        .collect()
+    index_rows(
+        v[key].as_array(),
+        BTreeMap::new(),
+        |row| row[id].as_str(),
+        |mut map, name, row| {
+            map.insert(name.to_owned(), row.clone());
+            map
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 357db85c6ebd736093ea5aa261d62c96cc5263f78190f90602e3af952637531d Collect the JSON string array into the reference membership set.
+// verus-boundary b36b0c3251c27f1a63bccc751c8e9240ebe2ae0acc3eaa0820796d2fedec65c1 Supply borrowed JSON strings and BTreeSet insertion to index_rows for owner and test lookups.
 fn strings(v: &Value) -> BTreeSet<String> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
+    index_rows(
+        v.as_array(),
+        BTreeSet::new(),
+        Value::as_str,
+        |mut set, name, _| {
+            set.insert(name.to_owned());
+            set
+        },
+    )
 }
 /// Classify observed untracked paths using an already schema-validated host configuration.
 #[cfg(not(verus_keep_ghost))]
@@ -1195,7 +1434,7 @@ pub(crate) fn endpoint_bindings_match(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 29de59c55c2ac48366c01b50d1e156e4ff6e757077393012cc6fa4eb6ae8d877 Read request-bound Git, disk and context evidence, render findings and publish the view using endpoint_trees, context_route, validate_origin, checkout_matches, publication_status and registration_output.
+// verus-boundary 9c8b41e54ec51c86a60aacd98298a4e45bfcfd45ba7a4ecf556999b198e8cb39 Read request-bound Git, disk and context fields for check_endpoints, check_snapshots, context_checks and validate_origin. Render findings and materialize finish_evaluation outputs.
 fn evaluate(
     req: &Request,
     r: &mut Response,
@@ -1205,43 +1444,56 @@ fn evaluate(
     req.validate()?;
     let root = &req.candidate.root;
     let actual_root: std::path::PathBuf = reader.query(value!({"op":"checkout-root"}))?;
-    if actual_root != *root {
-        issue(
-            r,
-            "E_SNAPSHOT_DIRTY",
-            "candidate.root must be actual checkout root",
-            "/candidate/root",
-            false,
-        );
-        return Ok(());
-    }
-    if !endpoint_trees(
-        &reader.query::<String>(value!({"op":"verify-tree","endpoint":"base"}))?,
-        &req.base.tree,
-        &req.candidate.tree,
-        || reader.query(value!({"op":"verify-tree","endpoint":"candidate"})),
+    let ct = match check_endpoints(
+        actual_root == *root,
+        || {
+            endpoint_trees(
+                &reader.query::<String>(value!({"op":"verify-tree","endpoint":"base"}))?,
+                &req.base.tree,
+                &req.candidate.tree,
+                || reader.query(value!({"op":"verify-tree","endpoint":"candidate"})),
+            )
+        },
+        || {
+            let inventory = reader.inventory()?;
+            Ok((
+                inventory.delta.as_ref() == Some(&req.delta),
+                inventory.entries,
+            ))
+        },
     )? {
-        issue(
-            r,
-            "E_IDENTITY",
-            "tree/commit disagreement",
-            "/candidate",
-            true,
-        );
-        return Ok(());
-    }
-    let inventory = reader.inventory()?;
-    let ct = inventory.entries;
-    if inventory.delta.as_ref() != Some(&req.delta) {
-        issue(
-            r,
-            "E_IDENTITY",
-            "DELTA does not match fixed endpoints",
-            "/delta",
-            true,
-        );
-        return Ok(());
-    }
+        Endpoint::Root => {
+            issue(
+                r,
+                "E_SNAPSHOT_DIRTY",
+                "candidate.root must be actual checkout root",
+                "/candidate/root",
+                false,
+            );
+            return Ok(());
+        }
+        Endpoint::Trees => {
+            issue(
+                r,
+                "E_IDENTITY",
+                "tree/commit disagreement",
+                "/candidate",
+                true,
+            );
+            return Ok(());
+        }
+        Endpoint::Delta => {
+            issue(
+                r,
+                "E_IDENTITY",
+                "DELTA does not match fixed endpoints",
+                "/delta",
+                true,
+            );
+            return Ok(());
+        }
+        Endpoint::Ready(entries) => entries,
+    };
     // Newly written state artifacts may differ since acquisition; compare all governed dirt below.
     let base_snapshot = reader.snapshot("base")?;
     let bv = &base_snapshot.values;
@@ -1267,24 +1519,41 @@ fn evaluate(
             .ok_or("missing effective candidate config")?,
     )?;
     let observed = reader.checkout_excluding(root, &req.candidate.commit, &artifact_directories)?;
-    if !registry_binding_matches(
-        &facts::registry_digest(bv, cv)?,
-        &req.registries.digest,
-        req.registries.base == req.base.root.join(".chrono-harness"),
-        req.registries.candidate == root.join(".chrono-harness"),
-    ) {
-        issue(
-            r,
-            "E_IDENTITY",
-            "registry digest/root mismatch",
-            "/registries",
-            true,
-        );
-        return Ok(());
-    }
-    for (p, original) in &base_snapshot.bytes {
-        let p = checked_path(&req.base.root, p)?;
-        if !registry_bytes_match(original, &fs::read(&p).map_err(|e| e.to_string())?) {
+    let compare = |root: &Path, p: &String, original: &Vec<u8>| {
+        let disk = fs::read(checked_path(root, p)?).map_err(|e| e.to_string())?;
+        Ok(registry_bytes_match(original, &disk))
+    };
+    match check_snapshots(
+        registry_binding_matches(
+            &facts::registry_digest(bv, cv)?,
+            &req.registries.digest,
+            req.registries.base == req.base.root.join(".chrono-harness"),
+            req.registries.candidate == root.join(".chrono-harness"),
+        ),
+        || {
+            first_difference(
+                &base_snapshot.bytes.iter().collect::<Vec<_>>(),
+                |p, original| compare(&req.base.root, p, original),
+            )
+        },
+        || {
+            first_difference(
+                &candidate_snapshot.bytes.iter().collect::<Vec<_>>(),
+                |p, original| compare(root, p, original),
+            )
+        },
+    )? {
+        Snapshot::Binding => {
+            issue(
+                r,
+                "E_IDENTITY",
+                "registry digest/root mismatch",
+                "/registries",
+                true,
+            );
+            return Ok(());
+        }
+        Snapshot::Base => {
             issue(
                 r,
                 "E_IDENTITY",
@@ -1294,10 +1563,7 @@ fn evaluate(
             );
             return Ok(());
         }
-    }
-    for (p, original) in &candidate_snapshot.bytes {
-        let disk = fs::read(checked_path(root, p)?).map_err(|e| e.to_string())?;
-        if !registry_bytes_match(original, &disk) {
+        Snapshot::Candidate(p) => {
             issue(
                 r,
                 "E_CONFIG_MISMATCH",
@@ -1307,77 +1573,90 @@ fn evaluate(
             );
             return Ok(());
         }
+        Snapshot::Ready => {}
     }
     let context = read(&req.context.path)?;
-    if !facts::matches_text(Some(&wire::digest(&context)?), &req.context.sha256) {
-        issue(
-            r,
-            "E_CONTEXT_MISMATCH",
-            "context digest mismatch",
-            "/context",
-            true,
-        );
-        return Ok(());
-    }
     let context_v2 = context["schema_version"] == 2;
-    let push = context["run_kind"] == "push";
-    if push {
-        schema::object(
-            &context,
-            &[
-                "schema_version",
-                "base",
-                "candidate",
-                "dev_tip",
-                "operation",
-                "run_kind",
-                "retained_inputs",
-            ],
-            &[],
-        )?;
-        schema::string(&context["retained_inputs"])?;
-    } else {
-        schema::object(
-            &context,
-            &[
-                "schema_version",
-                "base",
-                "candidate",
-                "dev_tip",
-                "branch_ref",
-                "fork_point",
-                "branch_started_at",
-                "observed_at",
-                "operation",
-                "integration_evidence",
-            ],
-            if context_v2 {
-                &["retained_inputs", "run_kind", "github_branch_publication"]
-            } else {
-                &["retained_inputs"]
-            },
-        )?;
-    }
-    if !context_identity_matches(
-        context["schema_version"] == 1 || context_v2,
-        context["base"].as_str(),
-        context["candidate"].as_str(),
-        context["dev_tip"].as_str(),
-        context["operation"].as_str(),
-        &req.base.commit,
-        &req.candidate.commit,
-    ) {
-        issue(
-            r,
-            "E_CONTEXT_MISMATCH",
-            "context/CLI identities disagree",
-            "/context",
-            true,
-        );
-        return Ok(());
-    }
+    let push = match context_checks(
+        facts::matches_text(Some(&wire::digest(&context)?), &req.context.sha256),
+        context_v2,
+        context["run_kind"].as_str(),
+        || {
+            schema::object(
+                &context,
+                &[
+                    "schema_version",
+                    "base",
+                    "candidate",
+                    "dev_tip",
+                    "operation",
+                    "run_kind",
+                    "retained_inputs",
+                ],
+                &[],
+            )
+            .map(|_| ())
+        },
+        || schema::string(&context["retained_inputs"]).map(|_| ()),
+        |context_v2| {
+            schema::object(
+                &context,
+                &[
+                    "schema_version",
+                    "base",
+                    "candidate",
+                    "dev_tip",
+                    "branch_ref",
+                    "fork_point",
+                    "branch_started_at",
+                    "observed_at",
+                    "operation",
+                    "integration_evidence",
+                ],
+                if context_v2 {
+                    &["retained_inputs", "run_kind", "github_branch_publication"]
+                } else {
+                    &["retained_inputs"]
+                },
+            )
+            .map(|_| ())
+        },
+        || {
+            context_identity_matches(
+                context["schema_version"] == 1 || context_v2,
+                context["base"].as_str(),
+                context["candidate"].as_str(),
+                context["dev_tip"].as_str(),
+                context["operation"].as_str(),
+                &req.base.commit,
+                &req.candidate.commit,
+            )
+        },
+    )? {
+        Context::Digest => {
+            issue(
+                r,
+                "E_CONTEXT_MISMATCH",
+                "context digest mismatch",
+                "/context",
+                true,
+            );
+            return Ok(());
+        }
+        Context::Identity => {
+            issue(
+                r,
+                "E_CONTEXT_MISMATCH",
+                "context/CLI identities disagree",
+                "/context",
+                true,
+            );
+            return Ok(());
+        }
+        Context::Ready(push) => push,
+    };
     validate_origin(
-        context_route(context_v2, context["run_kind"].as_str())?,
+        push,
         || {
             let config = &cv[&candidate_identity.effective_path];
             let workflow_path = schema::string(&config["registries"]["workflow"])?;
@@ -1387,47 +1666,42 @@ fn evaluate(
         context.get("github_branch_publication"),
         |publication| validate_github_branch_publication(&context, publication),
         || {
-            schema::string(&context["branch_ref"])?;
-            reader.query::<String>(
+            local_origin(
+                schema::string(&context["branch_ref"]).map(|_| ()),
+                || {
+                    reader.query::<String>(
                 value!({"op":"verify-commit","commit":schema::string(&context["fork_point"])?}),
-            )?;
-            for k in ["branch_started_at", "observed_at"] {
-                validate_context_time(&context[k])?;
-            }
-            if !evidence_digest(
+            ).map(|_| ())
+                },
+                |key| validate_context_time(&context[key]),
                 context["integration_evidence"].is_null(),
                 context["integration_evidence"].as_str(),
-            ) {
-                return Err("invalid integration evidence digest".into());
-            }
-            Ok(())
+            )
         },
     )?;
-    let path = &candidate_snapshot.effective_path;
+    let path = candidate_snapshot.effective_path.clone();
     let cfg = candidate_snapshot
         .values
-        .get(path)
+        .get(&path)
         .ok_or("missing candidate configuration")?;
-    if cfg["schema_version"] != 5 {
-        issue(
-            r,
-            "E_SCHEMA",
+    let version = cfg["schema_version"].clone();
+    let views = candidate_views(
+        version == 5,
+        || {
             format!(
-                "{path}#/schema_version: migrate active configuration to v5 and judges to v2, got {}",
-                cfg["schema_version"]
-            ),
-            "/registries",
-            true,
-        );
-        return Ok(());
-    }
-    let views = transition::views_from_snapshots(
-        req,
-        base_snapshot,
-        candidate_snapshot,
-        None,
-        || Ok(reader),
-        true,
+                "{path}#/schema_version: migrate active configuration to v5 and judges to v2, got {version}"
+            )
+        },
+        || {
+            transition::views_from_snapshots(
+                req,
+                base_snapshot,
+                candidate_snapshot,
+                None,
+                || Ok(reader),
+                true,
+            )
+        },
     );
     let (old, new, view) = match views {
         Ok(v) => v,
@@ -1494,45 +1768,53 @@ fn evaluate(
             true,
         );
     }
-    readiness(req, &old, &new, &view, r)?;
-    references(
-        reader,
-        root,
-        &req.candidate.commit,
-        Some(&old),
-        &new,
-        &req.delta,
-        &ct,
-        r,
-    )?;
-    if let Some(enforcement) =
-        publication_status(r.status == Status::Pass, old.config["status"].as_str())
-    {
-        if let Some(coverage) = new.config["input_closure"].get("coverage") {
+    finish_evaluation(
+        (r, view),
+        old.config["status"].as_str(),
+        |(response, view)| {
+            readiness(req, &old, &new, &view, response)?;
+            Ok((response, view))
+        },
+        |(response, view)| {
+            references(
+                reader,
+                root,
+                &req.candidate.commit,
+                Some(&old),
+                &new,
+                &req.delta,
+                &ct,
+                response,
+            )?;
+            Ok((response.status == Status::Pass, view))
+        },
+        |view, enforcement| {
+            if let Some(coverage) = new.config["input_closure"].get("coverage") {
+                admitted.insert(
+                    "input_coverage".into(),
+                    value!({
+                        "schema": "chrono-input-coverage-result/v1",
+                        "scope": "declared-domains", "declaration": coverage,
+                        "completeness_proven": false
+                    }),
+                );
+            }
+            if let Some(units) = new.config().get("execution_units") {
+                admitted.insert("execution_units".into(), units.clone());
+            }
             admitted.insert(
-                "input_coverage".into(),
-                value!({
-                    "schema": "chrono-input-coverage-result/v1",
-                    "scope": "declared-domains", "declaration": coverage,
-                    "completeness_proven": false
-                }),
+                "registration_view".into(),
+                registration_output(
+                    view,
+                    matches!(req.scope, Some(wire::Scope::Unit { .. })),
+                    transition::unit_view,
+                    transition::shared_base_documents,
+                )?,
             );
-        }
-        if let Some(units) = new.config().get("execution_units") {
-            admitted.insert("execution_units".into(), units.clone());
-        }
-        admitted.insert(
-            "registration_view".into(),
-            registration_output(
-                view,
-                matches!(req.scope, Some(wire::Scope::Unit { .. })),
-                transition::unit_view,
-                transition::shared_base_documents,
-            )?,
-        );
-        admitted.insert("registration".into(),value!({"scope":"registration-only","base":req.base.commit,"candidate":req.candidate.commit,"registry_digest":req.registries.digest,"input_closure":new.config["input_closure"]["status"],"completeness_proven":false,"previous_enforcement":enforcement}));
-    }
-    Ok(())
+            admitted.insert("registration".into(),value!({"scope":"registration-only","base":req.base.commit,"candidate":req.candidate.commit,"registry_digest":req.registries.digest,"input_closure":new.config["input_closure"]["status"],"completeness_proven":false,"previous_enforcement":enforcement}));
+            Ok(())
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 5b20787af69c6a5003d9d1f360068cd806da9cb9b4808c8e6a9340b9cda95917 Supply native registry, tool and snapshot observations and route evidence calls through unit_readiness, needs_closure and selection_obligations.
@@ -1683,7 +1965,7 @@ fn readiness(
 /// node inventory, but it never discovers additional dependencies from the
 /// filesystem, commands, language or directory layout.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8ecdb9ee637342c97157a9f59c136bf9ca95481cd0de742f2095633e7622156f Project node kinds, binding keys and project-edge membership for input_role and check_all_inputs and format findings at the observed indexes.
+// verus-boundary 054dc516635faae9bed7ab0f5f42fb905b769fb7ae5fdf068f46a0fb01740512 Observe JSON fields and node/edge membership for index_rows, input_role, closure_input and unbound_input. Render diagnostics at the observed indexes.
 pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut issue = |code: &str, message: String, reference: String| {
@@ -1708,17 +1990,15 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
     // the edge kind independent from the binding's caller-defined `kind`:
     // the latter names the closure interpretation, while FILEMAP records the
     // graph operation that carries the dependency.
-    let project_edges: BTreeSet<(String, String)> = n.filemap["project_edges"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|edge| {
-            Some((
-                edge["from"].as_str()?.to_owned(),
-                edge["to"].as_str()?.to_owned(),
-            ))
-        })
-        .collect();
+    let project_edges = index_rows(
+        n.filemap["project_edges"].as_array(),
+        BTreeSet::new(),
+        |edge| edge["from"].as_str().zip(edge["to"].as_str()),
+        |mut set, (from, to), _| {
+            set.insert((from.to_owned(), to.to_owned()));
+            set
+        },
+    );
     let mut bound_inputs = BTreeSet::new();
     for (binding_index, binding) in bindings.iter().enumerate() {
         let consumer = binding["consumer"].as_str().unwrap_or_default();
@@ -1736,17 +2016,24 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
                 consumer_reference,
             ),
         }
-        for (input_index, input) in binding["inputs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .enumerate()
-        {
+        let inputs = index_rows(
+            binding["inputs"].as_array(),
+            Vec::new(),
+            Value::as_str,
+            |mut inputs, input, _| {
+                inputs.push(input);
+                inputs
+            },
+        );
+        for (input_index, input) in inputs.into_iter().enumerate() {
             let reference =
                 format!("/config/input_closure/bindings/{binding_index}/inputs/{input_index}");
             bound_inputs.insert(input.to_owned());
-            match input_role(nodes.get(input).map(|view| view.kind.external_input())) {
+            let (role, missing_edge) = closure_input(
+                nodes.get(input).map(|view| view.kind.external_input()),
+                project_edges.contains(&(input.to_owned(), consumer.to_owned())),
+            );
+            match role {
                 InputRole::Valid => {}
                 InputRole::Wrong => issue(
                     "E_REFERENCE",
@@ -1759,7 +2046,7 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
                     reference.clone(),
                 ),
             }
-            if !project_edges.contains(&(input.to_owned(), consumer.to_owned())) {
+            if missing_edge {
                 issue(
                     "E_REFERENCE",
                     format!(
@@ -1776,10 +2063,9 @@ pub(crate) fn input_closure_findings(n: &Registrations) -> Vec<Finding> {
         n.config["input_closure"]["scope"] == "selected-tests",
     ) {
         for (identity, view) in &nodes {
-            if !view.kind.external_input() {
-                continue;
-            }
-            if !bound_inputs.contains(identity) {
+            if unbound_input(view.kind.external_input(), || {
+                bound_inputs.contains(identity)
+            }) {
                 issue(
                     "E_INPUT_UNDECLARED",
                     format!("declared-complete input closure omits external input node {identity}"),
@@ -2294,12 +2580,15 @@ fn references(
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 14c9179213162f7bb29430292da1be494d187dfba2a175ddcd8b80273d0bae7b Index the ID strings of the supplied JSON tool rows for reference lookups.
+// verus-boundary 1e87c8c7a0066d4a9f55af42624025e33401e916e5c8a540f6ddfd61bea4b63c Supply JSON tool IDs and BTreeSet insertion to index_rows for tool lookups.
 fn strings_ids(v: &Value) -> BTreeSet<String> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v["id"].as_str())
-        .map(str::to_owned)
-        .collect()
+    index_rows(
+        v.as_array(),
+        BTreeSet::new(),
+        |row| row["id"].as_str(),
+        |mut set, name, _| {
+            set.insert(name.to_owned());
+            set
+        },
+    )
 }
