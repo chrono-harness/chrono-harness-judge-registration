@@ -5643,6 +5643,114 @@ fn migration_documents() -> (support::Values, support::Values) {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn migration_validator_defers_only_its_dependencies() {
+    use chrono_judge_registration::downstream_validator;
+    let mut docs = support::values();
+    let registration = support::load(&docs);
+    assert!(!downstream_validator(&registration, "filemap"));
+    docs.get_mut(support::JUDGES).unwrap()["migration_validator"] = json!("filemap");
+    let filemap = support::load(&docs);
+    assert!(downstream_validator(&filemap, "registration"));
+    assert!(!downstream_validator(&filemap, "filemap"));
+    assert!(!downstream_validator(&filemap, "absent"));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn retained_conversion_replays_nonempty_unit_and_rejects_first_bad_receipt() {
+    use chrono_judge_registration::{views, wire};
+
+    let mut host = Host::new();
+    let (raw, mut docs) = migration_documents();
+    for (path, value) in &raw {
+        write(host.root(), path, value);
+    }
+    host.base = commit(host.root());
+    let path = ".chrono-harness/state/one.json";
+    let manifest = ".chrono-harness/state/manifest.json";
+    let cfg = docs.get_mut(support::CONFIG).unwrap();
+    cfg["environment"]["inherit"] = json!([]);
+    cfg["environment"]["inputs"] =
+        json!([{"id":"shell","location":"/bin/sh","presence":"present"}]);
+    cfg["execution_units"] = json!({
+        "units":{"one":{"tests":[],"report_path":path}},
+        "shared_operations":{},"collection_limits":{"manifest_bytes":1024,"report_bytes":1048576},
+        "report_path":".chrono-harness/state/collected.json"
+    });
+    for (name, value) in &docs {
+        write(host.root(), name, value);
+    }
+    fs::write(host.root().join("s.sh"), "fixture").unwrap();
+    host.candidate = commit(host.root());
+    let sealed = request_fixture::sealed(&host, host.context(), false);
+    let with_scope = |scope| {
+        let mut request = sealed.clone();
+        request["scope"] = scope;
+        request.as_object_mut().unwrap().remove("request_id");
+        request["request_id"] = json!(wire::digest(&request).unwrap());
+        request
+    };
+    let unit = with_scope(json!({"kind":"unit","unit":"one"}));
+    let collect: wire::Request =
+        serde_json::from_value(with_scope(json!({"kind":"collect","manifest":manifest}))).unwrap();
+    let probe = host.root().join(".chrono-harness/state/migration-probe");
+    fs::write(&probe, "sh 4.2.1\n").unwrap();
+    write(
+        host.root(),
+        ".chrono-harness/state/selector-plan.json",
+        &json!({"mappings":[],"historical":{},"values":raw}),
+    );
+    let (_, _, view) = views(&serde_json::from_value(unit.clone()).unwrap()).unwrap();
+    assert_eq!(view["conversion"]["output"]["values"], json!(raw));
+    assert_eq!(
+        view["conversion"]["process"]["argv"],
+        json!(["/bin/sh", "s.sh"])
+    );
+    fs::remove_file(&probe).unwrap();
+    let replay = |original: &Value, conversion: &Value| {
+        let report = json!({"request":original,"judges":[{"id":"registration",
+            "response":{"request_id":original["request_id"],"outputs":{"registration_view":{"conversion":conversion}}}}]});
+        let bytes = serde_json::to_vec(&report).unwrap();
+        fs::write(host.root().join(path), &bytes).unwrap();
+        write(
+            host.root(),
+            manifest,
+            &json!({"schema":"chrono-full-collection/v1",
+            "reports":[{"unit":"one","path":path,"sha256":wire::sha256(&bytes)}]}),
+        );
+        views(&collect).map(|(_, _, selected)| selected)
+    };
+    let retained = &view["conversion"];
+    let selected = replay(&unit, retained).unwrap();
+    assert_eq!(selected["conversion"], *retained);
+    assert_eq!(selected["base"], view["base"]);
+    let mut broken = retained.clone();
+    broken["tool"]["version"]["stdout_sha256"] = json!("0".repeat(64));
+    broken["process"]["stdout_sha256"] = json!("1".repeat(64));
+    let wrong_unit = with_scope(json!({"kind":"unit","unit":"other"}));
+    assert_eq!(
+        replay(&wrong_unit, &broken).unwrap_err(),
+        "E_COLLECTION_INPUT: original conversion bootstrap binding"
+    );
+    assert_eq!(
+        replay(&unit, &broken).unwrap_err(),
+        r#"fixture process stdout mismatch ["/bin/sh","--version"]"#
+    );
+    broken["tool"] = retained["tool"].clone();
+    assert_eq!(
+        replay(&unit, &broken).unwrap_err(),
+        r#"fixture process stdout mismatch ["/bin/sh","s.sh"]"#
+    );
+    broken["process"] = retained["process"].clone();
+    broken["input_digest"] = json!("f".repeat(64));
+    assert_eq!(
+        replay(&unit, &broken).unwrap_err(),
+        "E_MIGRATION: retained conversion differs from declared original contract"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn collected_conversion_stops_at_the_first_invalid_original() {
     use chrono_judge_registration::{views, wire};
 
