@@ -25,6 +25,32 @@ fn rule_records<T>(state: Option<&str>, rules: Option<T>) -> (out: std::result::
     rules.ok_or("missing rules")
 }
 
+fn check_registries<J, P, F, W>(judges: J, projects: P, filemap: F, workflow: W)
+    -> (out: std::result::Result<(), String>)
+    where J: FnOnce() -> std::result::Result<(), String>, P: FnOnce() -> std::result::Result<(), String>,
+          F: FnOnce() -> std::result::Result<(), String>, W: FnOnce() -> std::result::Result<(), String>,
+    requires judges.requires(()), projects.requires(()), filemap.requires(()), workflow.requires(()),
+    ensures (out.is_err() && judges.ensures((), out)) ||
+        (judges.ensures((), Ok(())) && (
+            (out.is_err() && projects.ensures((), out)) ||
+            (projects.ensures((), Ok(())) && (
+                (out.is_err() && filemap.ensures((), out)) ||
+                (filemap.ensures((), Ok(())) && workflow.ensures((), out)))))),
+{
+    judges()?;
+    projects()?;
+    filemap()?;
+    workflow()
+}
+
+fn judge_error<T, F: FnOnce() -> T, G: FnOnce() -> T>(current: bool, located: F, plain: G)
+    -> (out: T)
+    requires located.requires(()), plain.requires(()),
+    ensures if current { located.ensures((), out) } else { plain.ensures((), out) },
+{
+    if current { located() } else { plain() }
+}
+
 fn retirement_match(kind: Option<&str>, id: Option<&str>, expected: &str, key: &str) -> (same: bool)
     ensures same == ((kind matches Some(k) && k@ == expected@) && (id matches Some(i) && i@ == key@)),
 { kind == Some(expected) && id == Some(key) }
@@ -425,6 +451,23 @@ fn standalone_profile<'a>(profile: Option<&'a str>, embedded: bool, standalone: 
 }
 
 // Keep system alias errors ahead of Xcode admission and SDK parsing.
+fn check_alias<T, F: FnOnce(T) -> std::result::Result<(), String>>(alias: Option<T>, parse: F)
+    -> (out: std::result::Result<(), String>)
+    requires forall|a: T| #[trigger] parse.requires((a,)),
+    ensures match alias { Some(a) => parse.ensures((a,), out), None => out == Ok(()) },
+{
+    match alias { Some(a) => parse(a), None => Ok(()) }
+}
+
+fn admit_retirement<F: FnOnce() -> String>(duplicate: Option<usize>, conflict: F)
+    -> (out: std::result::Result<(), String>)
+    requires conflict.requires(()),
+    ensures if duplicate.is_some() { out matches Err(e) && conflict.ensures((), e) }
+            else { out == Ok(()) },
+{
+    if duplicate.is_some() { Err(conflict()) } else { Ok(()) }
+}
+
 fn platform_input<S, D, X>(system: S, xcode: bool, platform: Option<&str>, invalid: X, sdk: D)
     -> (out: std::result::Result<(), String>)
     where S: FnOnce() -> std::result::Result<(), String>, X: FnOnce() -> String,
@@ -2100,7 +2143,7 @@ impl Registrations {
         })
     }
 
-    // verus-boundary 4940639790de09ccd1817b232058647f7f01921d61d2d6c4bf392effc753060e Load registry documents, supply system and SDK alias readers to platform_input and apply standalone_profile, read_reservations, effective_config and retirement_match before ordered schema checks.
+    // verus-boundary f82787aee78bf552c5f0e2b43abf193816b835a60ed5d7cd5188cb823b0bc92f Read platform alias fields, retirement rows and registries, update native maps and call schema validators through check_alias, platform_input, admit_retirement and check_registries.
     pub(crate) fn load_selected(
         v: &BTreeMap<String, Value>,
         config_path: &str,
@@ -2121,11 +2164,11 @@ impl Registrations {
         for input in config["environment"]["inputs"].as_array().unwrap() {
             platform_input(
                 || {
-                    if let Some(alias) = input.get("system_alias") {
+                    check_alias(input.get("system_alias"), |alias| {
                         crate::system_alias::SystemAlias::parse(alias, platform)
-                            .map_err(|e| format!("config: {}: {e}", input["location"]))?;
-                    }
-                    Ok(())
+                            .map(|_| ())
+                            .map_err(|e| format!("config: {}: {e}", input["location"]))
+                    })
                 },
                 input.get("xcrun_tool").is_some(),
                 platform,
@@ -2136,12 +2179,12 @@ impl Registrations {
                     )
                 },
                 || {
-                    if let Some(alias) = input.get("sdk_alias") {
+                    check_alias(input.get("sdk_alias"), |alias| {
                         crate::sdk_alias::SdkAlias::parse(alias)?
                             .bind_platform(platform)
-                            .map_err(|e| format!("config: {}: {e}", input["location"]))?;
-                    }
-                    Ok(())
+                            .map(|_| ())
+                            .map_err(|e| format!("config: {}: {e}", input["location"]))
+                    })
                 },
             )?;
         }
@@ -2190,14 +2233,12 @@ impl Registrations {
                 .as_array_mut()
                 .ok_or("workflow retirements must be an array")?;
             for ((kind, id), (_, row)) in &view.fragment_retirements {
-                if rows
-                    .iter()
-                    .any(|r| retirement_match(r["kind"].as_str(), r["id"].as_str(), kind, id))
-                {
-                    return Err(format!(
-                        "duplicate workflow and fragment retirement {kind}:{id}"
-                    ));
-                }
+                let duplicate = crate::inputs::first_match(rows, |r| {
+                    retirement_match(r["kind"].as_str(), r["id"].as_str(), kind, id)
+                });
+                admit_retirement(duplicate, || {
+                    format!("duplicate workflow and fragment retirement {kind}:{id}")
+                })?;
                 rows.push(row.clone());
             }
         }
@@ -2220,24 +2261,20 @@ impl Registrations {
             historical: BTreeMap::new(),
             original_schemas: Self::schemas_selected(v, config_path, selection)?,
         };
-        for (name, v, check) in [
-            (
-                "judges",
-                &s.judges,
-                schema::judges as fn(&Value) -> Result<()>,
-            ),
-            ("projects", &s.projects, schema::projects),
-            ("filemap", &s.filemap, schema::filemap),
-            ("workflow", &s.workflow, schema::workflow),
-        ] {
-            check(v).map_err(|e| {
-                if name == "judges" && config["schema_version"] == 5 {
-                    format!("{name}: {}: {e}", config["registries"][name])
-                } else {
-                    format!("{name}: {e}")
-                }
-            })?;
-        }
+        check_registries(
+            || {
+                schema::judges(&s.judges).map_err(|e| {
+                    judge_error(
+                        config["schema_version"] == 5,
+                        || format!("judges: {}: {e}", config["registries"]["judges"]),
+                        || format!("judges: {e}"),
+                    )
+                })
+            },
+            || schema::projects(&s.projects).map_err(|e| format!("projects: {e}")),
+            || schema::filemap(&s.filemap).map_err(|e| format!("filemap: {e}")),
+            || schema::workflow(&s.workflow).map_err(|e| format!("workflow: {e}")),
+        )?;
         s.require_versions(true)?;
         schema::version_consumers(s.config(), s.projects())?;
         s.filemap = crate::select_filemap(&s.filemap, Some(&s.effective_path))?;

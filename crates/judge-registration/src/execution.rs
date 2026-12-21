@@ -81,6 +81,73 @@ fn claim_changed(left: Option<(&[String], &[String])>, right: Option<(&[String],
     }
 }
 
+// Traverse both registries before native key deduplication. A global
+// policy change selects every test without reading individual claims.
+fn changed_keys<'a, F: Fn(&String) -> bool>(keys: &[&'a String], differs: &F)
+    -> (out: Vec<&'a String>)
+    requires forall|k: &String| #[trigger] differs.requires((k,)),
+    ensures
+        forall|i: int| 0 <= i < keys.len() ==> (out@.contains(#[trigger] keys@[i])
+            || differs.ensures((keys@[i],), false)),
+        forall|j: int| 0 <= j < out.len() ==> (keys@.contains(#[trigger] out@[j])
+            && differs.ensures((out@[j],), true)),
+{
+    let mut names = Vec::new();
+    for i in 0..keys.len()
+        invariant
+            forall|k: &String| #[trigger] differs.requires((k,)),
+            forall|k: int| 0 <= k < i ==> (names@.contains(#[trigger] keys@[k])
+                || differs.ensures((keys@[k],), false)),
+            forall|j: int| 0 <= j < names.len() ==> (keys@.contains(#[trigger] names@[j])
+                && differs.ensures((names@[j],), true)),
+    {
+        let key = keys[i];
+        if differs(key) {
+            assert(keys@.contains(key));
+            let ghost previous = names@;
+            names.push(key);
+            assert forall|k: int| 0 <= k <= i implies names@.contains(#[trigger] keys@[k])
+                || differs.ensures((keys@[k],), false) by {
+                if k == i {
+                    assert(names@[previous.len() as int] == keys@[k]);
+                } else if previous.contains(keys@[k]) {
+                    let j = choose|j: int| 0 <= j < previous.len() && previous[j] == keys@[k];
+                    assert(names@[j] == keys@[k]);
+                }
+            }
+        }
+    }
+    names
+}
+
+fn schedule_changes<'a, F: Fn(&String) -> bool, B, A>(all: bool, before: B, after: A, differs: F)
+    -> (out: Option<Vec<&'a String>>)
+    where B: FnOnce() -> Vec<&'a String>, A: FnOnce() -> Vec<&'a String>,
+    requires before.requires(()), after.requires(()),
+        forall|k: &String| #[trigger] differs.requires((k,)),
+    ensures if all { out matches Some(v) && v.len() == 0 } else {
+        exists|left: Vec<&String>, right: Vec<&String>| #[trigger] before.ensures((), left)
+            && #[trigger] after.ensures((), right) && ({
+                let keys = left@ + right@;
+                match out {
+                    None => forall|i: int| 0 <= i < keys.len() ==> differs.ensures((#[trigger] keys[i],), false),
+                    Some(names) => names.len() > 0
+                        && (forall|i: int| 0 <= i < keys.len() ==> (names@.contains(#[trigger] keys[i])
+                            || differs.ensures((keys[i],), false)))
+                        && (forall|j: int| 0 <= j < names.len() ==> (keys.contains(#[trigger] names@[j])
+                            && differs.ensures((names@[j],), true))),
+                }
+            })
+    },
+{
+    if all { return Some(Vec::new()); }
+    let mut keys = before();
+    let mut next = after();
+    keys.append(&mut next);
+    let names = changed_keys(&keys, &differs);
+    if names.is_empty() { None } else { Some(names) }
+}
+
 fn select_test<P: ClaimConflicts, F: Fn(usize) -> bool>(
     global: bool, operations: &[String], changed: &[&String], before: &P, after: &P, contains: F,
 ) -> (selected: bool)
@@ -391,6 +458,23 @@ pub fn checked_versions(files: Option<u64>, projects: Option<u64>)
     } else {
         Err("unsupported registry version")
     }
+}
+
+fn check_startup<T, P, S>(files: Option<u64>, scheduled: bool, plans: P, declaration: Option<T>, syntax: S)
+    -> (out: Result<(), String>)
+    where P: FnOnce() -> Result<(), String>, S: FnOnce(T) -> Result<(), String>,
+    requires plans.requires(()), forall|d: T| #[trigger] syntax.requires((d,)),
+    ensures if files == Some(2) && !scheduled {
+        (out.is_err() && plans.ensures((), out)) ||
+        (plans.ensures((), Ok(())) && match declaration {
+            Some(d) => syntax.ensures((d,), out), None => out == Ok(()),
+        })
+    } else { match declaration {
+        Some(d) => syntax.ensures((d,), out), None => out == Ok(()),
+    } },
+{
+    if needs_plans(files, scheduled) { plans()?; }
+    match declaration { Some(d) => syntax(d), None => Ok(()) }
 }
 
 pub fn needs_plans(files: Option<u64>, scheduled: bool) -> (needed: bool)
@@ -957,7 +1041,7 @@ pub fn scoped_startup(input: impl std::io::Read) -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 152f2427c7463584ced129dc445c80545393203ce714ca26619e69c1127e3d4a Read the bounded JSON request and serialize bindings or deferred startup declarations through startup_projection after plan and syntax validation.
+// verus-boundary df9e5205abd4d27150130989280c4a90e772ecefee9613ca91d850d3ccee00a4 Decode wire fields and supply plan and declaration validators to check_startup before serializing startup_projection.
 fn scoped_endpoint(input: impl std::io::Read, startup: bool) -> Result<Value, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -980,15 +1064,13 @@ fn scoped_endpoint(input: impl std::io::Read, startup: bool) -> Result<Value, St
     checked_versions(version, projects["schema_version"].as_u64())?;
     let bindings = scoped_bindings(&projects)?;
     // Scheduling validates its participating plans against the operation and artifact registrations.
-    if needs_plans(
+    check_startup(
         version,
         scheduling(&filemap, &projects, &artifacts)?.is_some(),
-    ) {
-        plans(&filemap)?;
-    }
-    if let Some(declaration) = filemap.get("reference_syntax") {
-        crate::validate_reference_syntax(declaration)?;
-    }
+        || plans(&filemap).map(|_| ()),
+        filemap.get("reference_syntax"),
+        crate::validate_reference_syntax,
+    )?;
     startup_projection(
         bindings,
         startup,
@@ -1210,7 +1292,7 @@ impl ClaimConflicts for Option<&Scheduling> {
 
 /// Select tests whose admitted scheduling declarations differ across fixed endpoints.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4e2362fc83767dea58c76c4f99fc36ff932ec052813a6098bd6a4b9736f46255 Read both JSON endpoints and index global_changed and claim_changed results for select_test using native ordered maps and sets.
+// verus-boundary 39c5b1e9083902b1462705e95eecf7f7b94ef3f54b38598354d1e46b0445559a Supply ordered map keys and claim lookups to schedule_changes, deduplicate returned keys and collect select_test results across both native maps.
 pub fn scheduling_tests(input: impl std::io::Read) -> Result<BTreeSet<String>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1233,25 +1315,23 @@ pub fn scheduling_tests(input: impl std::io::Read) -> Result<BTreeSet<String>, S
     let empty = BTreeMap::new();
     let old_claims = before.map(|p| &p.claims).unwrap_or(&empty);
     let new_claims = after.map(|p| &p.claims).unwrap_or(&empty);
-    let changed: BTreeSet<_> = if all {
-        BTreeSet::new()
-    } else {
-        old_claims
-            .keys()
-            .chain(new_claims.keys())
-            .filter(|op| {
-                claim_changed(
-                    old_claims
-                        .get(*op)
-                        .map(|c| (c.resources.as_slice(), c.outputs.as_slice())),
-                    new_claims
-                        .get(*op)
-                        .map(|c| (c.resources.as_slice(), c.outputs.as_slice())),
-                )
-            })
-            .collect()
-    };
-    if all || !changed.is_empty() {
+    let changes = schedule_changes(
+        all,
+        || old_claims.keys().collect(),
+        || new_claims.keys().collect(),
+        |op| {
+            claim_changed(
+                old_claims
+                    .get(op)
+                    .map(|c| (c.resources.as_slice(), c.outputs.as_slice())),
+                new_claims
+                    .get(op)
+                    .map(|c| (c.resources.as_slice(), c.outputs.as_slice())),
+            )
+        },
+    );
+    if let Some(keys) = changes {
+        let changed: BTreeSet<_> = keys.into_iter().collect();
         let names: Vec<_> = changed.iter().copied().collect();
         for (test, operations) in old.operations.iter().chain(&new.operations) {
             if select_test(all, operations, &names, &before, &after, |i| {
