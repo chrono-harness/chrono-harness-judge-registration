@@ -2036,6 +2036,60 @@ fn inventory_rejects_decoded_values_that_do_not_match_the_original_bytes() {
     );
 }
 #[test]
+fn fixed_snapshots_precede_context_and_publication() {
+    let h = Host::new();
+    let req = request_fixture::sealed(&h, h.context(), false);
+    let base = Path::new(req["base"]["root"].as_str().unwrap()).join(support::CONFIG);
+    let candidate = h.root().join(support::CONFIG);
+    let context = Path::new(req["context"]["path"].as_str().unwrap());
+    let originals = [&base, &candidate].map(|p| fs::read(p).unwrap());
+    fs::write(&base, b"{}").unwrap();
+    fs::write(&candidate, b"{}").unwrap();
+    fs::write(context, b"{}").unwrap();
+    let reject = |code: &str, message: &str| {
+        let (exit, report) = request_fixture::invoke_request(&h, &req);
+        assert_eq!(exit, 2, "{report:#}");
+        let findings = report["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{report:#}");
+        assert_eq!(findings[0]["code"], code);
+        assert_eq!(findings[0]["message"], message);
+        assert!(report["outputs"].get("registration_view").is_none());
+    };
+    reject("E_IDENTITY", "base snapshot differs from fixed Git data");
+    fs::write(&base, &originals[0]).unwrap();
+    reject(
+        "E_CONFIG_MISMATCH",
+        &format!(
+            "checkout registry differs from candidate: {}",
+            support::CONFIG
+        ),
+    );
+    fs::write(&candidate, &originals[1]).unwrap();
+    reject("E_CONTEXT_MISMATCH", "context digest mismatch");
+
+    let mut local = h.context();
+    local["integration_evidence"] = json!("bad");
+    local["observed_at"] = Value::Null;
+    local["branch_started_at"] = json!("2026-01-01T00:00:00+01:00");
+    for (key, expected) in [
+        ("branch_started_at", "context time must be UTC RFC3339"),
+        ("observed_at", "expected nonempty string"),
+        (
+            "integration_evidence",
+            "invalid integration evidence digest",
+        ),
+    ] {
+        let (exit, report) = h.run_context(local.clone());
+        assert_eq!(exit, 2, "{report:#}");
+        assert_eq!(report["findings"][0]["message"], expected, "{report:#}");
+        local[key] = h.context()[key].clone();
+    }
+    let (exit, report) = h.run_context(local);
+    assert_eq!(exit, 0, "{report:#}");
+    assert!(report["outputs"]["registration_view"].is_object());
+}
+
+#[test]
 fn context_and_config_identity_mismatch() {
     let h = Host::new();
     let mut c = h.context();
