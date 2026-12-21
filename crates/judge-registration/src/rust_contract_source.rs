@@ -206,7 +206,7 @@ fn verus_child(invocation: bool, name: &str, kind: &str) -> (yes: bool)
 
 enum TokenAction { Ignore, Emit, Descend }
 
-fn token_action(kind: &str, children: usize, literal: bool) -> (out: TokenAction)
+fn token_action(kind: &str, children: u32, literal: bool) -> (out: TokenAction)
     ensures out == if kind@ == "line_comment"@ || kind@ == "block_comment"@ { TokenAction::Ignore }
         else if children == 0 || literal { TokenAction::Emit } else { TokenAction::Descend },
 {
