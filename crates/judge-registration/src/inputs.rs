@@ -521,23 +521,26 @@ struct CaptureEndpoint {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 0268f7eb1480727981509e57fefddd28843d0759e3cfe25cb0c52c6c1186e98c Read tools through first_match and remove omit_baseline_installation results from the native required set.
+// verus-boundary 697c1e4a92f909ce628f1a03d82c50c4615656611145f5c3282b45cf11f4a9d4 Resolve tool and sysroot compiler paths with first_match and remove omit_baseline_installation results from the native required set.
 fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<String>) {
     let cfg = r.config();
     for input in cfg["environment"]["inputs"].as_array().unwrap() {
         let location = input["location"].as_str().unwrap();
+        let tools = cfg["tools"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let compiler = input
+            .get("relative_to_sysroot")
+            .and_then(|selector| first_match(tools, |tool| tool["id"] == selector["tool"]))
+            .and_then(|index| tools[index]["program"].as_str());
         if omit_baseline_installation(
             input["presence"] == "present",
             Path::new(location).parent() == Some(Path::new(".chrono-harness/bin")),
-            first_match(
-                cfg["tools"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-                |tool| tool["program"] == location,
-            )
-            .is_some(),
+            first_match(tools, |tool| tool["program"] == location).is_some(),
             input.get("relative_to_tool").is_some(),
+            compiler.and_then(|path| Path::new(path).parent())
+                == Some(Path::new(".chrono-harness/bin")),
         ) {
             required.remove(input["id"].as_str().unwrap());
         }

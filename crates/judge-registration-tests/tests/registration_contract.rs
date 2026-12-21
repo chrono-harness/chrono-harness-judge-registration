@@ -4944,6 +4944,17 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         missing_environment.contains("requires inherited_environment"),
         "{missing_environment}"
     );
+    let mut base = request.clone();
+    base["baseline"] = json!(true);
+    base["endpoint"] =
+        json!({"base":"a".repeat(40),"candidate":"b".repeat(40),"commit":"a".repeat(40)});
+    assert_eq!(collect(&base).unwrap()["required"], json!([]));
+    base["documents"][support::CONFIG]["tools"][0]["program"] = json!("verus");
+    let error = collect(&base).unwrap_err();
+    assert!(
+        error.contains("requires a registered host-local tool"),
+        "{error}"
+    );
     let receipt = |kind: &str, stdout: &str, exit: i32, failure: Value, stderr: &str| {
         fs::write(state.join(format!("{kind}-receipt.json")), json!({
             "exit_code":exit,"failure":failure,"executable":install.join("verus"),"sha256":sha256(b"verus"),
