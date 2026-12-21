@@ -193,6 +193,7 @@ struct Sysroots<'a>(BTreeMap<(&'a str, &'a str, &'a str), PathBuf>);
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Sysroots<'a> {
+    // verus-boundary f39629d233c418a04804f4ae64a7749b3bc6a7fa7de5a49b66256b4ddb650966 Cache native compiler paths and pass observed file identities and registered pins to sysroot_member.
     fn member(
         &mut self,
         root: &Path,
@@ -215,10 +216,12 @@ impl<'a> Sysroots<'a> {
             let member = checked_path(sysroot, location)?;
             let identity = observe_file(&member)?
                 .ok_or_else(|| format!("missing sysroot member: {}", member.display()))?;
-            if registry.config()["schema_version"] != 5
-                && (input["sha256"].as_str() != Some(&identity.0)
-                    || input["length"].as_u64() != Some(identity.1))
-            {
+            if !sysroot_member(
+                registry.config()["schema_version"] == 5,
+                input["sha256"].as_str(),
+                input["length"].as_u64(),
+                &identity,
+            ) {
                 return Err(format!(
                     "sysroot member digest or length differs: {}",
                     member.display()
@@ -231,6 +234,7 @@ impl<'a> Sysroots<'a> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 212ca4b2e0c44e90113c0eb2a7df05332399874d01d0daa2f29478292c37a440 Read installed paths, Rustup environment and runner results for compiler_target, release checks, selected_toolchain, compiler_paths and backend_unchanged.
 fn compiler_sysroot(
     root: &Path,
     registry: &Registrations,
@@ -239,31 +243,28 @@ fn compiler_sysroot(
     target: &str,
     origin: SysrootOrigin<'_>,
 ) -> Result<PathBuf, String> {
-    let (platform, native_target) = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => ("macos-aarch64", "aarch64-apple-darwin"),
-        ("linux", "x86_64") => ("linux-x86_64", "x86_64-unknown-linux-gnu"),
-        _ => return Err("unsupported native Rust platform".into()),
-    };
-    if target != native_target
-        || registry
+    let (platform, native_target) = native_platform(std::env::consts::OS, std::env::consts::ARCH)?;
+    let current = registry.config()["schema_version"] == 5;
+    compiler_target(
+        target,
+        native_target,
+        registry
             .selection()
             .and_then(|s| s.get("platform"))
-            .is_some_and(|p| p != platform)
-    {
-        return Err(format!(
-            "target {target} differs from native platform {platform} ({native_target})"
-        ));
-    }
-    let current = registry.config()["schema_version"] == 5;
-    if !current
-        && !toolchain
+            .map(|p| p == platform),
+        current,
+        toolchain
             .strip_suffix(target)
-            .is_some_and(|prefix| prefix.ends_with('-'))
-    {
-        return Err(format!(
-            "toolchain {toolchain} does not identify target {target}"
-        ));
-    }
+            .is_some_and(|prefix| prefix.ends_with('-')),
+    )
+    .map_err(|error| match error {
+        TargetError::Platform => {
+            format!("target {target} differs from native platform {platform} ({native_target})")
+        }
+        TargetError::Toolchain => {
+            format!("toolchain {toolchain} does not identify target {target}")
+        }
+    })?;
     let cfg = registry.config();
     let declaration = cfg["tools"]
         .as_array()
@@ -273,28 +274,40 @@ fn compiler_sysroot(
         .ok_or("missing registered compiler")?;
     let expected_version = declaration["expected_version"].as_str();
     let program = schema::installed_member_program(cfg, tool)?;
-    let native = program == ".chrono-harness/bin/rustc";
-    let compiler = if native { "rustc" } else { "Verus" };
-    if !current && declaration["version_argv"] != json!(["--version"]) {
-        return Err(format!("{compiler} requires a registered --version probe"));
-    }
+    let compiler_name = |native| if native { "rustc" } else { "Verus" };
+    let (native, probe_version) = compiler_policy(
+        program,
+        current,
+        declaration["version_argv"] == json!(["--version"]),
+    )
+    .map_err(|rustc| {
+        format!(
+            "{} requires a registered --version probe",
+            compiler_name(rustc)
+        )
+    })?;
+    let compiler = compiler_name(native);
     let check_toolchain = |version: &str, source: &str| -> Result<(), String> {
         if native {
             let release = toolchain.strip_suffix(&format!("-{target}")).unwrap_or("");
             let mut fields = version.split_ascii_whitespace();
-            if fields.next() != Some("rustc") || fields.next() != Some(release) {
+            if !rustc_release(fields.next(), fields.next(), release) {
                 return Err(format!("{source} rustc version differs from {toolchain}"));
             }
         } else {
             let platform_line = format!("  Platform: {}", platform.replace('-', "_"));
             let toolchain_line = format!("  Toolchain: {toolchain}");
-            if !version.lines().any(|line| line == platform_line)
-                || !version.lines().any(|line| {
-                    line.strip_suffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
-                        .unwrap_or(line)
-                        == toolchain_line
+            let fields: Vec<_> = version
+                .lines()
+                .map(|line| {
+                    (
+                        line,
+                        line.strip_suffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
+                            .unwrap_or(line),
+                    )
                 })
-            {
+                .collect();
+            if !verus_release(&fields, &platform_line, &toolchain_line) {
                 return Err(format!(
                     "{source} Verus platform or toolchain differs: {platform}, {toolchain}"
                 ));
@@ -334,10 +347,11 @@ fn compiler_sysroot(
     let environment = match origin {
         SysrootOrigin::Compiler(environment) => environment,
         SysrootOrigin::Release(directory) => {
-            if current {
-                return Ok(directory.to_owned());
-            }
-            return checked_path(directory, toolchain);
+            return release_sysroot(
+                current,
+                || directory.to_owned(),
+                || checked_path(directory, toolchain),
+            );
         }
     };
     let rustup_home = environment
@@ -349,15 +363,14 @@ fn compiler_sysroot(
                 .map(|home| Path::new(home).join(".rustup"))
         })
         .ok_or("Rust sysroot requires the declared RUSTUP_HOME or HOME")?;
-    if !rustup_home.is_absolute() || !environment.contains_key("PATH") {
-        return Err("Rust sysroot requires an absolute Rustup home and declared PATH".into());
-    }
+    probe_environment(rustup_home.is_absolute(), environment.contains_key("PATH"))?;
     let home_relative = rustup_home
         .to_str()
         .and_then(|home| home.strip_prefix('/'))
         .ok_or("Rustup home must be UTF-8 and absolute")?;
     let toolchains = checked_path(Path::new("/"), &format!("{home_relative}/toolchains"))?;
     let (timeout, limit) = schema::protocol_limits(&cfg["protocol"])?;
+    let (timeout, limit) = probe_limits(timeout, limit);
     let probe = |args: &[&str]| -> Result<String, String> {
         let args = args
             .iter()
@@ -368,71 +381,71 @@ fn compiler_sysroot(
             launcher.to_str().ok_or("compiler path is not UTF-8")?,
             &args,
             environment,
-            timeout.min(30),
-            limit.min(16384) as usize,
+            timeout,
+            limit,
             &digest,
             &[],
         )?;
-        if record.exit_code != 0 || record.failure.is_some() {
-            return Err(format!(
+        probe_status(record.exit_code, record.failure.is_some(), || {
+            format!(
                 "{compiler} {args:?} exited {} ({:?}): {}",
                 record.exit_code, record.failure, record.stderr
-            ));
-        }
+            )
+        })?;
         String::from_utf8(record.stdout_bytes).map_err(|e| e.to_string())
     };
-    if !current {
+    if probe_version {
         let version = probe(&["--version"])?;
-        if let Some(expected) = expected_version {
-            if version.trim_end() != expected {
-                return Err(format!(
-                    "{compiler} version differs: {}",
-                    version.trim_end()
-                ));
-            }
-        } else {
-            check_toolchain(version.trim_end(), "observed")?;
-        }
+        let version = version.trim_end();
+        observed_release(
+            version,
+            expected_version,
+            || check_toolchain(version, "observed"),
+            || format!("{compiler} version differs: {version}"),
+        )?;
     }
     let observation = probe(&["--print", "sysroot", "--print", "target-libdir"])?;
     let lines: Vec<_> = observation.lines().collect();
-    let selected = if current {
-        let path = Path::new(lines.first().ok_or("missing sysroot")?);
-        if path.parent() != Some(toolchains.as_path()) {
-            return Err("sysroot outside toolchains directory".into());
-        }
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("invalid sysroot member")?
-    } else {
-        toolchain
-    };
+    let selected = selected_toolchain(
+        current,
+        toolchain,
+        lines.first().map(|line| {
+            let path = Path::new(line);
+            (
+                path.parent() == Some(toolchains.as_path()),
+                path.file_name().and_then(|s| s.to_str()),
+            )
+        }),
+    )?;
     let sysroot = checked_path(&toolchains, selected)?;
-    if native && launcher != checked_path(&sysroot, "bin/rustc")? {
-        return Err(format!(
-            "rustc launcher differs from the selected toolchain {selected}"
-        ));
-    }
+    check_launcher(
+        native,
+        || Ok(launcher == checked_path(&sysroot, "bin/rustc")?),
+        || format!("rustc launcher differs from the selected toolchain {selected}"),
+    )?;
     let target_libdir = checked_path(&sysroot, &format!("lib/rustlib/{target}/lib"))?;
     let matches = |sys: &str, lib: &str| {
         Path::new(sys).as_os_str() == sysroot.as_os_str()
             && Path::new(lib).as_os_str() == target_libdir.as_os_str()
     };
     // The published Verus driver prints this pair once per compiler phase.
-    if !match lines.as_slice() {
-        [sys, lib] => matches(sys, lib),
-        [sys, lib, sys_again, lib_again] if !native => {
-            matches(sys, lib) && matches(sys_again, lib_again)
-        }
-        _ => false,
-    } {
+    if !compiler_paths(
+        native,
+        lines.len(),
+        lines
+            .first()
+            .zip(lines.get(1))
+            .is_some_and(|(sys, lib)| matches(sys, lib)),
+        lines
+            .get(2)
+            .zip(lines.get(3))
+            .is_some_and(|(sys, lib)| matches(sys, lib)),
+    ) {
         return Err(format!(
             "{compiler} reported a different sysroot or target-libdir: {observation:?}"
         ));
     }
-    if check_backend()? != backend_before {
-        return Err("Verus backend changed during observation".into());
-    }
+    backend_unchanged(&backend_before, &check_backend()?)?;
     Ok(sysroot)
 }
 
@@ -465,12 +478,14 @@ pub fn input_profile(input: impl std::io::Read) -> Result<Value, String> {
 
 /// Project the registration-owned part of a capture from the caller's fixed documents.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f0b7f17131cda588b4eb1319d8d7cffe5ac6780b6ac669331db6e94a6b436108 Read the process working directory for the capture_plan_at decoder.
 pub fn capture_plan(input: impl std::io::Read) -> Result<Value, String> {
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
     capture_plan_at(input, &root)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bb95502a1b5b7de06936dfade94c8eaaf699405f96906efbeb64d4b3807bef4b Decode the strict JSON request and call resolve_capture without a release directory.
 pub fn capture_plan_at(input: impl std::io::Read, root: &Path) -> Result<Value, String> {
     resolve_capture(
         serde_json::from_reader(input).map_err(|e| e.to_string())?,
@@ -543,6 +558,7 @@ pub fn baseline_capture_plan_at(input: impl std::io::Read, root: &Path) -> Resul
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e51547b0fa32e7abb3a07372dbe768a92241405678336ba27e7dc57044a56762 Project ordered registration sets, platform selectors and environment into capture_set and capture_source and serialize observed paths and aliases.
 fn resolve_capture(
     query: CaptureQuery,
     root: &Path,
@@ -550,19 +566,18 @@ fn resolve_capture(
 ) -> Result<Value, String> {
     let endpoint = Registrations::load(&query.documents, &query.config)?;
     let scope = query.unit.map(|unit| crate::wire::Scope::Unit { unit });
-    let mut required = match query.required {
-        Some(requested) => {
-            if scope.is_some() {
-                return Err("E_CAPTURE_PLAN: unit and required are mutually exclusive".into());
-            }
+    let mut required = capture_set(
+        query.required,
+        scope.is_some(),
+        || required_files(&endpoint, scope.as_ref()),
+        |requested| {
             let declared = required_files(&endpoint, None)?;
             if let Some(unknown) = requested.difference(&declared).next() {
                 return Err(format!("E_CAPTURE_PLAN: unknown endpoint input {unknown}"));
             }
-            requested
-        }
-        None => required_files(&endpoint, scope.as_ref())?,
-    };
+            Ok(())
+        },
+    )?;
     let ids = query.endpoint.as_ref().map(|id| {
         (
             id.base.as_str(),
@@ -589,53 +604,65 @@ fn resolve_capture(
             let sysroot = declaration.get("relative_to_sysroot").is_some();
             let sdk_alias = declaration.get("sdk_alias").is_some();
             let xcrun_tool = declaration.get("xcrun_tool").is_some();
-            if ((sysroot && release_toolchains.is_none()) || sdk_alias || xcrun_tool)
-                && effective.is_none()
-            {
-                if !query.inherited_environment.is_object() {
-                    let code = if sysroot {
-                        "E_INPUT_SYSROOT"
-                    } else {
-                        "E_INPUT_SDK"
-                    };
-                    return Err(format!(
-                        "{code}: {}: capture requires inherited_environment",
-                        declaration["location"]
-                    ));
-                }
+            let (source, load) = capture_source(
+                sysroot,
+                sdk_alias,
+                xcrun_tool,
+                declaration.get("system_alias"),
+                release_toolchains.is_some(),
+                effective.is_some(),
+                query.inherited_environment.is_object(),
+            )
+            .map_err(|code| {
+                format!(
+                    "{code}: {}: capture requires inherited_environment",
+                    declaration["location"]
+                )
+            })?;
+            if load {
                 effective = Some(environment(
                     endpoint.config(),
                     &query.inherited_environment,
                 )?);
             }
-            if sysroot {
-                let origin = match release_toolchains {
-                    Some(directory) => SysrootOrigin::Release(directory),
-                    None => SysrootOrigin::Compiler(effective.as_ref().unwrap()),
-                };
-                let (path, _) = sysroots.member(root, &endpoint, declaration, origin)?;
-                installed_paths.insert(id, path);
-            } else if xcrun_tool {
-                let (path, _) = crate::sdk_alias::selected_tool(
-                    root,
-                    endpoint.config(),
-                    declaration,
-                    effective.as_ref().unwrap(),
-                )?;
-                installed_paths.insert(id, path);
-            } else if let Some(alias) = declaration.get("system_alias") {
-                let (digest, length) = crate::system_alias::observe(declaration)?;
-                system_aliases.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
-            } else if sdk_alias {
-                let (alias, (digest, length)) = sdk.observe(
-                    root,
-                    endpoint.config(),
-                    declaration,
-                    effective.as_ref().unwrap(),
-                )?;
-                sdk_aliases.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
-            } else if let Some((path, _)) = installed_input(root, endpoint.config(), declaration)? {
-                installed_paths.insert(id, path);
+            match source {
+                CaptureSource::Sysroot => {
+                    let origin = match release_toolchains {
+                        Some(directory) => SysrootOrigin::Release(directory),
+                        None => SysrootOrigin::Compiler(effective.as_ref().unwrap()),
+                    };
+                    let (path, _) = sysroots.member(root, &endpoint, declaration, origin)?;
+                    installed_paths.insert(id, path);
+                }
+                CaptureSource::Xcrun => {
+                    let (path, _) = crate::sdk_alias::selected_tool(
+                        root,
+                        endpoint.config(),
+                        declaration,
+                        effective.as_ref().unwrap(),
+                    )?;
+                    installed_paths.insert(id, path);
+                }
+                CaptureSource::System(alias) => {
+                    let (digest, length) = crate::system_alias::observe(declaration)?;
+                    system_aliases
+                        .insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
+                }
+                CaptureSource::Sdk => {
+                    let (alias, (digest, length)) = sdk.observe(
+                        root,
+                        endpoint.config(),
+                        declaration,
+                        effective.as_ref().unwrap(),
+                    )?;
+                    sdk_aliases.insert(id, json!({"alias":alias,"sha256":digest,"length":length}));
+                }
+                CaptureSource::Installed => {
+                    if let Some((path, _)) = installed_input(root, endpoint.config(), declaration)?
+                    {
+                        installed_paths.insert(id, path);
+                    }
+                }
             }
         }
     }
@@ -673,19 +700,20 @@ mod records;
 pub use records::*;
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d11726c42a74243173bd99b75551b5f1af8438d51cb3192d58c93dca28f20fc0 Supply record keys accepted by retained_key and JSON values to parse_retained with the native byte decoder.
 pub fn retained_shape(value: &Value) -> Result<Retained<'_>, String> {
     // The extension belongs only to a blob. Keep the core representation parser
     // responsible for all other fields and for rejecting it on absent/inline records.
-    let blob = value.get("blob").is_some()
-        && value.get("absent").is_none()
-        && value.get("bytes").is_none();
+    let blob = value.get("blob").is_some();
+    let absent = value.get("absent").is_some();
+    let inline = value.get("bytes").is_some();
     let observed = RetainedObservation {
         object: value.is_object(),
         keys: value
             .as_object()
             .into_iter()
             .flat_map(|map| map.keys().map(String::as_str))
-            .filter(|key| !(blob && matches!(*key, "sdk_alias" | "system_alias")))
+            .filter(|key| retained_key(key, blob, absent, inline))
             .collect(),
         absent: value.get("absent").map(Value::as_bool),
         bytes: value.get("bytes"),
@@ -704,6 +732,7 @@ pub fn retained_shape(value: &Value) -> Result<Retained<'_>, String> {
 
 /// Snapshot format shared by the producer and consumer; endpoint policy is separate.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3e07390e63348db9f5aabf2f86df99f9ef9832c3a9e47a15f9aeadd70ecb5de3 Decode JSON fields for header and selector checks, snapshot_variable, retained parsing and snapshot_origin and invoke the selected platform parser.
 pub fn snapshot_shape(value: &Value) -> Result<(), String> {
     crate::schema::object(
         value,
@@ -776,7 +805,7 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
         .ok_or("E_INPUT_SNAPSHOT: invalid environment")?;
     if environment
         .iter()
-        .any(|(name, v)| name.is_empty() || !(v.is_null() || v.is_string()))
+        .any(|(name, v)| !snapshot_variable(name, v.is_null(), v.is_string()))
     {
         return Err("E_INPUT_SNAPSHOT: environment values must be strings or null".into());
     }
@@ -789,23 +818,22 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
         }
         admit_snapshot_retained(value["schema"].as_str(), &retained_shape(file)?)
             .map_err(str::to_string)?;
-        if let Some(alias) = file.get("system_alias") {
-            if !snapshot_uses_selector(value["schema"].as_str()) || file.get("sdk_alias").is_some()
-            {
-                return Err(
-                    "E_INPUT_SNAPSHOT: system alias evidence requires a single v3 origin".into(),
-                );
+        let platform = value["selection"]["platform"].as_str();
+        match snapshot_origin(
+            value["schema"].as_str(),
+            file.get("system_alias"),
+            file.get("sdk_alias"),
+        )? {
+            Alias::System(alias) => {
+                crate::system_alias::SystemAlias::parse(alias, platform)
+                    .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
             }
-            crate::system_alias::SystemAlias::parse(alias, value["selection"]["platform"].as_str())
-                .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
-        }
-        if let Some(alias) = file.get("sdk_alias") {
-            if !snapshot_uses_selector(value["schema"].as_str()) {
-                return Err("E_INPUT_SNAPSHOT: SDK alias evidence requires v3".into());
+            Alias::Sdk(alias) => {
+                crate::sdk_alias::SdkAlias::observation(alias)
+                    .and_then(|alias| alias.bind_platform(platform))
+                    .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
             }
-            crate::sdk_alias::SdkAlias::observation(alias)
-                .and_then(|alias| alias.bind_platform(value["selection"]["platform"].as_str()))
-                .map_err(|e| format!("E_INPUT_SNAPSHOT: retained input {id}: {e}"))?;
+            Alias::None => (),
         }
     }
     Ok(())
@@ -819,64 +847,56 @@ struct RetainedInputs<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl RetainedInputs<'_> {
+    // verus-boundary 66867bc16f745f8444ada8d2f737a114760166a37d3ba366928c208c0023afbb Pass Stream startup to ensure_reader and borrow the resulting stored session.
     fn session(&mut self) -> Result<&mut crate::runner_session::Stream, String> {
-        if self.session.is_none() {
-            self.session = Some(crate::runner_session::Stream::start(
-                "retained-artifacts-v1",
-                Some(self.root),
-            )?);
-        }
+        ensure_reader(&mut self.session, || {
+            crate::runner_session::Stream::start("retained-artifacts-v1", Some(self.root))
+        })?;
         Ok(self.session.as_mut().unwrap())
     }
 
+    // verus-boundary eb4bc3f44e5a0d2ca143e5da0ecd3497c685000c84e223cbe59f4af6f04652e2 Bind the retain-read and checked-path exchanges and filesystem hash to read_retained.
     fn file(&mut self, path: &str) -> Result<(String, u64), String> {
         let session = self.session()?;
-        session.exchange::<()>(&json!({"operation":"retain-read","path":path}))?;
-        let file: std::path::PathBuf =
-            session.exchange(&json!({"operation":"checked-path","path":path}))?;
-        file_identity(&file)
+        read_retained(
+            session.exchange::<()>(&json!({"operation":"retain-read","path":path})),
+            || session.exchange::<PathBuf>(&json!({"operation":"checked-path","path":path})),
+            |file| file_identity(&file),
+        )
     }
 
+    // verus-boundary 83db76108ed967963e9f6e7967f05e4e60b6686a92c5aca24dad11df7bd61f65 Bind retained_identity and read_blob to byte hashing, local files and imported artifact RPC results.
     fn identity(
         &mut self,
         value: &Value,
         originals: Option<(&Value, Option<&crate::collection::ArtifactTransport>)>,
     ) -> Result<Option<(String, u64)>, String> {
-        match retained_shape(value)? {
-            Retained::Absent => Ok(None),
-            Retained::Bytes(bytes) => Ok(Some((sha256(&bytes), bytes.len() as u64))),
-            Retained::Blob {
-                path,
-                digest,
-                length,
-            } => {
-                let observed = if let Some((artifacts, transport)) = originals {
-                    #[derive(serde::Deserialize)]
-                    struct Identity {
-                        sha256: String,
-                        length: u64,
-                    }
-                    let entry = artifacts
-                        .get(path)
-                        .ok_or_else(|| format!("missing original artifact {path}"))?;
-                    let identity: Identity = self.session()?.exchange(&json!({
+        retained_identity(
+            retained_shape(value)?,
+            originals.is_some(),
+            |bytes| sha256(&bytes),
+            |path| {
+                read_blob(
+                    self,
+                    originals,
+                    |store, (artifacts, transport)| {
+                        #[derive(serde::Deserialize)]
+                        struct Identity {
+                            sha256: String,
+                            length: u64,
+                        }
+                        let entry = artifacts
+                            .get(path)
+                            .ok_or_else(|| format!("missing original artifact {path}"))?;
+                        let identity: Identity = store.session()?.exchange(&json!({
                         "operation":"artifact-identity", "path":path, "artifacts":{(path):entry}, "transport":transport,
                     }))?;
-                    (identity.sha256, identity.length)
-                } else {
-                    self.file(path).map_err(|e| format!("E_INPUT_BLOB: {e}"))?
-                };
-                if observed.0 != digest || observed.1 != length {
-                    return Err(if originals.is_some() {
-                        "E_INPUT_BLOB: original input differs"
-                    } else {
-                        "E_INPUT_BLOB: retained content identity mismatch"
-                    }
-                    .into());
-                }
-                Ok(Some(observed))
-            }
-        }
+                        Ok((identity.sha256, identity.length))
+                    },
+                    |store| store.file(path).map_err(|e| format!("E_INPUT_BLOB: {e}")),
+                )
+            },
+        )
     }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -1262,6 +1282,538 @@ pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, S
 }
 
 verus! {
+fn read_blob<S, M, A, B>(store: S, originals: Option<M>, imported: A, local: B)
+    -> (out: Result<(String, u64), String>)
+    where A: FnOnce(S, M) -> Result<(String, u64), String>, B: FnOnce(S) -> Result<(String, u64), String>,
+    requires forall|m: M| originals == Some(m) ==> #[trigger] imported.requires((store, m)),
+        originals.is_none() ==> local.requires((store,)),
+    ensures match originals {
+        Some(m) => imported.ensures((store, m), out),
+        None => local.ensures((store,), out),
+    },
+{
+    match originals { Some(m) => imported(store, m), None => local(store) }
+}
+
+fn compiler_policy(program: &str, current: bool, version_argv: bool)
+    -> (out: Result<(bool, bool), bool>)
+    ensures ({
+        let rustc = program@ == ".chrono-harness/bin/rustc"@;
+        out == if current || version_argv { Ok((rustc, !current)) } else { Err(rustc) }
+    }),
+{
+    let native = program == ".chrono-harness/bin/rustc";
+    if !current && !version_argv { return Err(native); }
+    Ok((native, !current))
+}
+
+fn release_sysroot<T, D, N>(current: bool, directory: D, nested: N) -> (out: Result<T, String>)
+    where D: FnOnce() -> T, N: FnOnce() -> Result<T, String>,
+    requires directory.requires(()), nested.requires(()),
+    ensures if current { out matches Ok(dir) && directory.ensures((), dir) }
+        else { nested.ensures((), out) },
+{
+    if current { Ok(directory()) } else { nested() }
+}
+
+fn probe_environment(absolute: bool, path: bool) -> (out: Result<(), &'static str>)
+    ensures out == if absolute && path { Ok(()) }
+        else { Err("Rust sysroot requires an absolute Rustup home and declared PATH") },
+{
+    if !absolute || !path {
+        return Err("Rust sysroot requires an absolute Rustup home and declared PATH");
+    }
+    Ok(())
+}
+
+fn observed_release<F: FnOnce() -> Result<(), String>, E: FnOnce() -> String>(
+    version: &str, expected: Option<&str>, check: F, error: E,
+) -> (out: Result<(), String>)
+    requires check.requires(()), error.requires(()),
+    ensures match expected {
+        None => check.ensures((), out),
+        Some(text) => if text@ == version@ { out == Ok(()) }
+            else { out matches Err(e) && error.ensures((), e) },
+    },
+{
+    match expected {
+        None => check(),
+        Some(text) => if text == version { Ok(()) } else { Err(error()) },
+    }
+}
+
+fn selected_toolchain<'a>(current: bool, pinned: &'a str, observed: Option<(bool, Option<&'a str>)>)
+    -> (out: Result<&'a str, &'static str>)
+    ensures out == if !current { Ok(pinned) } else { match observed {
+        None => Err("missing sysroot"),
+        Some((false, _)) => Err("sysroot outside toolchains directory"),
+        Some((true, None)) => Err("invalid sysroot member"),
+        Some((true, Some(name))) => Ok(name),
+    } },
+{
+    if !current { return Ok(pinned); }
+    let (inside, name) = observed.ok_or("missing sysroot")?;
+    if !inside { return Err("sysroot outside toolchains directory"); }
+    name.ok_or("invalid sysroot member")
+}
+
+fn check_launcher<F: FnOnce() -> Result<bool, String>, E: FnOnce() -> String>(
+    native: bool, same: F, error: E,
+) -> (out: Result<(), String>)
+    requires same.requires(()), error.requires(()),
+    ensures if native {
+        (same.ensures((), Ok(true)) && out == Ok(())) ||
+        (out matches Err(e) && (same.ensures((), Err(e)) ||
+            (same.ensures((), Ok(false)) && error.ensures((), e))))
+    } else { out == Ok(()) },
+{
+    if native && !same()? { return Err(error()); }
+    Ok(())
+}
+
+fn sysroot_member(current: bool, digest: Option<&str>, length: Option<u64>, image: &(String, u64))
+    -> (ok: bool)
+    ensures ok == (current || ((digest matches Some(hash) && hash@ == image.0@) && length == Some(image.1))),
+{
+    current || (digest == Some(image.0.as_str()) && length == Some(image.1))
+}
+
+fn native_platform(os: &str, arch: &str) -> (out: Result<(&'static str, &'static str), &'static str>)
+    ensures out == if os@ == "macos"@ && arch@ == "aarch64"@ {
+        Ok(("macos-aarch64", "aarch64-apple-darwin"))
+    } else if os@ == "linux"@ && arch@ == "x86_64"@ {
+        Ok(("linux-x86_64", "x86_64-unknown-linux-gnu"))
+    } else { Err("unsupported native Rust platform") },
+{
+    if os == "macos" && arch == "aarch64" { Ok(("macos-aarch64", "aarch64-apple-darwin")) }
+    else if os == "linux" && arch == "x86_64" { Ok(("linux-x86_64", "x86_64-unknown-linux-gnu")) }
+    else { Err("unsupported native Rust platform") }
+}
+
+enum TargetError { Platform, Toolchain }
+
+fn compiler_target(target: &str, native: &str, platform: Option<bool>, current: bool, suffix: bool)
+    -> (out: Result<(), TargetError>)
+    ensures out == if target@ != native@ || platform == Some(false) { Err(TargetError::Platform) }
+        else if !current && !suffix { Err(TargetError::Toolchain) } else { Ok(()) },
+{
+    if target != native || platform == Some(false) { return Err(TargetError::Platform); }
+    if !current && !suffix { return Err(TargetError::Toolchain); }
+    Ok(())
+}
+
+fn rustc_release(command: Option<&str>, release: Option<&str>, expected: &str) -> (ok: bool)
+    ensures ok == ((command matches Some(name) && name@ == "rustc"@) &&
+        (release matches Some(text) && text@ == expected@)),
+{
+    command == Some("rustc") && release == Some(expected)
+}
+
+fn verus_release(lines: &[(&str, &str)], platform: &str, toolchain: &str) -> (ok: bool)
+    ensures ok == ((exists|i: int| 0 <= i < lines.len() && #[trigger] lines@[i].0@ == platform@)
+        && (exists|j: int| 0 <= j < lines.len() && #[trigger] lines@[j].1@ == toolchain@)),
+{
+    let mut has_platform = false;
+    let mut has_toolchain = false;
+    for i in 0..lines.len()
+        invariant
+            has_platform == (exists|j: int| 0 <= j < i && #[trigger] lines@[j].0@ == platform@),
+            has_toolchain == (exists|j: int| 0 <= j < i && #[trigger] lines@[j].1@ == toolchain@),
+    {
+        if lines[i].0 == platform { has_platform = true; }
+        if lines[i].1 == toolchain { has_toolchain = true; }
+    }
+    has_platform && has_toolchain
+}
+
+fn probe_limits(timeout: u64, bytes: u64) -> (limits: (u64, usize))
+    ensures limits.0 == if timeout < 30 { timeout } else { 30u64 },
+        limits.1 == if bytes < 16384 { bytes as usize } else { 16384usize },
+{
+    (if timeout < 30 { timeout } else { 30 }, if bytes < 16384 { bytes as usize } else { 16384 })
+}
+
+fn probe_status<F: FnOnce() -> String>(exit: i32, failed: bool, error: F) -> (out: Result<(), String>)
+    requires error.requires(()),
+    ensures if exit == 0 && !failed { out == Ok(()) }
+        else { out matches Err(e) && error.ensures((), e) },
+{
+    if exit != 0 || failed { Err(error()) } else { Ok(()) }
+}
+
+fn compiler_paths(native: bool, count: usize, first: bool, second: bool) -> (ok: bool)
+    ensures ok == (first && (count == 2 || (!native && count == 4 && second))),
+{
+    match count {
+        2 => first,
+        4 if !native => first && second,
+        _ => false,
+    }
+}
+
+fn backend_unchanged(before: &Option<String>, after: &Option<String>) -> (out: Result<(), &'static str>)
+    ensures out == if match (*before, *after) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a@ == b@,
+        _ => false,
+    } { Ok(()) } else { Err("Verus backend changed during observation") },
+{
+    match (before, after) {
+        (None, None) => Ok(()),
+        (Some(a), Some(b)) if a.as_str() == b.as_str() => Ok(()),
+        _ => Err("Verus backend changed during observation"),
+    }
+}
+
+fn capture_set<T, R, D>(requested: Option<T>, scoped: bool, resolve: R, difference: D)
+    -> (out: Result<T, String>)
+    where R: FnOnce() -> Result<T, String>, D: FnOnce(&T) -> Result<(), String>,
+    requires resolve.requires(()),
+        forall|set: &T| requested == Some(*set) ==> #[trigger] difference.requires((set,)),
+    ensures match requested {
+        None => resolve.ensures((), out),
+        Some(set) => if scoped { out matches Err(e) && e@ ==
+            "E_CAPTURE_PLAN: unit and required are mutually exclusive"@ }
+        else { match out {
+            Ok(selected) => selected == set && difference.ensures((&set,), Ok(())),
+            Err(e) => difference.ensures((&set,), Err(e)),
+        } },
+    },
+{
+    let Some(set) = requested else { return resolve(); };
+    if scoped { return Err("E_CAPTURE_PLAN: unit and required are mutually exclusive".to_string()); }
+    difference(&set)?;
+    Ok(set)
+}
+
+enum CaptureSource<T> { Sysroot, Xcrun, System(T), Sdk, Installed }
+
+fn capture_source<T>(sysroot: bool, sdk: bool, xcrun: bool, system: Option<T>,
+    release: bool, loaded: bool, inherited: bool)
+    -> (out: Result<(CaptureSource<T>, bool), &'static str>)
+    ensures ({
+        let load = !loaded && ((sysroot && !release) || sdk || xcrun);
+        out == if load && !inherited {
+            if sysroot { Err("E_INPUT_SYSROOT") } else { Err("E_INPUT_SDK") }
+        } else {
+            Ok((if sysroot { CaptureSource::Sysroot } else if xcrun { CaptureSource::Xcrun }
+                else { match system {
+                    Some(alias) => CaptureSource::System(alias),
+                    None => if sdk { CaptureSource::Sdk } else { CaptureSource::Installed },
+                } }, load))
+        }
+    }),
+{
+    let load = !loaded && ((sysroot && !release) || sdk || xcrun);
+    if load && !inherited { return Err(if sysroot { "E_INPUT_SYSROOT" } else { "E_INPUT_SDK" }); }
+    let source = if sysroot { CaptureSource::Sysroot }
+        else if xcrun { CaptureSource::Xcrun }
+        else if let Some(alias) = system { CaptureSource::System(alias) }
+        else if sdk { CaptureSource::Sdk }
+        else { CaptureSource::Installed };
+    Ok((source, load))
+}
+
+enum EvidenceStep { Retired, Reject, Keep { live: bool, include: bool, presence: bool } }
+
+spec fn admitted_identity(version: Option<u64>, absent: bool, present: bool, digest: Option<&str>,
+    length: Option<u64>, sized: bool, observed: &Option<(String, u64)>) -> bool {
+    match *observed {
+        None => (version matches Some(n) && 2 <= n <= 5) && absent,
+        Some((hash, size)) => (version == Some(5u64) && present)
+            || (!absent && (digest matches Some(text) && text@ == hash@) && (!sized || length == Some(size))),
+    }
+}
+
+fn evidence_step(version: Option<u64>, absent: bool, present: bool, digest: Option<&str>,
+    length: Option<u64>, sized: bool, observed: &Option<(String, u64)>, retired: bool,
+    candidate: bool, live: bool, required: bool, collection: bool) -> (step: EvidenceStep)
+    ensures step == if retired { EvidenceStep::Retired }
+        else if !admitted_identity(version, absent, present, digest, length, sized, observed) {
+            EvidenceStep::Reject
+        } else {
+            EvidenceStep::Keep {
+                live: candidate && live && required, include: required || collection,
+                presence: observed.is_some() && (version matches Some(n) && 2 <= n <= 5),
+            }
+        },
+{
+    if retired { return EvidenceStep::Retired; }
+    let explicit = matches!(version, Some(2..=5));
+    match observed {
+        None if explicit && absent => (),
+        Some(_) if version == Some(5) && present => (),
+        Some((hash, size)) if !absent && digest == Some(hash.as_str()) && (!sized || length == Some(*size)) => (),
+        _ => return EvidenceStep::Reject,
+    }
+    EvidenceStep::Keep {
+        live: candidate && live && required, include: required || collection,
+        presence: observed.is_some() && explicit,
+    }
+}
+
+enum LiveSource { System, Sdk, Xcrun, Sysroot, File }
+
+fn live_source(system: bool, sdk: bool, xcrun: bool, sysroot: bool) -> (out: LiveSource)
+    ensures out == if system { LiveSource::System } else if sdk { LiveSource::Sdk }
+        else if xcrun { LiveSource::Xcrun } else if sysroot { LiveSource::Sysroot }
+        else { LiveSource::File },
+{
+    if system { LiveSource::System } else if sdk { LiveSource::Sdk }
+    else if xcrun { LiveSource::Xcrun } else if sysroot { LiveSource::Sysroot }
+    else { LiveSource::File }
+}
+
+fn live_file<T, O, R>(version: Option<u64>, installed: Option<T>, observe: O, read: R)
+    -> (out: Result<Option<T>, String>)
+    where O: FnOnce() -> Result<Option<T>, String>, R: FnOnce() -> Result<T, String>,
+    requires observe.requires(()), read.requires(()),
+    ensures if installed.is_some() { out == Ok(installed) }
+        else if version matches Some(n) && 2 <= n <= 5 { observe.ensures((), out) }
+        else { match out {
+            Ok(Some(value)) => read.ensures((), Ok(value)),
+            Err(e) => read.ensures((), Err(e)),
+            _ => false,
+        } },
+{
+    if installed.is_some() { return Ok(installed); }
+    if matches!(version, Some(2..=5)) { return observe(); }
+    Ok(Some(read()?))
+}
+
+fn same_image(observed: &Option<(String, u64)>, retained: &Option<(String, u64)>) -> (same: bool)
+    ensures same == match (*observed, *retained) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.0@ == b.0@ && a.1 == b.1,
+        _ => false,
+    },
+{
+    match (observed, retained) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.0.as_str() == b.0.as_str() && a.1 == b.1,
+        _ => false,
+    }
+}
+
+fn strict_environment_check<T, E, F>(strict: bool, candidate: bool, effective: Result<&T, &String>,
+    error: E, check: F) -> (out: Result<(), String>)
+    where E: FnOnce(&String) -> String, F: FnOnce(&T) -> Result<(), String>,
+    requires forall|e: &String| effective == Err(e) ==> #[trigger] error.requires((e,)),
+        forall|v: &T| effective == Ok(v) ==> #[trigger] check.requires((v,)),
+    ensures if !strict { out == Ok(()) } else { match effective {
+        Err(e) => out matches Err(msg) && error.ensures((e,), msg),
+        Ok(v) => if candidate { check.ensures((v,), out) } else { out == Ok(()) },
+    } },
+{
+    if !strict { return Ok(()); }
+    match effective {
+        Err(e) => Err(error(e)),
+        Ok(v) => if candidate { check(v) } else { Ok(()) },
+    }
+}
+
+fn validation_mode<T, F: FnOnce(bool) -> T>(collection: bool, validate: F) -> (out: T)
+    requires validate.requires((!collection,)),
+    ensures validate.ensures((!collection,), out),
+{
+    validate(!collection)
+}
+
+fn validate_pair<T, B, C, V>(base: B, candidate: C, validate: V)
+    -> (out: Result<T, String>)
+    where B: FnOnce() -> Result<(), String>, C: FnOnce() -> Result<(), String>,
+        V: FnOnce() -> Result<T, String>,
+    requires base.requires(()), candidate.requires(()), validate.requires(()),
+    ensures
+        (out matches Err(e) && base.ensures((), Err(e))) ||
+        (base.ensures((), Ok(())) && ((out matches Err(e) && candidate.ensures((), Err(e)))
+            || (candidate.ensures((), Ok(())) && validate.ensures((), out)))),
+{
+    base()?;
+    candidate()?;
+    validate()
+}
+
+fn registration_only(filemap: bool, base: bool, candidate: bool,
+    old_empty: bool, new_empty: bool, missing: bool) -> (skip: bool)
+    ensures skip == (filemap && base && candidate && old_empty && new_empty && missing),
+{
+    filemap && base && candidate && old_empty && new_empty && missing
+}
+
+fn check_binding(schema: bool, path: bool, digest: bool, selector: bool, effective: bool, selection: bool)
+    -> (out: Result<(), &'static str>)
+    ensures out == if !schema || !path || !digest { Err("snapshot configuration binding mismatch") }
+        else if selector && (!effective || !selection) { Err("snapshot selection binding mismatch") }
+        else { Ok(()) },
+{
+    if !schema || !path || !digest { return Err("snapshot configuration binding mismatch"); }
+    if selector && (!effective || !selection) { return Err("snapshot selection binding mismatch"); }
+    Ok(())
+}
+
+fn inherited_source<T>(retained: Option<T>, candidate: bool, inherited: T, empty: T) -> (out: T)
+    ensures out == match retained { Some(value) => value, None => if candidate { inherited } else { empty } },
+{
+    match retained { Some(value) => value, None if candidate => inherited, None => empty }
+}
+
+fn required_record<T, E: FnOnce() -> String>(required: bool, retired: bool, record: Option<T>, missing: E)
+    -> (out: Result<Option<T>, String>)
+    requires missing.requires(()),
+    ensures if required && !retired && record.is_none() {
+        out matches Err(e) && missing.ensures((), e)
+    } else { out == Ok(record) },
+{
+    if required && !retired && record.is_none() { return Err(missing()); }
+    Ok(record)
+}
+
+fn alias_matches<A, B, F: FnOnce(A, B) -> Result<bool, String>>(
+    declared: Option<A>, observed: Option<B>, compare: F,
+) -> (out: Result<bool, String>)
+    requires forall|a: A, b: B| declared == Some(a) && observed == Some(b)
+        ==> #[trigger] compare.requires((a, b)),
+    ensures match (declared, observed) {
+        (Some(a), Some(b)) => compare.ensures((a, b), out),
+        (None, None) => out == Ok(true),
+        _ => out == Ok(false),
+    },
+{
+    match (declared, observed) {
+        (Some(a), Some(b)) => compare(a, b),
+        (None, None) => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+fn retained_key(key: &str, blob: bool, absent: bool, bytes: bool) -> (keep: bool)
+    ensures keep == !(blob && !absent && !bytes &&
+        (key@ == "sdk_alias"@ || key@ == "system_alias"@)),
+{
+    !(blob && !absent && !bytes && (key == "sdk_alias" || key == "system_alias"))
+}
+
+fn snapshot_variable(name: &str, null: bool, text: bool) -> (ok: bool)
+    ensures ok == (name@.len() > 0 && (null || text)),
+{
+    !name.is_empty() && (null || text)
+}
+
+enum Alias<S, D> { System(S), Sdk(D), None }
+
+fn snapshot_origin<S, D>(schema: Option<&str>, system: Option<S>, sdk: Option<D>)
+    -> (out: Result<Alias<S, D>, &'static str>)
+    ensures match (system, sdk) {
+        (None, None) => out == Ok(Alias::None),
+        (Some(s), _) => if snapshot_format_version(schema) == 3 && sdk.is_none() {
+            out == Ok(Alias::System(s))
+        } else { out == Err("E_INPUT_SNAPSHOT: system alias evidence requires a single v3 origin") },
+        (None, Some(d)) => if snapshot_format_version(schema) == 3 {
+            out == Ok(Alias::Sdk(d))
+        } else { out == Err("E_INPUT_SNAPSHOT: SDK alias evidence requires v3") },
+    },
+{
+    if let Some(s) = system {
+        if !snapshot_uses_selector(schema) || sdk.is_some() {
+            return Err("E_INPUT_SNAPSHOT: system alias evidence requires a single v3 origin");
+        }
+        return Ok(Alias::System(s));
+    }
+    if let Some(d) = sdk {
+        if !snapshot_uses_selector(schema) {
+            return Err("E_INPUT_SNAPSHOT: SDK alias evidence requires v3");
+        }
+        return Ok(Alias::Sdk(d));
+    }
+    Ok(Alias::None)
+}
+
+fn ensure_reader<S, F: FnOnce() -> Result<S, String>>(session: &mut Option<S>, start: F)
+    -> (out: Result<(), String>)
+    requires old(session).is_none() ==> start.requires(()),
+    ensures
+        old(session).is_some() ==> out.is_ok() && *final(session) == *old(session),
+        old(session).is_none() ==> match out {
+            Ok(()) => *final(session) matches Some(s) && start.ensures((), Ok(s)),
+            Err(e) => final(session).is_none() && start.ensures((), Err(e)),
+        },
+        out.is_ok() ==> final(session).is_some(),
+{
+    if session.is_none() {
+        *session = Some(start()?);
+    }
+    Ok(())
+}
+
+fn read_retained<P, T, C: FnOnce() -> Result<P, String>, R: FnOnce(P) -> Result<T, String>>(
+    retained: Result<(), String>, checked: C, read: R,
+) -> (out: Result<T, String>)
+    requires retained.is_ok() ==> checked.requires(()),
+        forall|p: P| #[trigger] checked.ensures((), Ok(p)) ==> read.requires((p,)),
+    ensures match retained {
+        Err(e) => out == Err::<T, String>(e),
+        Ok(()) => exists|path: Result<P, String>| #[trigger] checked.ensures((), path) &&
+            match path { Err(e) => out == Err::<T, String>(e), Ok(p) => read.ensures((p,), out) },
+    },
+{
+    retained?;
+    let path = checked();
+    assert(checked.ensures((), path));
+    read(path?)
+}
+
+fn check_blob(
+    original: bool, observed: (String, u64), digest: &str, length: u64,
+) -> (out: Result<Option<(String, u64)>, &'static str>)
+    ensures out == if observed.0@ == digest@ && observed.1 == length { Ok(Some(observed)) }
+        else if original { Err("E_INPUT_BLOB: original input differs") }
+        else { Err("E_INPUT_BLOB: retained content identity mismatch") },
+{
+    if observed.0.as_str() != digest || observed.1 != length {
+        return Err(if original { "E_INPUT_BLOB: original input differs" }
+            else { "E_INPUT_BLOB: retained content identity mismatch" });
+    }
+    Ok(Some(observed))
+}
+
+fn retained_identity<'a, H, B>(
+    retained: Retained<'a>, original: bool, hash: H, observe: B,
+) -> (out: Result<Option<(String, u64)>, String>)
+    where H: FnOnce(Vec<u8>) -> String, B: FnOnce(&'a str) -> Result<(String, u64), String>,
+    requires forall|v: Vec<u8>| retained == Retained::Bytes(v) ==> #[trigger] hash.requires((v,)),
+        forall|path: &'a str| (retained matches Retained::Blob { path: p, .. } && p == path)
+            ==> #[trigger] observe.requires((path,)),
+    ensures match retained {
+        Retained::Absent => out == Ok(None),
+        Retained::Bytes(v) => out matches Ok(Some((d, l))) && l == v.len() && hash.ensures((v,), d),
+        Retained::Blob { path, digest, length } =>
+            exists|seen: Result<(String, u64), String>| #[trigger] observe.ensures((path,), seen)
+                && match seen {
+                    Err(e) => out == Err(e),
+                    Ok(pair) => if pair.0@ == digest@ && pair.1 == length { out == Ok(Some(pair)) }
+                        else { out matches Err(e) && e@ == if original { "E_INPUT_BLOB: original input differs"@ }
+                            else { "E_INPUT_BLOB: retained content identity mismatch"@ } },
+                },
+    },
+{
+    match retained {
+        Retained::Absent => Ok(None),
+        Retained::Bytes(bytes) => {
+            let len = bytes.len() as u64;
+            Ok(Some((hash(bytes), len)))
+        }
+        Retained::Blob { path, digest, length } => {
+            let seen = observe(path);
+            assert(observe.ensures((path,), seen));
+            match check_blob(original, seen?, digest, length) {
+                Ok(value) => Ok(value),
+                Err(message) => Err(message.to_string()),
+            }
+        }
+    }
+}
+
 fn release_directory<F: FnOnce() -> Result<bool, String>>(absolute: bool, directory: impl FnOnce() -> bool, physical: F)
     -> (out: Result<(), String>)
     requires directory.requires(()), physical.requires(()),
@@ -1829,35 +2381,39 @@ pub fn project_effective(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 804f756aa8d5f39fae4e7c89f826b4ca981bf6534854dc54f845756cc4b42f9e Project collection scope into validation_mode before invoking endpoint validation.
 pub fn validate(req: &Request, old: &Registrations, new: &Registrations) -> Result<Value, String> {
-    validate_inner(
-        req,
-        old,
-        new,
-        None,
-        !matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
+    validation_mode(
+        matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
+        |live| validate_inner(req, old, new, None, live),
     )
 }
 /// Routes is the selection owner. It checks collection coverage before preparing
 /// the zero-business collection plan, without a registration/filemap cycle.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8562fcc1ee5bf9ab744779e49334a800ba232e77e819e0590f2fe1a1749e5437 Supply ordered required IDs and retained JSON lookups to required_record and validate_pair.
 pub fn validate_collection(
     req: &Request,
     old: &Registrations,
     new: &Registrations,
     selected: &std::collections::BTreeSet<String>,
 ) -> Result<Value, String> {
-    for endpoint in ["base", "candidate"] {
+    let check = |endpoint: &str| {
         for id in collection_required_files(endpoint, old, new, selected, None)? {
-            if req.observations["retained"][endpoint]["files"]
-                .get(&id)
-                .is_none()
-            {
-                return Err(format!("{endpoint}: missing retained input {id}"));
-            }
+            required_record(
+                true,
+                false,
+                req.observations["retained"][endpoint]["files"].get(&id),
+                || format!("{endpoint}: missing retained input {id}"),
+            )?;
         }
-    }
-    validate(req, old, new)
+        Ok(())
+    };
+    validate_pair(
+        || check("base"),
+        || check("candidate"),
+        || validate(req, old, new),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 3d90dbe5b53318ba2f206dfc556dbf55c1234a78e780526c754596fc2349de26 Pass imported artifacts and transport to validate_inner in retained mode.
@@ -1890,6 +2446,7 @@ fn validate_inner(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4ad0b3737c64e3fa1c15acf11ceee718f75c83777d4b5bcbb1f2bd707e80c6a4 Iterate both registrations and project JSON, file, alias and tool observations into binding, identity, live source and evidence decisions.
 fn validate_endpoints(
     req: &Request,
     old: &Registrations,
@@ -1898,19 +2455,18 @@ fn validate_endpoints(
     live: bool,
     store: &mut RetainedInputs<'_>,
 ) -> Result<Value, String> {
-    if new.filemap()["schema_version"] == 1
-        && old.config()["schema_version"] == 1
-        && new.config()["schema_version"] == 1
-        && old.config()["environment"]["inputs"]
+    if registration_only(
+        new.filemap()["schema_version"] == 1,
+        old.config()["schema_version"] == 1,
+        new.config()["schema_version"] == 1,
+        old.config()["environment"]["inputs"]
             .as_array()
-            .unwrap()
-            .is_empty()
-        && new.config()["environment"]["inputs"]
+            .is_some_and(Vec::is_empty),
+        new.config()["environment"]["inputs"]
             .as_array()
-            .unwrap()
-            .is_empty()
-        && req.observations["retained"].is_null()
-    {
+            .is_some_and(Vec::is_empty),
+        req.observations["retained"].is_null(),
+    ) {
         // Historical registration-only profiles have no retained-input success claim.
         return Ok(Value::Null);
     }
@@ -1928,18 +2484,15 @@ fn validate_endpoints(
         .map_err(|message| format!("{name}: {message}"))?;
         if retained.get("schema").is_some() {
             snapshot_shape(retained)?;
-            if retained["schema"] != snapshot_schema_for(r)
-                || retained["config_path"] != req.config_path
-                || retained["config_digest"] != r.source_config_digest
-            {
-                return Err(format!("{name}: snapshot configuration binding mismatch"));
-            }
-            if snapshot_uses_selector(retained["schema"].as_str())
-                && (retained["effective_config_path"] != r.effective_config_path()
-                    || retained["selection"] != r.selection().cloned().unwrap_or(Value::Null))
-            {
-                return Err(format!("{name}: snapshot selection binding mismatch"));
-            }
+            check_binding(
+                retained["schema"] == snapshot_schema_for(r),
+                retained["config_path"] == req.config_path,
+                retained["config_digest"] == r.source_config_digest,
+                snapshot_uses_selector(retained["schema"].as_str()),
+                retained["effective_config_path"] == r.effective_config_path(),
+                &retained["selection"] == r.selection().unwrap_or(&Value::Null),
+            )
+            .map_err(|message| format!("{name}: {message}"))?;
         }
         let files = cfg["environment"]["inputs"]
             .as_array()
@@ -1957,25 +2510,27 @@ fn validate_endpoints(
                 "{name}: retained input snapshot absent or wrong endpoint"
             ));
         }
-        let inherited = if retained.is_object() {
-            &retained["environment"]
-        } else if name == "candidate" {
-            &req.observations["environment"]["inherited"]
-        } else {
-            &Value::Null
-        };
+        let inherited = inherited_source(
+            retained.is_object().then(|| &retained["environment"]),
+            name == "candidate",
+            &req.observations["environment"]["inherited"],
+            &Value::Null,
+        );
         let effective = environment(cfg, inherited);
-        if strict_environment && effective.is_err() {
-            return Err(format!("{name}: {}", effective.unwrap_err()));
-        }
-        if name == "candidate" && strict_environment {
-            validate_candidate_environment(
-                cfg,
-                effective.as_ref().unwrap(),
-                &req.observations["environment"],
-                matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
-            )?;
-        }
+        strict_environment_check(
+            strict_environment,
+            name == "candidate",
+            effective.as_ref(),
+            |e| format!("{name}: {e}"),
+            |env| {
+                validate_candidate_environment(
+                    cfg,
+                    env,
+                    &req.observations["environment"],
+                    matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
+                )
+            },
+        )?;
         let mut evidence = BTreeMap::new();
         let mut sysroots = Sysroots::default();
         let mut sdk = crate::sdk_alias::SdkLookup::default();
@@ -1996,28 +2551,28 @@ fn validate_endpoints(
                 id.to_owned()
             };
             let retired_machine = name == "base" && retired.contains(id);
-            if (!required.contains(id) || retired_machine) && retained["files"].get(id).is_none() {
+            let Some(value) = required_record(
+                required.contains(id),
+                retired_machine,
+                retained["files"].get(id),
+                || format!("{name}: missing retained input {label}"),
+            )?
+            else {
                 continue;
-            }
-            let value = retained["files"]
-                .get(id)
-                .ok_or_else(|| format!("{name}: missing retained input {label}"))?;
+            };
             if value.get("system_alias") != input.get("system_alias") {
                 return Err(format!(
                     "{name}: retained Linux system alias differs from declaration: {label}"
                 ));
             }
-            let sdk_matches = match (sdk_alias, value.get("sdk_alias")) {
-                (Some(declared), Some(observed)) => {
+            let sdk_matches =
+                alias_matches(sdk_alias, value.get("sdk_alias"), |declared, observed| {
                     crate::sdk_alias::SdkAlias::matches_observation(
                         declared,
                         schema::string(&input["location"])?,
                         observed,
-                    )?
-                }
-                (None, None) => true,
-                _ => false,
-            };
+                    )
+                })?;
             if !sdk_matches {
                 return Err(format!(
                     "{name}: retained SDK alias differs from declaration: {label}"
@@ -2028,19 +2583,22 @@ fn validate_endpoints(
                 .map_err(|e| format!("{name}: retained input {label}: {e}"))?;
             // Verify the retained original above. A retired machine file is no
             // longer an effective input even if this host has the same bytes.
-            if retired_machine {
-                continue;
-            }
-            match &identity {
-                None if matches!(cfg["schema_version"].as_u64(), Some(2..=5))
-                    && input["presence"] == "absent" => {}
-                Some(_) if cfg["schema_version"] == 5 && input["presence"] == "present" => {}
-                Some((digest, length))
-                    if input["presence"] != "absent"
-                        && input["sha256"].as_str() == Some(digest)
-                        && (!(sysroot || input.get("system_alias").is_some())
-                            || input["length"].as_u64() == Some(*length)) => {}
-                _ => {
+            let (observe, include, presence) = match evidence_step(
+                cfg["schema_version"].as_u64(),
+                input["presence"] == "absent",
+                input["presence"] == "present",
+                input["sha256"].as_str(),
+                input["length"].as_u64(),
+                sysroot || input.get("system_alias").is_some(),
+                &identity,
+                retired_machine,
+                name == "candidate",
+                live,
+                required.contains(id),
+                matches!(req.scope, Some(crate::wire::Scope::Collect { .. })),
+            ) {
+                EvidenceStep::Retired => continue,
+                EvidenceStep::Reject => {
                     return Err(format!(
                         "{name}: retained input digest/presence mismatch: {label}{}",
                         if sysroot {
@@ -2050,48 +2608,69 @@ fn validate_endpoints(
                         }
                     ));
                 }
-            }
-            if name == "candidate" && live && required.contains(id) {
+                EvidenceStep::Keep {
+                    live,
+                    include,
+                    presence,
+                } => (live, include, presence),
+            };
+            if observe {
                 let path = Path::new(input["location"].as_str().unwrap());
                 let path = if path.is_absolute() {
                     path.to_path_buf()
                 } else {
                     req.candidate.root.join(path)
                 };
-                let actual = if input.get("system_alias").is_some() {
-                    crate::system_alias::observe(input).map(Some)
-                } else if sdk_alias.is_some() {
-                    let environment = effective
-                        .as_ref()
-                        .map_err(|e| format!("candidate input {label}: {e}"))?;
-                    sdk.observe(&req.candidate.root, cfg, input, environment)
-                        .map(|(_, identity)| Some(identity))
-                } else if input.get("xcrun_tool").is_some() {
-                    let environment = effective
-                        .as_ref()
-                        .map_err(|e| format!("candidate input {label}: {e}"))?;
-                    crate::sdk_alias::selected_tool(&req.candidate.root, cfg, input, environment)
-                        .map(|(_, identity)| Some(identity))
-                } else if sysroot {
-                    let environment = effective
-                        .as_ref()
-                        .map_err(|e| format!("candidate input {label}: {e}"))?;
-                    sysroots
-                        .member(
+                let actual = match live_source(
+                    input.get("system_alias").is_some(),
+                    sdk_alias.is_some(),
+                    input.get("xcrun_tool").is_some(),
+                    sysroot,
+                ) {
+                    LiveSource::System => crate::system_alias::observe(input).map(Some),
+                    LiveSource::Sdk => {
+                        let environment = effective
+                            .as_ref()
+                            .map_err(|e| format!("candidate input {label}: {e}"))?;
+                        sdk.observe(&req.candidate.root, cfg, input, environment)
+                            .map(|(_, identity)| Some(identity))
+                    }
+                    LiveSource::Xcrun => {
+                        let environment = effective
+                            .as_ref()
+                            .map_err(|e| format!("candidate input {label}: {e}"))?;
+                        crate::sdk_alias::selected_tool(
                             &req.candidate.root,
-                            r,
+                            cfg,
                             input,
-                            SysrootOrigin::Compiler(environment),
+                            environment,
                         )
-                        .map(|(_, image)| Some(image))
-                } else if let Some((_, image)) = installed_input(&req.candidate.root, cfg, input)? {
-                    Ok(Some(image))
-                } else if matches!(cfg["schema_version"].as_u64(), Some(2..=5)) {
-                    observe_file(&path)
-                } else {
-                    file_identity(&path).map(Some)
+                        .map(|(_, identity)| Some(identity))
+                    }
+                    LiveSource::Sysroot => {
+                        let environment = effective
+                            .as_ref()
+                            .map_err(|e| format!("candidate input {label}: {e}"))?;
+                        sysroots
+                            .member(
+                                &req.candidate.root,
+                                r,
+                                input,
+                                SysrootOrigin::Compiler(environment),
+                            )
+                            .map(|(_, image)| Some(image))
+                    }
+                    LiveSource::File => live_file(
+                        cfg["schema_version"].as_u64(),
+                        installed_input(&req.candidate.root, cfg, input)?.map(|(_, image)| image),
+                        || observe_file(&path),
+                        || file_identity(&path),
+                    ),
                 };
-                if actual.map_err(|e| format!("candidate input {label}: {e}"))? != identity {
+                if !same_image(
+                    &actual.map_err(|e| format!("candidate input {label}: {e}"))?,
+                    &identity,
+                ) {
                     return Err(format!("candidate input changed: {label}"));
                 }
             }
@@ -2101,14 +2680,10 @@ fn validate_endpoints(
                     json!({"sha256":digest,"length":length,"location":input["location"]})
                 }
             };
-            if matches!(cfg["schema_version"].as_u64(), Some(2..=5))
-                && fact.get("presence").is_none()
-            {
+            if presence {
                 fact["presence"] = json!("present");
             }
-            if required.contains(id)
-                || matches!(req.scope, Some(crate::wire::Scope::Collect { .. }))
-            {
+            if include {
                 evidence.insert(id.to_string(), fact);
             }
         }
