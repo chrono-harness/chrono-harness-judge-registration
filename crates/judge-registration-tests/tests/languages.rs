@@ -1,13 +1,40 @@
+#![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+fn cost_lookup_requires_one_old_row_and_preserves_its_reference() {
+    use super::registration::ci_transition::old_cost;
+    let key = |r:u8| -> (k: Option<u8>) ensures k == Some(r), { Some(r) };
+    let model = |k:&u8| -> (v: Option<bool>) ensures v == Some(*k == 34u8), { Some(*k == 34u8) };
+    let missing = || -> (e:String) ensures e@ == "missing or ambiguous"@, {
+        "missing or ambiguous".to_string()
+    };
+    let value = old_cost(Some(34u8), false, key, model, missing);
+    super::expect(matches!(value, Ok((34, true))));
+    let duplicate = old_cost(Some(34u8), true, key, model, missing);
+    assert(duplicate matches Err(e) && e@ == "missing or ambiguous"@);
+    let absent = old_cost(None, false, key, model, missing);
+    assert(absent matches Err(e) && e@ == "missing or ambiguous"@);
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use chrono_judge_registration::Registrations;
+#[cfg(not(verus_keep_ghost))]
 use chrono_registration_fixture as support;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
 
+#[cfg(not(verus_keep_ghost))]
 fn validate(projects: &Value) -> Result<(), String> {
     let mut values = support::values();
     values.insert(support::PROJECTS.into(), projects.clone());
     Registrations::load(&values, support::CONFIG).map(|_| ())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn registry(version: u64) -> Value {
     let action = json!({"execute":{"operation":"host.action","tool":"host","argv":[]}});
     json!({
@@ -24,6 +51,7 @@ fn registry(version: u64) -> Value {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn absent_or_ambiguous_pair_names_the_registered_owner() {
     for (collection, field, label) in [
         ("projects", "test_project", "project"),
@@ -48,6 +76,7 @@ fn absent_or_ambiguous_pair_names_the_registered_owner() {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn v2_requires_language_for_every_project_and_script() {
     let mut values = registry(2);
     for collection in ["projects", "scripts"] {
@@ -87,6 +116,7 @@ fn v2_requires_language_for_every_project_and_script() {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn v1_keeps_its_original_contract_and_rejects_v2_fields() {
     let mut values = registry(1);
     validate(&values).unwrap();
@@ -105,6 +135,7 @@ fn v1_keeps_its_original_contract_and_rejects_v2_fields() {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn retirement_structure_accepts_joint_pair_removal_and_rejects_a_surviving_producer() {
     let old = support::values();
     let a = support::load(&old);
@@ -129,6 +160,7 @@ fn retirement_structure_accepts_joint_pair_removal_and_rejects_a_surviving_produ
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn retirement_structure_resolves_grouped_alias_owner_and_requires_producer_declaration() {
     let mut old = support::values();
     let mut grouped = old[support::PROJECTS]["projects"][1]["actions"]["execute"].clone();
@@ -160,6 +192,7 @@ fn retirement_structure_resolves_grouped_alias_owner_and_requires_producer_decla
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn retirement_structure_requires_a_declared_unique_current_replacement() {
     let old = support::values();
     let a = support::load(&old);
@@ -202,6 +235,7 @@ fn retirement_structure_requires_a_declared_unique_current_replacement() {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn retirement_query_binds_each_requested_test_to_its_original_decision() {
     let old = support::values();
     let mut candidate = old.clone();
@@ -239,6 +273,7 @@ fn retirement_query_binds_each_requested_test_to_its_original_decision() {
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn scoped_ci_receives_only_requested_retirements_with_the_old_cost_and_definitions() {
     let old = support::values();
     let mut candidate = old.clone();
@@ -323,6 +358,7 @@ fn scoped_ci_receives_only_requested_retirements_with_the_old_cost_and_definitio
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
 fn assertion_responsibility_belongs_to_the_owning_v2_test() {
     let mut r = registry(2);
     for key in ["projects", "scripts"] {

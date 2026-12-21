@@ -61,7 +61,7 @@ fn before_execution<B, T, E, F>(execute: bool, mode: &TransitionReader<B>, open:
     Ok(())
 }
 
-fn old_cost<T, R, M, A, L, F>(
+pub(crate) fn old_cost<T, R, M, A, L, F>(
     first: Option<T>, another: bool, reference: A, lookup: L, missing: F,
 ) -> (out: Result<(R,M),String>)
     where A: FnOnce(T) -> Option<R>, L: FnOnce(&R) -> Option<M>, F: FnOnce() -> String,
