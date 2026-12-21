@@ -2591,6 +2591,16 @@
     },
     {
       "kind": "runtime-input",
+      "from": "tool:chrono-judge-registration",
+      "to": "project:judge-registration"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-registration",
+      "to": "project:judge-registration"
+    },
+    {
+      "kind": "runtime-input",
       "from": "tool:verus",
       "to": "project:judge-registration"
     },
@@ -2763,6 +2773,7 @@
   "execution_plans": {
     "test:judge-registration-tests": {
       "operations": [
+        "judge-registration.rust-contracts",
         "verify.registration-path-components",
         "verify.registration-path-components-tests",
         "verify.registration-nodes",

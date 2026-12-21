@@ -539,6 +539,39 @@ fn retained_state_paths_require_nonempty_suffix_and_keep_lexical_spelling() {
 }
 
 #[test]
+fn migration_and_retirement_preserve_nulls_and_error_order() {
+    use chrono_judge_registration::Registrations;
+    let mut values = support::values();
+    let workflow = values.get_mut(support::WORKFLOW).unwrap();
+    workflow["retirements"] =
+        json!([{"kind":"script","id":"old","replacement":null,"reason":"obsolete"}]);
+    workflow["migrations"] = json!([{"from_version":1,"to_version":2,"reason":"transition",
+        "mappings":[{"from":null,"to":"new"},{"from":"old","to":null}]}]);
+    Registrations::load(&values, support::CONFIG).unwrap();
+    for (replacement, script, expected) in [
+        (json!(""), true, "expected nonempty string"),
+        (
+            json!(null),
+            true,
+            "data conversion script and test must be declared together",
+        ),
+        (json!(null), false, "empty migration mapping"),
+    ] {
+        let mut changed = values.clone();
+        let workflow = changed.get_mut(support::WORKFLOW).unwrap();
+        workflow["retirements"][0]["replacement"] = replacement;
+        workflow["migrations"][0]["mappings"][0]["to"] = json!(null);
+        if script {
+            workflow["migrations"][0]["script"] = json!("convert");
+        }
+        assert_eq!(
+            Registrations::load(&changed, support::CONFIG).err(),
+            Some(format!("workflow: {expected}"))
+        );
+    }
+}
+
+#[test]
 fn schema_evolution_registers_conversion_tools_only_for_actual_data_conversion() {
     use chrono_judge_registration::Registrations;
     let mut values = support::values();
