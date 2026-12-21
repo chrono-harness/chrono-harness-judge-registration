@@ -684,7 +684,20 @@ fn same_platform_impact_uses_the_original_unit_environment_and_fixed_range() {
         invalid["identity"] = json!("incorrect");
         assert!(run(&req, invalid).is_err());
     }
+    for (base, candidate, side) in [
+        ("wrong", "wrong", "base"),
+        (req.base.commit.as_str(), "wrong", "candidate"),
+    ] {
+        assert_eq!(
+            run(&req, evidence(base, candidate, "wrong")).unwrap_err(),
+            format!("E_COLLECTION_INPUT: {side} unit inputs belong to a different commit")
+        );
+    }
     req.scope = None;
+    assert_eq!(
+        run(&req, Value::Null).unwrap_err(),
+        "E_COLLECTION_INPUT: same-platform impact requires a unit scope"
+    );
     assert!(
         run(
             &req,
@@ -3911,6 +3924,23 @@ fn full_transition_and_collection_expand_only_the_fixed_endpoints() {
     assert_eq!(collect(&mut request)["ready"], plans);
     request.registries.digest = "0".repeat(64);
     assert_eq!(collect(&mut request)["error"], "registry digest mismatch");
+    for mode in ["collection", "request"] {
+        let query =
+            json!({"operation":{"mode":mode,"request":request},"originals":[documents,documents]});
+        let reply = impact_views::query(&root, query.to_string().as_bytes()).unwrap();
+        assert_eq!(reply["error"], "registry digest mismatch");
+        assert_eq!(reply["request_id"], request.request_id);
+        assert_eq!(reply["commits"], json!([base, head]));
+        assert!(reply.get("outcome").is_none());
+    }
+    for hidden in [
+        json!({"mode":"projects","request":request,"validate_inputs":false}),
+        json!({"mode":"workflow","request":request,"replay":true}),
+    ] {
+        let query = json!({"operation":hidden,"originals":[documents,documents]});
+        let error = impact_views::query(&root, query.to_string().as_bytes()).unwrap_err();
+        assert!(error.contains("unknown variant"), "{error}");
+    }
 
     write(
         &root,
