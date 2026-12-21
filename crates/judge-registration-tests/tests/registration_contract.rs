@@ -4684,6 +4684,44 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
 
 #[cfg(unix)]
 #[test]
+fn file_observations_keep_missing_nodes_distinct_from_invalid_paths() {
+    use chrono_judge_registration::inputs::observe_file;
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let missing = root.join("missing");
+    assert_eq!(observe_file(&missing).unwrap(), None);
+    assert_eq!(
+        observe_file(&root).unwrap_err(),
+        format!("not a regular input file: {}", root.display())
+    );
+
+    let file = root.join("file");
+    std::fs::write(&file, b"data").unwrap();
+    assert_eq!(observe_file(&file).unwrap(), Some((sha256(b"data"), 4)));
+    let nested = file.join("missing");
+    assert!(
+        observe_file(&nested)
+            .unwrap_err()
+            .starts_with(&format!("E_INPUT_PATH: {}:", nested.display()))
+    );
+
+    let parent = missing.join("../file");
+    assert_eq!(
+        observe_file(&parent).unwrap_err(),
+        format!("E_INPUT_PATH: non-normal input path: {}", parent.display())
+    );
+    let link = root.join("link");
+    symlink(&missing, &link).unwrap();
+    assert_eq!(
+        observe_file(&link.join("../file")).unwrap_err(),
+        format!("E_INPUT_PATH: symlink input: {}", link.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn capture_plan_resolves_only_pinned_external_program_inputs() {
     use std::os::unix::fs::symlink;
 
@@ -5696,6 +5734,10 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
     for bad in [
         "../Selected.sdk/usr/lib.tbd",
         "Other.sdk/usr/lib.tbd",
+        "Selected.sdk//usr/lib.tbd",
+        "Selected.sdk/./usr/lib.tbd",
+        "Selected.sdk/usr/lib.tbd/",
+        "Selected.sdk",
         "/SDKs/Selected.sdk/usr/lib.tbd",
     ] {
         let mut invalid = request.clone();
@@ -5705,6 +5747,19 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
                 .unwrap_err()
                 .contains("outside selected SDK")
         );
+    }
+    for (target, expected) in [
+        ("Selected.sdk", "repeated SDK alias path"),
+        ("Other.sdk", "unobserved SDK alias"),
+        ("Current", "invalid SDK directory alias"),
+        ("../Current.sdk", "invalid SDK alias declaration"),
+    ] {
+        let mut bad = request.clone();
+        let alias = &mut bad["documents"][support::CONFIG]["environment"]["inputs"][0]["sdk_alias"];
+        alias["links"][0]["target"] = json!(target);
+        alias["resolved"] = json!("Different.sdk/usr/missing.tbd");
+        let error = collect(&bad).unwrap_err();
+        assert!(error.contains(expected), "{target}: {error}");
     }
     if platform != "macos-aarch64" {
         assert!(collect(&request).unwrap_err().contains("platform"));
@@ -5875,6 +5930,15 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
     let collect = |q: &Value| {
         chrono_judge_registration::inputs::capture_plan_at(q.to_string().as_bytes(), &root)
     };
+    let mut above = request.clone();
+    let entry = &mut above["documents"][support::CONFIG]["environment"]["inputs"][0];
+    entry["location"] = json!("/link/bin");
+    entry["system_alias"]["links"] = json!([{"path":"/link","target":"../outside"}]);
+    assert!(
+        collect(&above)
+            .unwrap_err()
+            .contains("system link target goes above root")
+    );
     let mut bad_order = request.clone();
     bad_order["documents"][support::CONFIG]["environment"]["inputs"][0]["system_alias"]["links"]
         .as_array_mut()

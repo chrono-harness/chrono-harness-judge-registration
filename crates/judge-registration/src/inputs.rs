@@ -37,71 +37,78 @@ pub fn snapshot_schema_for(r: &Registrations) -> &'static str {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 407171e69d1d097150c61e51bb499398dd3f52da3b97c6bebee356080a8ed5af Supply path and open-handle metadata, byte count and SHA-256 stream to read_regular.
 pub(crate) fn file_identity(path: &Path) -> Result<(String, u64), String> {
     use sha2::{Digest, Sha256};
-    let regular = |metadata: std::fs::Metadata| {
-        if metadata.is_file() {
-            Ok(())
-        } else {
-            Err(format!("not a regular input file: {}", path.display()))
-        }
-    };
     let io_error = |e: std::io::Error| format!("{}: {e}", path.display());
-    regular(path.metadata().map_err(io_error)?)?;
-    let mut input = std::fs::File::open(path).map_err(io_error)?;
-    regular(input.metadata().map_err(io_error)?)?;
-    let mut hash = digest_io::IoWrapper(Sha256::new());
-    let size = std::io::copy(&mut input, &mut hash).map_err(io_error)?;
-    Ok((hex::encode(hash.0.finalize()), size))
+    read_regular(
+        path.metadata().map_err(io_error)?.is_file(),
+        || {
+            let input = std::fs::File::open(path).map_err(io_error)?;
+            let regular = input.metadata().map_err(io_error)?.is_file();
+            Ok((input, regular))
+        },
+        |mut input| {
+            let mut hash = digest_io::IoWrapper(Sha256::new());
+            let size = std::io::copy(&mut input, &mut hash).map_err(io_error)?;
+            Ok((hex::encode(hash.0.finalize()), size))
+        },
+        || format!("not a regular input file: {}", path.display()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4d2a3d48f5e7e141ae749ecbf6272b23ba243d22fdd759db5a8707550c2cdf26 Push native path components in order after relative_path and pass each prefix to input_link.
 pub(crate) fn checked_path(root: &Path, path: &str) -> Result<std::path::PathBuf, String> {
     relative_path(path)?;
     let mut prefix = root.to_path_buf();
     for part in Path::new(path).components() {
         prefix.push(part);
-        reject_link(&prefix)?;
+        input_link(&prefix, None)?;
     }
     Ok(prefix)
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn reject_link(path: &Path) -> Result<bool, String> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_symlink() => {
-            Err(format!("E_INPUT_PATH: symlink input: {}", path.display()))
-        }
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("E_INPUT_PATH: {}: {e}", path.display())),
-    }
+// verus-boundary 9d4ae97c86369b1b952eb1195e8fb1dd6d2db52dba59d84d801ef273e4af2b10 Map symlink_metadata and NotFound into link_state and render the declared or physical path.
+fn input_link(path: &Path, installed: Option<&str>) -> Result<bool, String> {
+    let node = std::fs::symlink_metadata(path)
+        .map(|m| m.is_symlink())
+        .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e));
+    link_state(
+        node,
+        installed.is_some(),
+        |e| match installed {
+            Some(location) => format!("E_INPUT_PATH: {location}: {e}"),
+            None => format!("E_INPUT_PATH: {}: {e}", path.display()),
+        },
+        || format!("E_INPUT_PATH: symlink input: {}", path.display()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f54f2d769b46e7b50a01bbde78f6ea80565841840725fe2603720cd785495c0b Iterate OS path components, supplying lexical and node observations to input_component and read_present.
 pub fn observe_file(path: &Path) -> Result<Option<(String, u64)>, String> {
     use std::path::Component;
     let mut prefix = std::path::PathBuf::new();
     for part in path.components() {
-        if matches!(part, Component::CurDir | Component::ParentDir) {
-            return Err(format!(
-                "E_INPUT_PATH: non-normal input path: {}",
-                path.display()
-            ));
-        }
-        prefix.push(part);
-        reject_link(&prefix)?;
+        input_component(
+            matches!(part, Component::CurDir),
+            matches!(part, Component::ParentDir),
+            || {
+                prefix.push(part);
+                input_link(&prefix, None)
+            },
+            || format!("E_INPUT_PATH: non-normal input path: {}", path.display()),
+        )?;
     }
-    if reject_link(path)? {
-        file_identity(path).map(Some)
-    } else {
-        Ok(None)
-    }
+    read_present(input_link(path, None)?, || file_identity(path))
 }
 
 /// An installed program can be kept outside the checkout while its declared input
 /// remains relative. Only a registered tool's final file may be a link.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8f947d9fedabbe02318868a997d59a444361904854540685415b9519ed828fbf Decode JSON and canonicalize native paths for installed_source, input_link, location checks and check_legacy_pin.
 fn installed_input(
     root: &Path,
     config: &Value,
@@ -109,66 +116,68 @@ fn installed_input(
 ) -> Result<Option<(std::path::PathBuf, (String, u64))>, String> {
     let location = input["location"].as_str().ok_or("input location missing")?;
     let path = Path::new(location);
-    if let Some(tool) = input.get("relative_to_tool") {
-        let program = schema::installed_member_program(config, schema::string(tool)?)?;
-        let bin = checked_path(root, ".chrono-harness/bin")?;
-        let name = Path::new(program)
-            .file_name()
-            .ok_or("missing installed tool name")?;
-        let executable = std::fs::canonicalize(bin.join(name))
-            .map_err(|error| format!("E_INPUT_PATH: {program}: {error}"))?;
-        if !executable.is_file() {
-            return Err(format!(
-                "E_INPUT_PATH: installed tool must be a file: {program}"
-            ));
-        }
-        let checkout = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
-        admit_installed_input_location(executable.starts_with(checkout))
-            .map_err(|error| format!("{error}: {program}"))?;
-        let installation = executable
-            .parent()
-            .ok_or("missing tool installation directory")?;
-        let member = checked_path(installation, location)?;
-        let identity = observe_file(&member)?
-            .ok_or_else(|| format!("missing installed tool member: {location}"))?;
-        if config["schema_version"] != 5 {
-            admit_installed_input_digest(schema::string(&input["sha256"])?, &identity.0)
-                .map_err(|error| format!("{error}: {location}"))?;
-        }
-        return Ok(Some((member, identity)));
-    }
-    if !installed_program_link(
+    let current = config["schema_version"] == 5;
+    let mismatch = |error: &str| format!("{error}: {location}");
+    installed_source(
+        input.get("relative_to_tool"),
         input["presence"] == "present",
         path.parent() == Some(Path::new(".chrono-harness/bin")),
         config["tools"]
             .as_array()
             .is_some_and(|tools| tools.iter().any(|tool| tool["program"] == location)),
-    ) {
-        return Ok(None);
-    };
-    relative_path(location)?;
-    let directory = checked_path(root, ".chrono-harness/bin")?;
-    let link = directory.join(path.file_name().ok_or("missing installed input name")?);
-    match std::fs::symlink_metadata(&link) {
-        Ok(metadata) if metadata.is_symlink() => {}
-        Ok(_) => return Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("E_INPUT_PATH: {location}: {error}")),
-    }
-    let target = std::fs::canonicalize(&link)
-        .map_err(|error| format!("E_INPUT_PATH: {location}: {error}"))?;
-    let checkout = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
-    admit_installed_input_location(target.starts_with(checkout))
-        .map_err(|error| format!("{error}: {location}"))?;
-    let identity = observe_file(&target)?
-        .ok_or_else(|| format!("missing installed tool input: {location}"))?;
-    if config["schema_version"] != 5 {
-        let expected = installed_input_pin(input["sha256"].as_str(), true, true, true)
-            .ok_or("legacy installed tool digest missing")?;
-        admit_installed_input_digest(expected, &identity.0)
-            .map_err(|error| format!("{error}: {location}"))?;
-    }
-    Ok(Some((target, identity)))
+        |tool| {
+            let program = schema::installed_member_program(config, schema::string(tool)?)?;
+            let bin = checked_path(root, ".chrono-harness/bin")?;
+            let name = Path::new(program)
+                .file_name()
+                .ok_or("missing installed tool name")?;
+            let executable = std::fs::canonicalize(bin.join(name))
+                .map_err(|error| format!("E_INPUT_PATH: {program}: {error}"))?;
+            require_regular(executable.is_file(), || {
+                format!("E_INPUT_PATH: installed tool must be a file: {program}")
+            })?;
+            let checkout = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+            admit_installed_input_location(executable.starts_with(checkout))
+                .map_err(|error| format!("{error}: {program}"))?;
+            let installation = executable
+                .parent()
+                .ok_or("missing tool installation directory")?;
+            let member = checked_path(installation, location)?;
+            let identity = observe_file(&member)?
+                .ok_or_else(|| format!("missing installed tool member: {location}"))?;
+            check_legacy_pin(
+                current,
+                &identity.0,
+                || schema::string(&input["sha256"]),
+                mismatch,
+            )?;
+            Ok((member, identity))
+        },
+        || {
+            relative_path(location)?;
+            let directory = checked_path(root, ".chrono-harness/bin")?;
+            let link = directory.join(path.file_name().ok_or("missing installed input name")?);
+            read_present(input_link(&link, Some(location))?, || {
+                let target = std::fs::canonicalize(&link)
+                    .map_err(|error| format!("E_INPUT_PATH: {location}: {error}"))?;
+                let checkout = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+                admit_installed_input_location(target.starts_with(checkout))
+                    .map_err(|error| format!("{error}: {location}"))?;
+                let identity = observe_file(&target)?
+                    .ok_or_else(|| format!("missing installed tool input: {location}"))?;
+                check_legacy_pin(
+                    current,
+                    &identity.0,
+                    || {
+                        installed_input_pin(input["sha256"].as_str(), true, true, true)
+                            .ok_or_else(|| "legacy installed tool digest missing".to_string())
+                    },
+                    mismatch,
+                )?;
+                Ok((target, identity))
+            })
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1222,6 +1231,123 @@ pub fn effective_evidence(schema: &str, mut endpoints: Value) -> Result<Value, S
 }
 
 verus! {
+fn require_regular<F: FnOnce() -> String>(regular: bool, invalid: F) -> (out: Result<(), String>)
+    requires invalid.requires(()),
+    ensures if regular { out == Ok(()) } else { out.is_err() && invalid.ensures((), out->Err_0) },
+{
+    if regular { Ok(()) } else { Err(invalid()) }
+}
+
+/// The path and the open handle must both denote a regular file.
+fn read_regular<H, O, R, D>(
+    regular: bool, open: O, read: R, invalid: D,
+) -> (out: Result<(String, u64), String>)
+    where O: FnOnce() -> Result<(H, bool), String>,
+          R: FnOnce(H) -> Result<(String, u64), String>, D: FnOnce() -> String,
+    requires open.requires(()), forall|h: H| read.requires((h,)), invalid.requires(()),
+    ensures if !regular { out.is_err() && invalid.ensures((), out->Err_0) } else {
+        (out.is_err() && open.ensures((), Err::<(H, bool), String>(out->Err_0))) ||
+        exists|row: (H, bool)| #[trigger] open.ensures((), Ok::<(H, bool), String>(row)) &&
+            (if row.1 { read.ensures((row.0,), out) }
+             else { out.is_err() && invalid.ensures((), out->Err_0) })
+    },
+{
+    if !regular { return Err(invalid()); }
+    let row = open()?;
+    assert(open.ensures((), Ok::<(H, bool), String>(row)));
+    require_regular(row.1, invalid)?;
+    read(row.0)
+}
+
+/// Only NotFound denotes an absent node. An ordinary input may never follow a link.
+fn link_state<E, F: FnOnce(E) -> String, D: FnOnce() -> String>(
+    node: Result<bool, (bool, E)>, installed: bool, io: F, forbidden: D,
+) -> (out: Result<bool, String>)
+    requires forall|e: E| io.requires((e,)), forbidden.requires(()),
+    ensures match node {
+        Err((true, _)) => out == Ok(false),
+        Err((false, e)) => out.is_err() && io.ensures((e,), out->Err_0),
+        Ok(true) if !installed => out.is_err() && forbidden.ensures((), out->Err_0),
+        Ok(link) => out == Ok(!installed || link),
+    },
+{
+    match node {
+        Err((true, _)) => Ok(false),
+        Err((false, e)) => Err(io(e)),
+        Ok(true) if !installed => Err(forbidden()),
+        Ok(link) => Ok(!installed || link),
+    }
+}
+
+fn input_component<F: FnOnce() -> Result<bool, String>, D: FnOnce() -> String>(
+    current: bool, parent: bool, visit: F, invalid: D,
+) -> (out: Result<(), String>)
+    requires visit.requires(()), invalid.requires(()),
+    ensures if current || parent { out.is_err() && invalid.ensures((), out->Err_0) }
+        else { match out {
+            Ok(()) => visit.ensures((), Ok(true)) || visit.ensures((), Ok(false)),
+            Err(e) => visit.ensures((), Err(e)),
+        }},
+{
+    if current || parent { return Err(invalid()); }
+    let _exists = visit()?;
+    Ok(())
+}
+
+fn read_present<T, F: FnOnce() -> Result<T, String>>(
+    exists: bool, read: F,
+) -> (out: Result<Option<T>, String>)
+    requires read.requires(()),
+    ensures if !exists { out == Ok(None) } else { match out {
+        Ok(Some(t)) => read.ensures((), Ok(t)),
+        Err(e) => read.ensures((), Err(e)),
+        _ => false,
+    }},
+{
+    if !exists { return Ok(None); }
+    Ok(Some(read()?))
+}
+
+fn installed_source<T, U, M, P>(
+    tool: Option<U>, present: bool, bin: bool, registered: bool, member: M, program: P,
+) -> (out: Result<Option<T>, String>)
+    where M: FnOnce(U) -> Result<T, String>, P: FnOnce() -> Result<Option<T>, String>,
+    requires forall|t: U| member.requires((t,)), program.requires(()),
+    ensures match tool {
+        Some(t) => match out {
+            Ok(Some(value)) => member.ensures((t,), Ok(value)),
+            Err(e) => member.ensures((t,), Err(e)),
+            _ => false,
+        },
+        None if present && bin && registered => program.ensures((), out),
+        None => out == Ok(None),
+    },
+{
+    if let Some(t) = tool { return Ok(Some(member(t)?)); }
+    if !installed_program_link(present, bin, registered) { return Ok(None); }
+    program()
+}
+
+fn check_legacy_pin<'a, F: FnOnce() -> Result<&'a str, String>, D: FnOnce(&'static str) -> String>(
+    current: bool, digest: &str, pin: F, mismatch: D,
+) -> (out: Result<(), String>)
+    requires pin.requires(()), forall|s: &'static str| mismatch.requires((s,)),
+    ensures if current { out == Ok(()) } else {
+        (out.is_err() && pin.ensures((), Err::<&str, String>(out->Err_0))) ||
+        exists|p: &str| #[trigger] pin.ensures((), Ok::<&str, String>(p)) &&
+            (if p@ == digest@ { out == Ok(()) }
+             else { out.is_err() && mismatch.ensures(("E_INPUT_IDENTITY: installed tool input digest differs",), out->Err_0) })
+    },
+{
+    if current { return Ok(()); }
+    let expected = pin()?;
+    assert(pin.ensures((), Ok::<&str, String>(expected)));
+    match admit_installed_input_digest(expected, digest) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(mismatch(e)),
+    }
+}
+
 /// A larger integer must be written as canonical decimal text.
 pub(crate) fn text_length(n: u64) -> (text: bool)
     ensures text == (n > 9007199254740991),
