@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           cargo build --release --locked --manifest-path crates/judge-registration/Cargo.toml
           cargo run --quiet --release --locked --manifest-path crates/judge-registration-tests/Cargo.toml --example release_observation -- build
-      - uses: jdx/mise-action@v5.6.1
+      - uses: jdx/mise-action@v5.6.2
         if: matrix.platform != 'linux-aarch64'
         with:
           version: 2026.11.12
@@ -117,7 +117,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
     permissions:
       contents: write
-    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@bd6d51ce930c7cf1c9fd969d393beab45c929709
+    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@33beebf4331bbc6ea2cff63c95b8e42d9392b7fd
     with:
       binary: chrono-judge-registration
       tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
