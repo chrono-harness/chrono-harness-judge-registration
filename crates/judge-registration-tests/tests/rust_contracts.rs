@@ -464,6 +464,59 @@ mod native {
     }
 
     #[test]
+    fn rejects_missing_profiles_before_reading_a_project() {
+        let host = Host::new();
+        for (entry, reason) in [
+            (
+                json!({"schema":"chrono-git-configs/v3"}),
+                "unsupported configuration",
+            ),
+            (
+                json!({"schema":"chrono-git-configs/v1","platforms":{}}),
+                "no registered platform profiles",
+            ),
+            (
+                json!({"schema":"chrono-git-configs/v2","platforms":{"one":{"configurations":[]}}}),
+                "platform has no configurations",
+            ),
+        ] {
+            write(host.dir.path(), CONFIG, &entry);
+            let error = host.check(None).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn root_diagnostics_select_the_first_broken_obligation() {
+        let mut host = Host::new();
+        let argv = json!(["--no-verify", "--verify-function=page", SOURCE]);
+        host.projects["projects"][0]["actions"]["verus"]["argv"] = argv;
+        host.map["execution_plans"]["test:api-tests"]["operations"] = json!(["contracts"]);
+        let only = |host: &Host, expected: &str| {
+            let errors = host.check(Some("api")).unwrap();
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert!(
+                errors.iter().all(|line| line.ends_with(expected)),
+                "{errors:?}"
+            );
+        };
+        only(&host, "schedule prove in test:api-tests");
+        host.map["execution_plans"]["test:api-tests"]["operations"] = json!(["contracts", "prove"]);
+        only(&host, "prove must use both strict Verus flags");
+        host.projects["projects"][0]["actions"]["verus"]["argv"] = json!([
+            "--no-cheating",
+            "--no-external-by-default",
+            "--no-verify",
+            "--verify-function=page",
+            SOURCE
+        ]);
+        only(
+            &host,
+            "prove: --no-verify restricts production verification",
+        );
+    }
+
+    #[test]
     fn composes_platform_profiles_and_project_fragments() {
         let mut host = Host::new();
         let config = std::fs::read(host.dir.path().join(CONFIG)).unwrap();
