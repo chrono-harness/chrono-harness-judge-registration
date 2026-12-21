@@ -5643,6 +5643,113 @@ fn migration_documents() -> (support::Values, support::Values) {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn historical_definitions_and_replacements_precede_node_owner_and_method_errors() {
+    let mut host = Host::new();
+    let (converted, docs) = migration_documents();
+    let mut raw = converted.clone();
+    let original = json!({"id":"before","path":"old.sh","actions":{
+        "execute":{"operation":"script.s","tool":"sh","argv":["old.sh"]}
+    }});
+    raw.get_mut(support::PROJECTS).unwrap()["scripts"] = json!([original]);
+    for (path, value) in &raw {
+        write(host.root(), path, value);
+    }
+    host.base = commit(host.root());
+    fs::write(host.root().join("s.sh"), "fixture").unwrap();
+    host.candidate = commit(host.root());
+    let _ = request_fixture::sealed(&host, host.context(), false);
+    fs::write(
+        host.root().join(".chrono-harness/state/migration-probe"),
+        "sh 4.2.1\n",
+    )
+    .unwrap();
+    let run = |profile: &Value, historical: &Value| {
+        let mut candidate = docs.clone();
+        candidate.get_mut(support::WORKFLOW).unwrap()["historical_profiles"][0] = profile.clone();
+        write(
+            host.root(),
+            ".chrono-harness/state/selector-plan.json",
+            &json!({"mappings":profile["mappings"],"historical":historical,"values":converted}),
+        );
+        chrono_judge_registration::interpret(
+            host.root(),
+            &host.base,
+            &host.candidate,
+            support::CONFIG,
+            raw.clone(),
+            candidate,
+            &Default::default(),
+        )
+        .map(|(_, _, view)| view)
+    };
+
+    let mut profile = docs[support::WORKFLOW]["historical_profiles"][0].clone();
+    let record = json!({"collection":"scripts","id":"before","definition":original,"nodes":["script:before"]});
+    let source =
+        json!({"owner":"script:before","operation":"script.s","tool":"sh","argv":["old.sh"]});
+    let target = json!({"owner":"script:s","operation":"script.s","tool":"sh","argv":["s.sh"]});
+    let replacement = json!({"from":source,"to":target,"reason":"move the registered script"});
+    let script = json!({"from":"script:before","to":"script:s"});
+    let owner = json!({"from":"owner:before","to":"owner:s"});
+    let history = json!({"script:before":[["script:before",original]]});
+    let invalid = "E_MIGRATION: method replacement must bind original and unique candidate methods with an explicit owner mapping";
+    profile["legacy_records"] = json!([record]);
+    profile["legacy_records"][0]["definition"]["path"] = json!("different.sh");
+    profile["method_replacements"] = json!([replacement]);
+    assert_eq!(
+        run(&profile, &json!({})).unwrap_err(),
+        "E_MIGRATION: historical definition mismatch"
+    );
+    profile["legacy_records"][0] = record.clone();
+    assert_eq!(
+        run(&profile, &json!({})).unwrap_err(),
+        "E_MIGRATION: lost historical definition"
+    );
+    assert_eq!(run(&profile, &history).unwrap_err(), invalid);
+
+    profile["mappings"] = json!([script, owner]);
+    profile["legacy_records"] = json!([record, record]);
+    assert_eq!(run(&profile, &history).unwrap_err(), invalid);
+    profile["legacy_records"][1]["definition"]["id"] = json!("invalid");
+    assert_eq!(
+        run(&profile, &history).unwrap_err(),
+        "E_MIGRATION: historical definition mismatch"
+    );
+    profile["legacy_records"] = json!([record]);
+    profile["method_replacements"][0]["from"]["argv"] = json!(["wrong.sh"]);
+    assert_eq!(run(&profile, &history).unwrap_err(), invalid);
+    profile["method_replacements"][0] = replacement.clone();
+    profile["method_replacements"][0]["to"]["argv"] = json!(["wrong.sh"]);
+    assert_eq!(run(&profile, &history).unwrap_err(), invalid);
+
+    profile["method_replacements"] = json!([]);
+    profile["mappings"] = json!([script, script]);
+    assert_eq!(
+        run(&profile, &history).unwrap_err(),
+        "E_MIGRATION: missing/ambiguous mapping to unique candidate identity"
+    );
+    profile["mappings"] = json!([script]);
+    assert_eq!(
+        run(&profile, &history).unwrap_err(),
+        "E_MIGRATION: missing retired owner mapping"
+    );
+    profile["mappings"] = json!([script, owner]);
+    assert_eq!(
+        run(&profile, &history).unwrap_err(),
+        "E_MIGRATION: historical method changed without supported mapping"
+    );
+    profile["method_replacements"] = json!([replacement]);
+    let view = run(&profile, &history).unwrap();
+    assert_eq!(view["historical"], history);
+    assert_eq!(
+        view["conversion"]["output"]["mappings"],
+        profile["mappings"]
+    );
+    assert_eq!(view["base"], json!(converted));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn migration_validator_defers_only_its_dependencies() {
     use chrono_judge_registration::downstream_validator;
     let mut docs = support::values();
