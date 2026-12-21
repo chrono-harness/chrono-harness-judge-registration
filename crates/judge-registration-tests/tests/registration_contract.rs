@@ -2201,6 +2201,44 @@ fn registration_checks_native_push_preparation_for_unit_and_collection() {
             result["outputs"]["registration_view"].is_object(),
             "{result:#}"
         );
+        let reject = |bad: &Value, expected: &str| {
+            let (exit, result) = invoke(bad.clone());
+            assert_eq!(exit, 2, "{result:#}");
+            assert!(
+                result["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["code"] == "E_INPUT" && f["message"] == expected),
+                "{expected}: {result:#}"
+            );
+        };
+        let mut bad = req.clone();
+        let prep = "/observations/preparation/result";
+        bad.pointer_mut(prep).unwrap()["source"] = json!("local");
+        bad.pointer_mut(prep).unwrap()["evidence"]["report_sha256"] = json!("0".repeat(64));
+        bad.pointer_mut(prep).unwrap()["evidence"]["payload"] = Value::Null;
+        reject(&bad, "native push context differs from its CI preparation");
+        bad.pointer_mut(prep).unwrap()["source"] = json!("ci");
+        reject(&bad, "fixture original digest mismatch");
+        bad.pointer_mut(prep).unwrap()["evidence"]["report_sha256"] = record["sha256"].clone();
+        reject(&bad, "missing fixture field path");
+
+        let mut wrong_range = report.clone();
+        wrong_range["event_head"] = json!(h.base);
+        let other = original("wrong-range", &wrong_range);
+        let mut no_ref = payload.clone();
+        no_ref["ref"] = Value::Null;
+        let evidence = &mut bad.pointer_mut(prep).unwrap()["evidence"];
+        evidence["report_path"] = other["path"].clone();
+        evidence["report_sha256"] = other["sha256"].clone();
+        evidence["payload"] = original("missing-ref", &no_ref);
+        reject(&bad, "expected nonempty string");
+        bad.pointer_mut(prep).unwrap()["evidence"]["payload"] = event.clone();
+        reject(&bad, "native push originals differ from the CI preparation");
+        no_ref["repository"]["full_name"] = json!("example/other");
+        bad.pointer_mut(prep).unwrap()["evidence"]["payload"] = original("other-no-ref", &no_ref);
+        reject(&bad, "native push originals differ from the CI preparation");
         for (field, invalid) in [
             ("/source", json!("local")),
             ("/scope", Value::Null),
@@ -2257,6 +2295,78 @@ fn registration_accepts_v2_publication_and_local_origins() {
     });
     let (exit, report) = h.run_context(fixed.clone());
     assert_eq!(exit, 0, "{report:#}");
+    // Repair one error at a time. Local evidence is checked only after the publication.
+    let mut broken = fixed.clone();
+    broken["integration_evidence"] = json!("bad");
+    let failures = [
+        (
+            "/head_publication/activity",
+            json!(0),
+            "head publication activity requires a positive integer",
+        ),
+        (
+            "/head_publication/head",
+            json!("bad"),
+            "expected full nonzero lowercase commit OID",
+        ),
+        (
+            "/head_publication/published_at",
+            json!("2026-01-01T00:59:53+01:00"),
+            "context time must be UTC RFC3339",
+        ),
+        ("/target_ref", Value::Null, "expected nonempty string"),
+        (
+            "/first_remote_commit",
+            json!("bad"),
+            "expected full nonzero lowercase commit OID",
+        ),
+        ("/target_commit", Value::Null, "expected nonempty string"),
+        (
+            "/publication_activity",
+            json!(0),
+            "publication publication_activity requires a positive integer",
+        ),
+        (
+            "/target_activity",
+            json!(0),
+            "publication target_activity requires a positive integer",
+        ),
+        (
+            "/source_ref",
+            json!("other"),
+            "GitHub publication disagrees with enclosing context",
+        ),
+    ];
+    let reject = |value: &Value, expected: &str| {
+        let (exit, report) = h.run_context(value.clone());
+        assert_eq!(exit, 2, "{report:#}");
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "E_INPUT" && f["message"] == expected),
+            "{expected}: {report:#}"
+        );
+    };
+    let key = "github_branch_publication";
+    for (path, invalid, _) in &failures {
+        *broken[key].pointer_mut(path).unwrap() = invalid.clone();
+    }
+    broken[key]["extra"] = json!(1);
+    broken[key]["head_publication"]["nested"] = json!(1);
+    reject(&broken, "unknown field extra");
+    broken[key].as_object_mut().unwrap().remove("extra");
+    reject(&broken, "unknown field nested");
+    broken[key]["head_publication"]
+        .as_object_mut()
+        .unwrap()
+        .remove("nested");
+    for (path, _, expected) in failures {
+        reject(&broken, expected);
+        *broken[key].pointer_mut(path).unwrap() = fixed[key].pointer(path).unwrap().clone();
+    }
+    reject(&broken, "invalid integration evidence digest");
     for (field, invalid) in [
         ("extra", json!(true)),
         ("activity", json!(0)),

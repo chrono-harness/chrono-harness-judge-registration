@@ -229,6 +229,108 @@ fn activity_id(id: Option<u64>) -> (valid: bool)
     ensures valid == (id matches Some(value) && value > 0),
 { match id { Some(value) => value != 0, None => false } }
 
+fn head_publication<O, T>(shape: Result<()>, activity: Option<u64>, oid: O, time: T)
+    -> (out: Result<()>)
+    where O: FnOnce() -> Result<()>, T: FnOnce() -> Result<()>,
+    requires oid.requires(()), time.requires(()),
+    ensures if shape.is_err() { out == shape }
+        else if activity matches Some(id) && id > 0 {
+            (out.is_err() && oid.ensures((), out)) ||
+            (oid.ensures((), Ok(())) && time.ensures((), out))
+        } else { out matches Err(e) && e@ == "head publication activity requires a positive integer"@ },
+{
+    shape?;
+    if !activity_id(activity) {
+        return Err("head publication activity requires a positive integer".to_string());
+    }
+    oid()?;
+    time()
+}
+
+spec fn publication_keys() -> Seq<&'static str> {
+    seq!["repository", "target_repository", "source_ref", "target_ref", "published_at"]
+}
+
+fn publication_fields<F, O>(text: F, oid: O) -> (out: Result<()>)
+    where F: Fn(&'static str) -> Result<()>, O: Fn(&'static str) -> Result<()>,
+    requires forall|k: &'static str| #[trigger] text.requires((k,)),
+        forall|k: &'static str| #[trigger] oid.requires((k,)),
+    ensures (out.is_err() && exists|n: int| 0 <= n < 5 &&
+        #[trigger] text.ensures((publication_keys()[n],), out) &&
+        forall|j: int| 0 <= j < n ==> #[trigger] text.ensures((publication_keys()[j],), Ok(()))) ||
+        ((forall|j: int| 0 <= j < 5 ==> #[trigger] text.ensures((publication_keys()[j],), Ok(()))) &&
+            ((out.is_err() && oid.ensures(("first_remote_commit",), out)) ||
+            (oid.ensures(("first_remote_commit",), Ok(())) && oid.ensures(("target_commit",), out)))),
+{
+    let keys = ["repository", "target_repository", "source_ref", "target_ref", "published_at"];
+    assert(keys@ =~= publication_keys());
+    for i in 0..5usize
+        invariant
+            keys@ == publication_keys(),
+            forall|k: &'static str| #[trigger] text.requires((k,)),
+            forall|j: int| 0 <= j < i ==> #[trigger] text.ensures((publication_keys()[j],), Ok(())),
+    {
+        let checked = text(keys[i]);
+        assert(text.ensures((publication_keys()[i as int],), checked));
+        checked?;
+    }
+    oid("first_remote_commit")?;
+    oid("target_commit")
+}
+
+fn publication_binding(activity: Option<u64>, target: Option<u64>, kind: Option<&str>,
+    branch: bool, started: bool) -> (out: Result<()>)
+    ensures if !(activity matches Some(id) && id > 0) {
+        out matches Err(e) && e@ == "publication publication_activity requires a positive integer"@
+    } else if !(target matches Some(id) && id > 0) {
+        out matches Err(e) && e@ == "publication target_activity requires a positive integer"@
+    } else if facts::same_text(kind, "integration") && branch && started { out == Ok(()) }
+    else { out matches Err(e) && e@ == "GitHub publication disagrees with enclosing context"@ },
+{
+    if !activity_id(activity) {
+        return Err("publication publication_activity requires a positive integer".to_string());
+    }
+    if !activity_id(target) {
+        return Err("publication target_activity requires a positive integer".to_string());
+    }
+    if !publication_matches(kind, branch, started) {
+        return Err("GitHub publication disagrees with enclosing context".to_string());
+    }
+    Ok(())
+}
+
+fn publication_checks<P, H, F, B>(shape: Result<()>, push: Option<P>, head: H, fields: F, bind: B)
+    -> (out: Result<()>)
+    where H: FnOnce(P) -> Result<()>, F: FnOnce() -> Result<()>, B: FnOnce() -> Result<()>,
+    requires forall|p: P| #[trigger] head.requires((p,)), fields.requires(()), bind.requires(()),
+    ensures if shape.is_err() { out == shape } else {
+        (push matches Some(p) && out.is_err() && head.ensures((p,), out)) ||
+        ((push.is_none() || (push matches Some(p) && head.ensures((p,), Ok(())))) && (
+            (out.is_err() && fields.ensures((), out)) ||
+            (fields.ensures((), Ok(())) && bind.ensures((), out))))
+    },
+{
+    shape?;
+    if let Some(value) = push { head(value)?; }
+    fields()?;
+    bind()
+}
+
+fn validate_origin<P, N, G, L>(push: bool, native: N, publication: Option<P>, github: G, local: L)
+    -> (out: Result<()>)
+    where N: FnOnce() -> Result<()>, G: FnOnce(P) -> Result<()>, L: FnOnce() -> Result<()>,
+    requires native.requires(()), forall|p: P| #[trigger] github.requires((p,)), local.requires(()),
+    ensures if push { native.ensures((), out) } else { match publication {
+        None => local.ensures((), out),
+        Some(p) => (out.is_err() && github.ensures((p,), out)) ||
+            (github.ensures((p,), Ok(())) && local.ensures((), out)),
+    } },
+{
+    if push { return native(); }
+    if let Some(value) = publication { github(value)?; }
+    local()
+}
+
 fn publication_matches(kind: Option<&str>, branch: bool, started: bool) -> (ok: bool)
     ensures ok == (facts::same_text(kind, "integration") && branch && started),
 { kind == Some("integration") && branch && started }
@@ -530,6 +632,76 @@ pub(crate) fn admit_push_preparation(
     scope_matches && context_matches && report_matches && detection_matches && event_matches
 }
 
+// Thread the same stream through both reads. A bad report stops before the payload.
+fn read_push_pair<S, K, T, F>(stream: S, report: K, payload: K, read: F) -> (out: Result<(T, T)>)
+    where F: Fn(S, K) -> Result<(S, T)>,
+    requires forall|s: S, k: K| #[trigger] read.requires((s, k)),
+    ensures (out matches Err(e) && read.ensures((stream, report), Err(e))) ||
+        exists|next: S, r: T| #[trigger] read.ensures((stream, report), Ok((next, r))) && (
+            (out matches Err(e) && read.ensures((next, payload), Err(e))) ||
+            exists|last: S, p: T| #[trigger] read.ensures((next, payload), Ok((last, p)))
+                && out == Ok((r, p))),
+{
+    let (next, r) = read(stream, report)?;
+    assert(read.ensures((stream, report), Ok((next, r))));
+    let (_last, p) = read(next, payload)?;
+    assert(read.ensures((next, payload), Ok((_last, p))));
+    Ok((r, p))
+}
+
+fn push_preparation<T, R, V>(scope: bool, context: bool, originals: R, validate: V)
+    -> (out: Result<()>)
+    where R: FnOnce() -> Result<(T, T)>, V: FnOnce(T, T) -> Result<()>,
+    requires originals.requires(()), forall|r:T, p:T| #[trigger] validate.requires((r, p)),
+    ensures if !scope || !context {
+        out matches Err(e) && e@ == "native push context differs from its CI preparation"@
+    } else {
+        (out matches Err(e) && originals.ensures((), Err(e))) ||
+        exists|r:T, p:T| #[trigger] originals.ensures((), Ok((r, p))) && validate.ensures((r, p), out)
+    },
+{
+    if !scope || !context {
+        return Err("native push context differs from its CI preparation".to_string());
+    }
+    let (report, payload) = originals()?;
+    assert(originals.ensures((), Ok((report, payload))));
+    validate(report, payload)
+}
+
+fn push_record(schema: Option<&str>, origin: bool, head: bool, report_digest: Option<bool>)
+    -> (ok: bool)
+    ensures ok == (origin && head && match report_digest {
+        None => facts::same_text(schema, "chrono-ci-detection/v2"),
+        Some(digest) => facts::same_text(schema, "chrono-ci-inputs/v1") && digest,
+    }),
+{
+    match report_digest {
+        None => schema == Some("chrono-ci-detection/v2") && origin && head,
+        Some(digest) => schema == Some("chrono-ci-inputs/v1") && origin && head && digest,
+    }
+}
+
+// Read the repository and resolve the ref before returning a range mismatch.
+fn push_originals<'a, F>(scope: bool, context: bool, report: bool, detection: bool,
+    repository: Result<&'a str>, event: F) -> (out: Result<()>)
+    where F: FnOnce(&'a str) -> Result<bool>,
+    requires forall|repo: &'a str| #[trigger] event.requires((repo,)),
+    ensures match repository {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(repo) => (out matches Err(e) && event.ensures((repo,), Err(e))) ||
+            exists|valid: bool| #[trigger] event.ensures((repo,), Ok(valid)) &&
+                if scope && context && report && detection && valid { out == Ok(()) }
+                else { out matches Err(e) && e@ == "native push originals differ from the CI preparation"@ },
+    },
+{
+    let repo = repository?;
+    let valid = event(repo)?;
+    if !admit_push_preparation(scope, context, report, detection, valid) {
+        return Err("native push originals differ from the CI preparation".to_string());
+    }
+    Ok(())
+}
+
 enum PushBranch<'a> { Reject, Direct, Provider(&'a str) }
 
 fn push_branch<'a, 'b, T, I>(branch: Option<&'a str>, target: T, integration: I)
@@ -697,7 +869,7 @@ pub fn registered_push_ref(
 
 /// Read the two originals through the retained-artifacts protocol.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5f3cdb18dda8f13a64771149f5056bbb4d589417c95a8304c2b27e1ef79c8b4a Deserialize the retained report and payload and pass the fixed range, provider lookup and observed event fields to push_origin, push_event and admit_push_preparation.
+// verus-boundary 1c75d07850296e1dbf8d9b718ed6fbd986cb0892695dc74cf5fb798771193cbe Serialize the scope and read JSON fields and retained bytes for push_preparation, read_push_pair, push_record and push_originals. Resolve the provider from candidate Git bytes.
 fn validate_native_push(
     req: &Request,
     reader: &historical_git::InstalledGit<'_>,
@@ -722,73 +894,86 @@ fn validate_native_push(
             preparation["candidate"] == candidate,
         ),
     );
-    if !scope_matches || !context_matches {
-        return Err("native push context differs from its CI preparation".into());
-    }
-    let (report, payload) = runner_session::Stream::with(
-        "retained-artifacts-v1",
-        Some(&req.candidate.root),
-        |originals| {
-            let mut read = |reference: &Value| -> Result<Value> {
-                let text: String = originals
-                    .exchange(&value!({"operation":"read-original","original":reference}))?;
-                wire::decode(text.as_bytes())
-            };
-            let report = read(&value!({
-                "path":evidence["report_path"], "sha256":evidence["report_sha256"]
-            }))?;
-            Ok((report, read(&evidence["payload"])?))
-        },
-    )?;
-    let detection = &report["detection"];
-    let matches_range = |record: &Value| {
-        push_origin(
-            record["event"].as_str(),
-            record["source"].as_str(),
-            record["initial"].as_bool(),
-            record["base"] == base,
-            record["candidate"] == candidate,
-        ) && record["event_head"] == candidate
-    };
-    let report_matches = report["schema"] == "chrono-ci-inputs/v1"
-        && matches_range(&report)
-        && report["full_context"]["semantic_digest"] == req.context.sha256;
-    let detection_matches =
-        detection["schema"] == "chrono-ci-detection/v2" && matches_range(detection);
-    let repository = schema::string(&detection["repository"])?;
-    let event_matches = push_event(
-        payload["repository"]["full_name"] == repository,
-        || {
-            registered_push_ref(
-                config,
-                workflow,
-                &report,
-                schema::string(&payload["ref"])?,
-                |path| reader.blob(&req.candidate.root, candidate, path),
-            )
-        },
-        payload["before"] == base,
-        payload["after"] == candidate,
-        payload["created"].as_bool(),
-        payload["deleted"].as_bool(),
-    )?;
-    if !admit_push_preparation(
+    push_preparation(
         scope_matches,
         context_matches,
-        report_matches,
-        detection_matches,
-        event_matches,
-    ) {
-        return Err("native push originals differ from the CI preparation".into());
-    }
-    Ok(())
+        || {
+            runner_session::Stream::with(
+                "retained-artifacts-v1",
+                Some(&req.candidate.root),
+                |originals| {
+                    let report = value!({
+                        "path":evidence["report_path"], "sha256":evidence["report_sha256"]
+                    });
+                    read_push_pair(
+                        originals,
+                        &report,
+                        &evidence["payload"],
+                        |stream, reference| {
+                            let text: String = stream.exchange(
+                                &value!({"operation":"read-original","original":reference}),
+                            )?;
+                            Ok((stream, wire::decode::<Value>(text.as_bytes())?))
+                        },
+                    )
+                },
+            )
+        },
+        |report, payload| {
+            let detection = &report["detection"];
+            let origin = |record: &Value| {
+                push_origin(
+                    record["event"].as_str(),
+                    record["source"].as_str(),
+                    record["initial"].as_bool(),
+                    record["base"] == base,
+                    record["candidate"] == candidate,
+                )
+            };
+            push_originals(
+                scope_matches,
+                context_matches,
+                push_record(
+                    report["schema"].as_str(),
+                    origin(&report),
+                    report["event_head"] == candidate,
+                    Some(report["full_context"]["semantic_digest"] == req.context.sha256),
+                ),
+                push_record(
+                    detection["schema"].as_str(),
+                    origin(detection),
+                    detection["event_head"] == candidate,
+                    None,
+                ),
+                schema::string(&detection["repository"]),
+                |repository| {
+                    push_event(
+                        payload["repository"]["full_name"] == repository,
+                        || {
+                            registered_push_ref(
+                                config,
+                                workflow,
+                                &report,
+                                schema::string(&payload["ref"])?,
+                                |path| reader.blob(&req.candidate.root, candidate, path),
+                            )
+                        },
+                        payload["before"] == base,
+                        payload["after"] == candidate,
+                        payload["created"].as_bool(),
+                        payload["deleted"].as_bool(),
+                    )
+                },
+            )
+        },
+    )
 }
 
 /// Validate the published origin's wire shape. Workflow binds the evidence to the native run.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ba8b87ac3a7423fb2d07b1ca47d8d7ba99a57db3889bfbe529b9c59cf51186c8 Read publication fields and OIDs and supply activity IDs, ref and timestamp comparisons to activity_id and publication_matches.
+// verus-boundary 1dfd2eed6e7ca219060c24af6c3c4eb614a4c2166618fd643baa205eaf10d851 Borrow publication JSON for publication_checks, head_publication, publication_fields and publication_binding. Parse head time with the native RFC3339 reader.
 fn validate_github_branch_publication(context: &Value, publication: &Value) -> Result<()> {
-    schema::object(
+    let shape = schema::object(
         publication,
         &[
             "repository",
@@ -802,41 +987,35 @@ fn validate_github_branch_publication(context: &Value, publication: &Value) -> R
             "target_commit",
         ],
         &["head_publication"],
-    )?;
-    if let Some(push) = publication.get("head_publication") {
-        schema::object(push, &["activity", "head", "published_at"], &[])?;
-        if !activity_id(push["activity"].as_u64()) {
-            return Err("head publication activity requires a positive integer".into());
-        }
-        facts::full_oid(schema::string(&push["head"])?)?;
-        validate_context_time(&push["published_at"])?;
-    }
-    for field in [
-        "repository",
-        "target_repository",
-        "source_ref",
-        "target_ref",
-        "published_at",
-    ] {
-        schema::string(&publication[field])?;
-    }
-    for field in ["first_remote_commit", "target_commit"] {
-        facts::full_oid(schema::string(&publication[field])?)?;
-    }
-    for field in ["publication_activity", "target_activity"] {
-        if !activity_id(publication[field].as_u64()) {
-            return Err(format!("publication {field} requires a positive integer"));
-        }
-    }
-    // branch_started_at is independently checked as UTC RFC3339.
-    if !publication_matches(
-        context["run_kind"].as_str(),
-        publication["source_ref"] == context["branch_ref"],
-        publication["published_at"] == context["branch_started_at"],
-    ) {
-        return Err("GitHub publication disagrees with enclosing context".into());
-    }
-    Ok(())
+    )
+    .map(|_| ());
+    publication_checks(
+        shape,
+        publication.get("head_publication"),
+        |push| {
+            head_publication(
+                schema::object(push, &["activity", "head", "published_at"], &[]).map(|_| ()),
+                push["activity"].as_u64(),
+                || facts::full_oid(schema::string(&push["head"])?),
+                || validate_context_time(&push["published_at"]),
+            )
+        },
+        || {
+            publication_fields(
+                |key| schema::string(&publication[key]).map(|_| ()),
+                |key| facts::full_oid(schema::string(&publication[key])?),
+            )
+        },
+        || {
+            publication_binding(
+                publication["publication_activity"].as_u64(),
+                publication["target_activity"].as_u64(),
+                context["run_kind"].as_str(),
+                publication["source_ref"] == context["branch_ref"],
+                publication["published_at"] == context["branch_started_at"],
+            )
+        },
+    )
 }
 
 /// Validate the explicit projects document without requiring a full-governance host.
@@ -914,7 +1093,6 @@ pub fn query_configuration_edges(input: impl std::io::Read) -> std::result::Resu
     )?))
 }
 
-#[cfg(not(verus_keep_ghost))]
 type Result<T> = std::result::Result<T, String>;
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary ef51733e4ebad743e1447f7fb934e33fa399172db64eac4d52f37ba1aaeded2c Read native bytes with path diagnostics and use the duplicate-checking wire JSON decoder.
@@ -1017,7 +1195,7 @@ pub(crate) fn endpoint_bindings_match(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8612b78dd4431bdb31497285b4021db8ba2f0f4b7d2f8c547573d4b1cb25b1b5 Read request-bound Git, disk and context evidence, render findings and publish the view using endpoint_trees, context_route, checkout_matches, publication_status and registration_output.
+// verus-boundary 29de59c55c2ac48366c01b50d1e156e4ff6e757077393012cc6fa4eb6ae8d877 Read request-bound Git, disk and context evidence, render findings and publish the view using endpoint_trees, context_route, validate_origin, checkout_matches, publication_status and registration_output.
 fn evaluate(
     req: &Request,
     r: &mut Response,
@@ -1198,29 +1376,33 @@ fn evaluate(
         );
         return Ok(());
     }
-    if context_route(context_v2, context["run_kind"].as_str())? {
-        let config = &cv[&candidate_identity.effective_path];
-        let workflow_path = schema::string(&config["registries"]["workflow"])?;
-        let workflow = cv.get(workflow_path).ok_or("missing candidate workflow")?;
-        validate_native_push(req, reader, config, workflow)?;
-    } else {
-        if let Some(publication) = context.get("github_branch_publication") {
-            validate_github_branch_publication(&context, publication)?;
-        }
-        schema::string(&context["branch_ref"])?;
-        reader.query::<String>(
-            value!({"op":"verify-commit","commit":schema::string(&context["fork_point"])?}),
-        )?;
-        for k in ["branch_started_at", "observed_at"] {
-            validate_context_time(&context[k])?;
-        }
-        if !evidence_digest(
-            context["integration_evidence"].is_null(),
-            context["integration_evidence"].as_str(),
-        ) {
-            return Err("invalid integration evidence digest".into());
-        }
-    }
+    validate_origin(
+        context_route(context_v2, context["run_kind"].as_str())?,
+        || {
+            let config = &cv[&candidate_identity.effective_path];
+            let workflow_path = schema::string(&config["registries"]["workflow"])?;
+            let workflow = cv.get(workflow_path).ok_or("missing candidate workflow")?;
+            validate_native_push(req, reader, config, workflow)
+        },
+        context.get("github_branch_publication"),
+        |publication| validate_github_branch_publication(&context, publication),
+        || {
+            schema::string(&context["branch_ref"])?;
+            reader.query::<String>(
+                value!({"op":"verify-commit","commit":schema::string(&context["fork_point"])?}),
+            )?;
+            for k in ["branch_started_at", "observed_at"] {
+                validate_context_time(&context[k])?;
+            }
+            if !evidence_digest(
+                context["integration_evidence"].is_null(),
+                context["integration_evidence"].as_str(),
+            ) {
+                return Err("invalid integration evidence digest".into());
+            }
+            Ok(())
+        },
+    )?;
     let path = &candidate_snapshot.effective_path;
     let cfg = candidate_snapshot
         .values
