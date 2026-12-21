@@ -4890,7 +4890,7 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
     receipt("version", &version, 0, Value::Null, "");
     let mut roots = Vec::new();
     for name in ["rust-a", "rust-b"] {
-        let home = install.join(name);
+        let home = install.join(name).join(".rustup");
         let root = home.join("toolchains").join(&toolchain);
         let member = root.join(&location);
         fs::create_dir_all(member.parent().unwrap()).unwrap();
@@ -4913,13 +4913,32 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         assert_eq!(observed["program"], json!(install.join("verus")));
         assert_eq!(observed["expected_sha256"], sha256(b"verus"));
         assert_eq!(observed["output_limit_bytes"], 16384);
+        let mut fallback = request.clone();
+        fallback["documents"][support::CONFIG]["environment"]["inherit"] =
+            json!(["PATH", "RUSTUP_HOME", "HOME"]);
+        fallback["inherited_environment"]["HOME"] = json!(install.join("unused"));
+        assert_eq!(
+            collect(&fallback).unwrap()["installed_paths"]["std"],
+            json!(member)
+        );
+        fallback["inherited_environment"]["RUSTUP_HOME"] = Value::Null;
+        fallback["inherited_environment"]["HOME"] = json!(install.join(name));
+        assert_eq!(
+            collect(&fallback).unwrap()["installed_paths"]["std"],
+            json!(member)
+        );
+        fallback["inherited_environment"]["HOME"] = Value::Null;
+        assert_eq!(
+            collect(&fallback).unwrap_err(),
+            "Rust sysroot requires the declared RUSTUP_HOME or HOME"
+        );
         roots.push((root, member, pair));
     }
 
     // The same host also builds with a native compiler from a different Rustup toolchain.
     let native_version = "rustc 1.99.1 (fixture)";
     let native_toolchain = format!("1.99.1-{target}");
-    let data_root = install.join("rust-b/toolchains");
+    let data_root = install.join("rust-b/.rustup/toolchains");
     let release = |q: &Value| {
         chrono_judge_registration::inputs::baseline_capture_plan_at(
             q.to_string().as_bytes(),
@@ -4979,7 +4998,7 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         ["target"] = json!(other_target);
     assert!(release(&wrong_target).is_err());
     assert!(!observed.exists());
-    let rustup_home = install.join("rust-b");
+    let rustup_home = install.join("rust-b/.rustup");
     let native_root = rustup_home.join("toolchains").join(&native_toolchain);
     let native_compiler = native_root.join("bin/rustc");
     let native_member = native_root.join(&location);
@@ -6294,6 +6313,28 @@ fn collection_query_projects_requested_units_through_both_fixed_endpoints() {
     let mut candidate = original.clone();
     candidate.get_mut(support::CONFIG).unwrap()["execution_units"]["units"]["two"]["tests"] =
         json!(["test:st"]);
+    let unit = chrono_judge_registration::wire::Scope::Unit {
+        unit: "two".to_owned(),
+    };
+    let endpoint = |name, docs: &support::Values| {
+        chrono_judge_registration::inputs::endpoint_required_files(
+            name,
+            &support::load(docs),
+            &support::load(&candidate),
+            Some(&unit),
+        )
+        .unwrap()
+        .into_iter()
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(endpoint("base", &original), ["book", "sdk"]);
+    assert_eq!(endpoint("candidate", &original), ["sdk"]);
+    let mut before_addition = original.clone();
+    before_addition.get_mut(support::FM).unwrap()["execution_plans"]
+        .as_object_mut()
+        .unwrap()
+        .remove("test:st");
+    assert_eq!(endpoint("base", &before_addition), ["book"]);
     let mut query = json!({"config":support::CONFIG,"base":original,"candidate":candidate,
                            "selected":["test:t"]});
     let run = |q: &Value| {
