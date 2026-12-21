@@ -2429,6 +2429,113 @@ fn explicit_same_project_group_bindings_and_legacy_scripts_have_one_owner() {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn scheduling_reports_the_first_invalid_stage_and_output() {
+    use chrono_judge_registration::execution::scheduling;
+    let mut fm = json!({
+        "execution_plans":{"test:t":{"operations":["run"],"timeout_seconds":1,"output_limit_bytes":1}},
+        "execution_scheduling":{"max_running":0,"resources":["db"],"priority":["missing"],
+            "claims":{"run":{"resources":["db"],"outputs":["out/","other"]}}}
+    });
+    let empty = json!({"projects":[],"scripts":[]});
+    let pr = json!({"projects":[{"id":"t","actions":{"execute":{"operation":"run","tool":"sh","argv":[]}}}],"scripts":[]});
+    let missing = Value::Null;
+    let reject = |fm: &Value, projects: &Value, artifacts: &Value| {
+        scheduling(fm, projects, artifacts).unwrap_err()
+    };
+    assert_eq!(
+        reject(&fm, &empty, &missing),
+        "E_SCHEDULING: positive max_running and unique resource names required"
+    );
+    fm["execution_scheduling"]["max_running"] = json!(1);
+    assert_eq!(
+        reject(&fm, &empty, &missing),
+        "E_SCHEDULING: priority must list distinct registered operation IDs"
+    );
+    fm["execution_scheduling"]["priority"] = json!(["run"]);
+    assert_eq!(
+        reject(&fm, &empty, &missing),
+        "E_SCHEDULING: unknown or ambiguous operation run"
+    );
+    assert_eq!(
+        reject(&fm, &pr, &missing),
+        "E_SCHEDULING: artifact declarations missing"
+    );
+    for artifacts in [
+        json!([]),
+        json!([{"path":"out"}]),
+        json!([{"path":"out/"},{"path":"out"}]),
+    ] {
+        assert_eq!(
+            reject(&fm, &pr, &artifacts),
+            "E_SCHEDULING: output must name one registered artifact path: run: out/"
+        );
+    }
+    assert_eq!(
+        reject(&fm, &pr, &json!([{"path":"out/"}])),
+        "E_SCHEDULING: output must name one registered artifact path: run: other"
+    );
+    fm["execution_scheduling"]["claims"]["run"]["outputs"] = json!([]);
+    assert!(scheduling(&fm, &pr, &missing).unwrap().is_some());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn scheduling_distinguishes_invalid_names_from_unregistered_artifacts() {
+    use chrono_judge_registration::execution::scheduling;
+    let fm = json!({"execution_plans":{}, "execution_scheduling":{
+        "max_running":1,"resources":["db"],"claims":{"run":{"resources":[],"outputs":[]}}
+    }});
+    for (field, names) in [
+        ("resources", json!(["db", "db"])),
+        ("outputs", json!(["out", "out/"])),
+        ("outputs", json!(["ok", "bad\u{0}name"])),
+        ("outputs", json!([""])),
+    ] {
+        let mut bad = fm.clone();
+        bad["execution_scheduling"]["claims"]["run"][field] = names;
+        assert_eq!(
+            scheduling(&bad, &Value::Null, &Value::Null).unwrap_err(),
+            "E_SCHEDULING: invalid claims for run"
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn scheduling_selects_direct_empty_claim_changes_and_global_order_changes() {
+    use chrono_judge_registration::execution::scheduling_tests;
+    let old = json!({"scheduling":{"max_running":2,"resources":["x","y"],"priority":["a","b"],
+        "claims":{"a":{"resources":[],"outputs":[]},"b":{"resources":[],"outputs":[]}}},
+        "operations":{"test:old":["a"],"test:both":["a","added"]}});
+    let mut new = old.clone();
+    new["operations"] = json!({"test:new":["b"],"test:both":["b"]});
+    let selected = |left: &Value, right: &Value| {
+        scheduling_tests(json!([left, right]).to_string().as_bytes())
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert!(selected(&old, &new).is_empty());
+    new["scheduling"]["claims"]["added"] = json!({"resources":[],"outputs":[]});
+    assert_eq!(selected(&old, &new), ["test:both"]);
+    assert_eq!(selected(&new, &old), ["test:both"]);
+    for (field, order) in [
+        ("priority", json!(["b", "a"])),
+        ("resources", json!(["y", "x"])),
+    ] {
+        let mut changed = new.clone();
+        changed["scheduling"][field] = order;
+        assert_eq!(
+            selected(&old, &changed),
+            ["test:both", "test:new", "test:old"]
+        );
+    }
+    new["scheduling"] = Value::Null;
+    assert_eq!(selected(&new, &old), ["test:both", "test:new", "test:old"]);
+}
+
 #[test]
 fn scheduling_accepts_valid_production_claims_outside_test_plans() {
     use chrono_judge_registration::execution::scheduling;

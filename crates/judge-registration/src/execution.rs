@@ -32,6 +32,303 @@ pub struct Plan {
 pub use self::verified_scheduling::Bounds;
 
 verus! {
+spec fn equal_names(left: &[String], right: &[String]) -> bool {
+    left.len() == right.len() &&
+        forall|i: int| 0 <= i < left.len() ==> #[trigger] left@[i]@ == right@[i]@
+}
+
+fn same_order(left: &[String], right: &[String]) -> (same: bool)
+    ensures same == equal_names(left, right),
+{
+    if left.len() != right.len() { return false; }
+    for i in 0..left.len()
+        invariant
+            left.len() == right.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] left@[j]@ == right@[j]@,
+    {
+        if left[i].as_str() != right[i].as_str() { return false; }
+    }
+    true
+}
+
+fn global_changed(old_policy: Option<(usize, &[String], &[String])>,
+    new_policy: Option<(usize, &[String], &[String])>) -> (changed: bool)
+    ensures changed == match (old_policy, new_policy) {
+        (Some(a), Some(b)) => a.0 != b.0 || !equal_names(a.1, b.1) || !equal_names(a.2, b.2),
+        (None, None) => false,
+        _ => true,
+    },
+{
+    match (old_policy, new_policy) {
+        (Some(a), Some(b)) => a.0 != b.0 || !same_order(a.1, b.1) || !same_order(a.2, b.2),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+fn claim_changed(left: Option<(&[String], &[String])>, right: Option<(&[String], &[String])>)
+    -> (changed: bool)
+    ensures changed == match (left, right) {
+        (Some(a), Some(b)) => !equal_names(a.0, b.0) || !equal_names(a.1, b.1),
+        (None, None) => false,
+        _ => true,
+    },
+{
+    match (left, right) {
+        (Some(a), Some(b)) => !same_order(a.0, b.0) || !same_order(a.1, b.1),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+fn select_test<P: ClaimConflicts, F: Fn(usize) -> bool>(
+    global: bool, operations: &[String], changed: &[&String], before: &P, after: &P, contains: F,
+) -> (selected: bool)
+    requires forall|i: usize| i < operations.len() ==> #[trigger] contains.requires((i,)),
+    ensures
+        selected ==> global || (exists|i: usize| i < operations.len() && #[trigger] contains.ensures((i,), true))
+            || exists|i: int| 0 <= i < operations.len() &&
+                affected_operation(&#[trigger] operations@[i], changed@, before, after),
+        !selected ==> !global &&
+            (forall|i: usize| i < operations.len() ==> #[trigger] contains.ensures((i,), false)) &&
+            (forall|i: int| 0 <= i < operations.len() ==>
+                !affected_operation(&#[trigger] operations@[i], changed@, before, after)),
+{
+    if !global {
+        for i in 0..operations.len()
+            invariant
+                forall|k: usize| k < operations.len() ==> #[trigger] contains.requires((k,)),
+                forall|k: usize| k < i ==> #[trigger] contains.ensures((k,), false),
+        {
+            if contains(i) {
+                return affected_plan(false, true, operations, changed, before, after);
+            }
+        }
+    }
+    affected_plan(global, false, operations, changed, before, after)
+}
+
+enum BindingSource<T> { Explicit(T), Default, Skip }
+
+fn binding_source<T>(groups: Option<T>, project: bool, test_kind: bool, execute: bool,
+    kind_missing: bool, tests_for: bool, test_script_missing: bool)
+    -> (out: Result<BindingSource<T>, ()>)
+    ensures match groups {
+        Some(group) => if project && test_kind { out == Ok(BindingSource::Explicit(group)) }
+            else { out.is_err() },
+        None => if execute && (if project { test_kind || kind_missing } else { tests_for || test_script_missing }) {
+            out matches Ok(BindingSource::Default)
+        } else { out matches Ok(BindingSource::Skip) },
+    },
+{
+    if let Some(group) = groups {
+        if !explicit_groups_allowed(project, test_kind) { return Err(()); }
+        return Ok(BindingSource::Explicit(group));
+    }
+    if default_test_action(execute, project, test_kind, kind_missing, tests_for, test_script_missing) {
+        Ok(BindingSource::Default)
+    } else { Ok(BindingSource::Skip) }
+}
+
+fn admit_group<F: FnOnce() -> String>(count: usize, contains_id: bool, error: F)
+    -> (out: Result<(), String>)
+    requires error.requires(()),
+    ensures if count > 0 && contains_id { out == Ok(()) }
+        else { out.is_err() && error.ensures((), out->Err_0) },
+{
+    if !includes_default_group(count, contains_id) { return Err(error()); }
+    Ok(())
+}
+
+fn register_identity<F: FnOnce() -> String>(
+    existing: bool, explicit: bool, earlier_explicit: bool, duplicate: F,
+) -> (out: Result<bool, String>)
+    requires duplicate.requires(()),
+    ensures if existing && (explicit || earlier_explicit) {
+        out.is_err() && duplicate.ensures((), out->Err_0)
+    } else { out == Ok(explicit) },
+{
+    if duplicate_test_identity(existing, explicit, earlier_explicit) { return Err(duplicate()); }
+    Ok(explicit)
+}
+
+fn validate_plan<F: FnOnce() -> Result<(), String>, E: FnOnce() -> String>(
+    key: &[u8], validate: F, invalid_key: E,
+) -> (out: Result<(), String>)
+    requires validate.requires(()), invalid_key.requires(()),
+    ensures if key@.len() > 5 && key@[0] == b't' && key@[1] == b'e' && key@[2] == b's'
+        && key@[3] == b't' && key@[4] == b':' { validate.ensures((), out) }
+        else { out.is_err() && invalid_key.ensures((), out->Err_0) },
+{
+    if !plan_key(key) { return Err(invalid_key()); }
+    validate()
+}
+
+fn covered_schedule(operations: &[&String], claims: &[&String]) -> (out: Result<(), &'static str>)
+    ensures out == if forall|i: int| 0 <= i < operations.len() ==>
+        claim_named(claims@, #[trigger] operations@[i]@) { Ok(()) }
+        else { Err("E_SCHEDULING: claims must name every participating operation, including empty claims") },
+{
+    if !claims_cover_operations(operations, claims) {
+        return Err("E_SCHEDULING: claims must name every participating operation, including empty claims");
+    }
+    Ok(())
+}
+
+fn validate_method<F: FnOnce() -> String, G: FnOnce() -> Result<(), String>>(
+    count: Option<usize>, error: F, outputs: G,
+) -> (out: Result<(), String>)
+    requires error.requires(()), outputs.requires(()),
+    ensures if count == Some(1usize) { outputs.ensures((), out) }
+        else { out.is_err() && error.ensures((), out->Err_0) },
+{
+    match count { Some(1) => outputs(), _ => Err(error()) }
+}
+
+fn registered_output(first: Option<&str>, repeated: bool, output: &str) -> (ok: bool)
+    ensures ok == (!repeated && (first matches Some(path) && path@ == output@)),
+{
+    let Some(path) = first else { return false; };
+    !repeated && path == output
+}
+
+fn validate_outputs<F: Fn(usize) -> Option<bool>, E: Fn(usize) -> String>(
+    count: usize, resolve: F, error: E,
+) -> (out: Result<(), String>)
+    requires forall|i: usize| i < count ==> #[trigger] resolve.requires((i,)),
+        forall|i: usize| i < count ==> #[trigger] error.requires((i,)),
+    ensures match out {
+        Ok(()) => forall|i: usize| i < count ==> #[trigger] resolve.ensures((i,), Some(true)),
+        Err(e) => exists|i: usize, result: Option<bool>| i < count &&
+            #[trigger] resolve.ensures((i,), result) &&
+            (forall|j: usize| j < i ==> #[trigger] resolve.ensures((j,), Some(true))) &&
+            match result {
+                None => e@ == "E_SCHEDULING: artifact declarations missing"@,
+                Some(false) => error.ensures((i,), e),
+                Some(true) => false,
+            },
+    },
+{
+    for i in 0..count
+        invariant
+            forall|j: usize| j < count ==> #[trigger] resolve.requires((j,)),
+            forall|j: usize| j < count ==> #[trigger] error.requires((j,)),
+            forall|j: usize| j < i ==> #[trigger] resolve.ensures((j,), Some(true)),
+    {
+        let found = resolve(i);
+        assert(resolve.ensures((i,), found));
+        match found {
+            None => return Err("E_SCHEDULING: artifact declarations missing".to_string()),
+            Some(false) => return Err(error(i)),
+            Some(true) => (),
+        }
+    }
+    Ok(())
+}
+
+fn clean_name(bytes: &[u8]) -> (ok: bool)
+    ensures ok == (bytes.len() > 0 && forall|i: int| 0 <= i < bytes.len() ==> #[trigger] bytes@[i] != 0),
+{
+    if bytes.is_empty() { return false; }
+    for i in 0..bytes.len()
+        invariant forall|j: int| 0 <= j < i ==> #[trigger] bytes@[j] != 0,
+    {
+        if bytes[i] == 0 { return false; }
+    }
+    true
+}
+
+spec fn clean_names(names: Seq<String>, end: int) -> bool {
+    forall|i: int| 0 <= i < end ==> ({
+        let bytes = vstd::utf8::encode_utf8(#[trigger] names[i]@);
+        bytes.len() > 0 && forall|j: int| 0 <= j < bytes.len() ==> #[trigger] bytes[j] != 0
+    })
+}
+
+fn distinct_names(names: &[String]) -> (ok: bool)
+    ensures ok == (clean_names(names@, names.len() as int)
+        && verified_scheduling::admitted_operations(names@, names.len() as int)),
+{
+    let mut seen = StringHashSet::new();
+    let mut i = 0;
+    while i < names.len()
+        invariant
+            seen.well_formed(), i <= names.len(),
+            clean_names(names@, i as int), verified_scheduling::admitted_operations(names@, i as int),
+            forall|s: Seq<char>| #[trigger] seen@.contains(s) <==>
+                exists|j: int| 0 <= j < i && #[trigger] names@[j]@ == s,
+        decreases names.len() - i,
+    {
+        let name = &names[i];
+        if name.is_empty() || !clean_name(name.as_str().as_bytes()) { return false; }
+        if !seen.insert(name.clone()) {
+            let ghost prior = choose|j: int| 0 <= j < i && #[trigger] names@[j]@ == name@;
+            assert(names@[prior]@ == names@[i as int]@);
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn all_registered<F: Fn(usize) -> bool>(count: usize, present: F) -> (ok: bool)
+    requires forall|i: usize| i < count ==> #[trigger] present.requires((i,)),
+    ensures if ok { forall|i: usize| i < count ==> #[trigger] present.ensures((i,), true) }
+        else { exists|i: usize| i < count && #[trigger] present.ensures((i,), false) },
+{
+    for i in 0..count
+        invariant
+            forall|j: usize| j < count ==> #[trigger] present.requires((j,)),
+            forall|j: usize| j < i ==> #[trigger] present.ensures((j,), true),
+    {
+        if !present(i) { return false; }
+    }
+    true
+}
+
+fn schedule_header<F: FnOnce() -> bool>(limit: usize, resources: &[String], priority: &[String], registered: F)
+    -> (out: Result<(), &'static str>)
+    requires registered.requires(()),
+    ensures ({
+        let valid = limit > 0 && clean_names(resources@, resources.len() as int)
+            && verified_scheduling::admitted_operations(resources@, resources.len() as int);
+        let names = clean_names(priority@, priority.len() as int)
+            && verified_scheduling::admitted_operations(priority@, priority.len() as int);
+        if !valid { out == Err("E_SCHEDULING: positive max_running and unique resource names required") }
+        else { (names && registered.ensures((), true) && out == Ok(())) ||
+            ((!names || registered.ensures((), false)) &&
+                out == Err("E_SCHEDULING: priority must list distinct registered operation IDs")) }
+    }),
+{
+    if limit == 0 || !distinct_names(resources) {
+        return Err("E_SCHEDULING: positive max_running and unique resource names required");
+    }
+    if !distinct_names(priority) || !registered() {
+        return Err("E_SCHEDULING: priority must list distinct registered operation IDs");
+    }
+    Ok(())
+}
+
+fn valid_claims<P: FnOnce() -> usize, R: FnOnce() -> bool, O: FnOnce() -> bool>(
+    operation: &str, resources: &[String], outputs: &[String], paths: P, known: R, relative: O,
+) -> (ok: bool)
+    requires paths.requires(()), known.requires(()), relative.requires(()),
+    ensures ({
+        let names = operation@.len() > 0 && clean_names(resources@, resources.len() as int) &&
+            verified_scheduling::admitted_operations(resources@, resources.len() as int) &&
+            clean_names(outputs@, outputs.len() as int) &&
+            verified_scheduling::admitted_operations(outputs@, outputs.len() as int);
+        if ok { names && paths.ensures((), outputs.len()) && known.ensures((), true) && relative.ensures((), true) }
+        else { !names || (exists|n: usize| #[trigger] paths.ensures((), n) && n != outputs.len()) ||
+            known.ensures((), false) || relative.ensures((), false) }
+    }),
+{
+    if operation.is_empty() || !distinct_names(resources) || !distinct_names(outputs) { return false; }
+    let count = paths();
+    assert(paths.ensures((), count));
+    count == outputs.len() && known() && relative()
+}
+
 pub fn plan_key(key: &[u8]) -> (valid: bool)
     ensures valid == (key@.len() > 5 && key@[0] == b't' && key@[1] == b'e'
         && key@[2] == b's' && key@[3] == b't' && key@[4] == b':'),
@@ -170,38 +467,38 @@ pub struct Scheduling {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Scheduling {
+    // verus-boundary 75a047275d3747f5fb48de55845c2df08136ac58638340512aaf8072314acec6 Supply BTreeMap membership, native path counts and schema checks to schedule_header and valid_claims in key order.
     pub fn validate(&self) -> Result<(), String> {
-        let unique = |items: &[String]| {
-            items.iter().all(|v| !v.is_empty() && !v.contains('\0'))
-                && items.iter().collect::<BTreeSet<_>>().len() == items.len()
-        };
-        if self.max_running == 0 || !unique(&self.resources) {
-            return Err(
-                "E_SCHEDULING: positive max_running and unique resource names required".into(),
-            );
-        }
-        if !unique(&self.priority) || self.priority.iter().any(|id| !self.claims.contains_key(id)) {
-            return Err(
-                "E_SCHEDULING: priority must list distinct registered operation IDs".into(),
-            );
-        }
+        schedule_header(self.max_running, &self.resources, &self.priority, || {
+            all_registered(self.priority.len(), |i| {
+                self.claims.contains_key(&self.priority[i])
+            })
+        })?;
         for (op, claims) in &self.claims {
-            if op.is_empty()
-                || !unique(&claims.resources)
-                || !unique(&claims.outputs)
-                || claims
-                    .outputs
-                    .iter()
-                    .map(|p| std::path::Path::new(p))
-                    .collect::<BTreeSet<_>>()
-                    .len()
-                    != claims.outputs.len()
-                || claims.resources.iter().any(|r| !self.resources.contains(r))
-                || claims
-                    .outputs
-                    .iter()
-                    .any(|p| crate::schema::relative_path(p.trim_end_matches('/')).is_err())
-            {
+            if !valid_claims(
+                op,
+                &claims.resources,
+                &claims.outputs,
+                || {
+                    claims
+                        .outputs
+                        .iter()
+                        .map(std::path::Path::new)
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                },
+                || {
+                    all_registered(claims.resources.len(), |i| {
+                        self.resources.contains(&claims.resources[i])
+                    })
+                },
+                || {
+                    all_registered(claims.outputs.len(), |i| {
+                        crate::schema::relative_path(claims.outputs[i].trim_end_matches('/'))
+                            .is_ok()
+                    })
+                },
+            ) {
                 return Err(format!("E_SCHEDULING: invalid claims for {op}"));
             }
         }
@@ -357,6 +654,7 @@ impl OutputPaths for NativePaths {
 
 /// Interpret the complete host policy before tool observation or operation effects.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d24b1aee31efc275dc3561cf3317b721c91605c936c26aeb84d283fcafd40e06 Decode optional JSON and pass plan entries, method counts and native Path matches to covered_schedule, validate_method and validate_outputs.
 pub fn scheduling(
     filemap: &Value,
     projects: &Value,
@@ -371,48 +669,53 @@ pub fn scheduling(
     let plans = plans(filemap)?;
     let participating: Vec<_> = plans.values().flat_map(|plan| &plan.operations).collect();
     let claims: Vec<_> = policy.claims.keys().collect();
-    if !claims_cover_operations(&participating, &claims) {
-        return Err(
-            "E_SCHEDULING: claims must name every participating operation, including empty claims"
-                .into(),
-        );
-    }
+    covered_schedule(&participating, &claims)?;
     let methods = methods(projects)?;
     for (operation, claims) in &policy.claims {
-        if methods.get(operation).is_none_or(|m| m.len() != 1) {
-            return Err(format!(
-                "E_SCHEDULING: unknown or ambiguous operation {operation}"
-            ));
-        }
-        for output in &claims.outputs {
-            let matches: Vec<_> = artifacts
-                .as_array()
-                .ok_or("E_SCHEDULING: artifact declarations missing")?
-                .iter()
-                .filter(|a| {
-                    a["path"]
-                        .as_str()
-                        .is_some_and(|p| std::path::Path::new(p) == std::path::Path::new(output))
-                })
-                .collect();
-            if matches.len() != 1 || matches[0]["path"] != *output {
-                return Err(format!(
-                    "E_SCHEDULING: output must name one registered artifact path: {operation}: {output}"
-                ));
-            }
-        }
+        validate_method(
+            methods.get(operation).map(Vec::len),
+            || format!("E_SCHEDULING: unknown or ambiguous operation {operation}"),
+            || {
+                validate_outputs(
+                    claims.outputs.len(),
+                    |index| {
+                        let output = &claims.outputs[index];
+                        let mut paths = artifacts
+                            .as_array()?
+                            .iter()
+                            .filter_map(|entry| entry["path"].as_str())
+                            .filter(|path| {
+                                std::path::Path::new(path) == std::path::Path::new(output)
+                            });
+                        Some(registered_output(
+                            paths.next(),
+                            paths.next().is_some(),
+                            output,
+                        ))
+                    },
+                    |index| {
+                        format!(
+                            "E_SCHEDULING: output must name one registered artifact path: {operation}: {}",
+                            claims.outputs[index]
+                        )
+                    },
+                )
+            },
+        )?;
     }
     Ok(Some(policy))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f2ce70f2520f57399b7046778a47e8846140c2772ee09955504b7750b2844fd6 Read the ordered JSON plan map and pass each key and its Plan validator to validate_plan.
 pub fn plans(filemap: &Value) -> Result<BTreeMap<String, Plan>, String> {
     let plans: BTreeMap<String, Plan> = serde_json::from_value(filemap["execution_plans"].clone())
         .map_err(|e| format!("E_EXECUTION_PLAN: {e}"))?;
     for (test, plan) in &plans {
-        if !plan_key(test.as_bytes()) {
-            return Err(format!("E_EXECUTION_PLAN: invalid plan {test}"));
-        }
-        plan.validate().map_err(|e| format!("{e}: {test}"))?;
+        validate_plan(
+            test.as_bytes(),
+            || plan.validate().map_err(|e| format!("{e}: {test}")),
+            || format!("E_EXECUTION_PLAN: invalid plan {test}"),
+        )?;
     }
     Ok(plans)
 }
@@ -511,6 +814,7 @@ pub fn append_declaration<T>(values: &mut Vec<T>, declaration: T)
 
 /// Shared by full and scoped consumers. Legacy scripts retain their single execute alias.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4f0155f085260d25744533e515f84aa3474cdb6b73098c282948a08ace3835c6 Project JSON groups and native map membership into binding_source, admit_group, test_action and register_identity and collect owner records.
 pub fn test_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBinding>>, String> {
     let mut out: BTreeMap<String, Vec<TestBinding>> = BTreeMap::new();
     let mut explicit = BTreeSet::new();
@@ -524,42 +828,40 @@ pub fn test_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBindin
             let actions = row["actions"].as_object().ok_or("actions missing")?;
             let project = collection == "projects";
             let test_kind = row["kind"] == "test";
-            let is_explicit = row.get("test_groups").is_some();
-            let groups = if let Some(groups) = row.get("test_groups") {
-                if !explicit_groups_allowed(project, test_kind) {
-                    return Err(format!(
-                        "E_TEST_BINDING: test_groups requires a test project: {owner}"
-                    ));
-                }
-                let groups = groups
-                    .as_object()
-                    .ok_or("E_TEST_BINDING: test_groups must be a mapping")?;
-                if !includes_default_group(groups.len(), groups.contains_key(id)) {
-                    return Err(format!(
-                        "E_TEST_BINDING: test_groups must include legacy identity {id}"
-                    ));
-                }
-                groups
-                    .iter()
-                    .map(|(test, action)| {
-                        Ok((
-                            test.as_str(),
-                            explicit_action_key(action.as_str())
-                                .map_err(|()| "E_TEST_BINDING: action key must be a string")?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?
-            } else if default_test_action(
-                actions.contains_key("execute"),
+            let explicit_groups = row.get("test_groups");
+            let source = binding_source(
+                explicit_groups,
                 project,
                 test_kind,
+                actions.contains_key("execute"),
                 row.get("kind").is_none(),
                 row.get("tests_for").is_some(),
                 row.get("test_script").is_none(),
-            ) {
-                vec![(id, "execute")]
-            } else {
-                vec![]
+            )
+            .map_err(|()| {
+                format!("E_TEST_BINDING: test_groups requires a test project: {owner}")
+            })?;
+            let groups = match source {
+                BindingSource::Explicit(groups) => {
+                    let groups = groups
+                        .as_object()
+                        .ok_or("E_TEST_BINDING: test_groups must be a mapping")?;
+                    admit_group(groups.len(), groups.contains_key(id), || {
+                        format!("E_TEST_BINDING: test_groups must include legacy identity {id}")
+                    })?;
+                    groups
+                        .iter()
+                        .map(|(test, action)| {
+                            Ok((
+                                test.as_str(),
+                                explicit_action_key(action.as_str())
+                                    .map_err(|()| "E_TEST_BINDING: action key must be a string")?,
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
+                }
+                BindingSource::Default => vec![(id, "execute")],
+                BindingSource::Skip => continue,
             };
             let mut selected = BTreeSet::new();
             for (test, key) in groups {
@@ -581,16 +883,12 @@ pub fn test_bindings(projects: &Value) -> Result<BTreeMap<String, Vec<TestBindin
                     operation: operation.into(),
                 };
                 let identity = format!("test:{test}");
-                if duplicate_test_identity(
+                if register_identity(
                     out.contains_key(&identity),
-                    is_explicit,
+                    explicit_groups.is_some(),
                     explicit.contains(&identity),
-                ) {
-                    return Err(format!(
-                        "E_TEST_BINDING: duplicate test identity {identity}"
-                    ));
-                }
-                if is_explicit {
+                    || format!("E_TEST_BINDING: duplicate test identity {identity}"),
+                )? {
                     explicit.insert(identity.clone());
                 }
                 // Legacy ambiguity stays visible for DELTA-local adjudication, never a winner.
@@ -912,6 +1210,7 @@ impl ClaimConflicts for Option<&Scheduling> {
 
 /// Select tests whose admitted scheduling declarations differ across fixed endpoints.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4e2362fc83767dea58c76c4f99fc36ff932ec052813a6098bd6a4b9736f46255 Read both JSON endpoints and index global_changed and claim_changed results for select_test using native ordered maps and sets.
 pub fn scheduling_tests(input: impl std::io::Read) -> Result<BTreeSet<String>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -924,7 +1223,10 @@ pub fn scheduling_tests(input: impl std::io::Read) -> Result<BTreeSet<String>, S
     fn global(policy: &Scheduling) -> (usize, &[String], &[String]) {
         (policy.max_running, &policy.resources, &policy.priority)
     }
-    let all = old.scheduling.as_ref().map(global) != new.scheduling.as_ref().map(global);
+    let all = global_changed(
+        old.scheduling.as_ref().map(global),
+        new.scheduling.as_ref().map(global),
+    );
     let mut selected = BTreeSet::new();
     let before = old.scheduling.as_ref();
     let after = new.scheduling.as_ref();
@@ -937,14 +1239,24 @@ pub fn scheduling_tests(input: impl std::io::Read) -> Result<BTreeSet<String>, S
         old_claims
             .keys()
             .chain(new_claims.keys())
-            .filter(|op| old_claims.get(*op) != new_claims.get(*op))
+            .filter(|op| {
+                claim_changed(
+                    old_claims
+                        .get(*op)
+                        .map(|c| (c.resources.as_slice(), c.outputs.as_slice())),
+                    new_claims
+                        .get(*op)
+                        .map(|c| (c.resources.as_slice(), c.outputs.as_slice())),
+                )
+            })
             .collect()
     };
     if all || !changed.is_empty() {
         let names: Vec<_> = changed.iter().copied().collect();
         for (test, operations) in old.operations.iter().chain(&new.operations) {
-            let direct = !all && operations.iter().any(|op| changed.contains(op));
-            if affected_plan(all, direct, operations, &names, &before, &after) {
+            if select_test(all, operations, &names, &before, &after, |i| {
+                changed.contains(&operations[i])
+            }) {
                 selected.insert(test.clone());
             }
         }
