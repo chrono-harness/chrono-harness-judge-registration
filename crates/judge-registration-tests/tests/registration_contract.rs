@@ -6727,6 +6727,22 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
         let error = collect(&alternate).unwrap_err();
         assert!(error.contains("platform"), "{error}");
     }
+    let mut relative = request.clone();
+    relative["documents"][support::CONFIG]["environment"]["inputs"][0]["location"] =
+        json!("bin/tool");
+    assert!(
+        collect(&relative)
+            .unwrap_err()
+            .contains("invalid Linux system input: bin/tool")
+    );
+    let mut relative_link = request.clone();
+    relative_link["documents"][support::CONFIG]["environment"]["inputs"][0]["system_alias"]["links"]
+        [0]["path"] = json!("bin");
+    assert!(
+        collect(&relative_link)
+            .unwrap_err()
+            .contains("invalid Linux system link: bin")
+    );
     let mut above = request.clone();
     let entry = &mut above["documents"][support::CONFIG]["environment"]["inputs"][0];
     entry["location"] = json!("/link/bin");

@@ -69,7 +69,7 @@ fn target_part(part: &str, relative: bool) -> (ok: bool)
     part == ".." || (part != "" && part != "." && relative)
 }
 
-pub(crate) fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
+fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
     where F: Fn(&T) -> bool,
     requires forall|i: int| 0 <= i < links.len() ==> #[trigger] check.requires((&links[i],)),
     ensures match bad {
@@ -90,6 +90,17 @@ pub(crate) fn first_bad_link<T, F>(links: &[T], check: F) -> (bad: Option<&T>)
         }
     }
     None
+}
+
+fn system_link<F: Fn(&&str) -> bool>(absolute: bool, parts: &[&str], check: F) -> (ok: bool)
+    requires forall|r:&&str| #[trigger] check.requires((r,)),
+    ensures if ok {
+        absolute && forall|i:int| 0 <= i < parts.len() ==> #[trigger] check.ensures((&parts[i],), true)
+    } else {
+        !absolute || exists|i:int| 0 <= i < parts.len() && #[trigger] check.ensures((&parts[i],), false)
+    },
+{
+    absolute && first_bad_link(parts, check).is_none()
 }
 
 pub(crate) fn declared_links<T, F, E>(valid: bool, links: &[T], check: F, invalid: E)
@@ -166,10 +177,22 @@ fn push_target<'a>(pending: &mut Vec<&'a str>, parts: &[&'a str])
     }
 }
 
-fn endpoint(remaining: bool, exact: bool) -> (ok: bool)
-    ensures ok == (!remaining && exact),
+fn require_path<F: FnOnce() -> String>(absolute: bool, invalid: F) -> (out: Result<(), String>)
+    requires invalid.requires(()),
+    ensures if absolute { out == Ok(()) } else { out matches Err(e) && invalid.ensures((), e) },
 {
-    !remaining && exact
+    if !absolute { return Err(invalid()); }
+    Ok(())
+}
+
+fn endpoint<P, F: FnOnce() -> String>(path: P, remaining: bool, exact: bool, mismatch: F)
+    -> (out: Result<P, String>)
+    requires mismatch.requires(()),
+    ensures if !remaining && exact { out == Ok(path) }
+        else { out matches Err(e) && mismatch.ensures((), e) },
+{
+    if remaining || !exact { return Err(mismatch()); }
+    Ok(path)
 }
 
 spec fn matches_identity(identity: (String, u64), expected: Option<Option<&str>>, length: Option<u64>) -> bool {
@@ -246,7 +269,7 @@ mod native {
     }
 
     impl SystemAlias {
-        // verus-boundary 9a4e1272cad813d452646dcc84d0f2866225403ac6a0f743756492e6a9980afc Decode JSON and path components for valid_header, declared_links and the first invalid target part.
+        // verus-boundary 382a362807874033428453c7964c9023d144849f5a7f3e74d9eb884deb4cc062 Decode JSON and split paths for valid_header, declared_links, system_link and target_part.
         pub(crate) fn parse(value: &Value, platform: Option<&str>) -> Result<Self, String> {
             let alias: Self = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
             let header = super::valid_header(
@@ -260,11 +283,11 @@ mod native {
                 &alias.links,
                 |link| {
                     let target = link.target.strip_prefix('/').unwrap_or(&link.target);
-                    absolute(&link.path)
-                        && super::first_bad_link(&target.split('/').collect::<Vec<_>>(), |part| {
-                            super::target_part(part, schema::relative_path(part).is_ok())
-                        })
-                        .is_none()
+                    super::system_link(
+                        absolute(&link.path),
+                        &target.split('/').collect::<Vec<_>>(),
+                        |part| super::target_part(part, schema::relative_path(part).is_ok()),
+                    )
                 },
                 |link| match link {
                     None => "invalid Linux system alias platform, endpoint or link count".into(),
@@ -274,11 +297,11 @@ mod native {
             Ok(alias)
         }
 
-        // verus-boundary 6988917994b3a0db70506dfe359a867a653c3a298a57baa2adbbe552150d0642 Supply native components, metadata, read_link bytes and path edits to next_link, observe_node, check_target, expand_target, push_target and endpoint.
+        // verus-boundary 6bbba715e0187b3c646a6cc4ac0b2f0802836ef53d9146df6d978973b35cbba7 Supply paths, metadata and link bytes to require_path, next_link, observe_node, check_target, expand_target, push_target and endpoint.
         pub(crate) fn walk(&self, location: &str, observe: bool) -> Result<PathBuf, String> {
-            if !absolute(location) {
-                return Err(format!("invalid Linux system input: {location}"));
-            }
+            super::require_path(absolute(location), || {
+                format!("invalid Linux system input: {location}")
+            })?;
             let mut path = PathBuf::from("/");
             let mut components: Vec<_> = location[1..].split('/').collect();
             let mut parts = Vec::new();
@@ -335,12 +358,10 @@ mod native {
                     super::push_target(&mut parts, &components);
                 }
             }
-            if !super::endpoint(!links.is_empty(), path == Path::new(&self.resolved)) {
-                return Err(format!(
-                    "system link chain differs from declared endpoint: {location}"
-                ));
-            }
-            Ok(path)
+            let exact = path == Path::new(&self.resolved);
+            super::endpoint(path, !links.is_empty(), exact, || {
+                format!("system link chain differs from declared endpoint: {location}")
+            })
         }
     }
 
