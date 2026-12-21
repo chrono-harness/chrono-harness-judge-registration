@@ -5798,6 +5798,42 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
             .unwrap_err()
             .contains("declared endpoint")
     );
+    for invalid in [
+        "",
+        ".",
+        "/usr//bin",
+        "usr/./bin",
+        "usr/bin/",
+        "../.git/config",
+    ] {
+        let mut bad = request.clone();
+        let links = &mut bad["documents"][support::CONFIG]["environment"]["inputs"][0]["system_alias"]
+            ["links"];
+        links[0]["target"] = json!(invalid);
+        links[1]["target"] = json!(".");
+        let error = collect(&bad).unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "invalid Linux system link: {}",
+                directory_link.display()
+            )),
+            "target {invalid:?}: {error}"
+        );
+    }
+    for count in [0, 40, 41] {
+        let mut bad = request.clone();
+        let links = &mut bad["documents"][support::CONFIG]["environment"]["inputs"][0]["system_alias"]
+            ["links"];
+        *links = json!(vec![links[0].clone(); count]);
+        let error = collect(&bad).unwrap_err();
+        // Exactly 40 links must reach endpoint validation, despite an unused suffix.
+        let expected = if count == 40 {
+            "declared endpoint"
+        } else {
+            "link count"
+        };
+        assert!(error.contains(expected), "count {count}: {error}");
+    }
     if platform != "linux-x86_64" {
         assert!(collect(&request).unwrap_err().contains("platform"));
         return;
