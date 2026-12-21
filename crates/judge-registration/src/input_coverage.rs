@@ -56,6 +56,114 @@ fn first_error<V, F: Fn(&V) -> bool>(findings: &[V], error: F) -> (out: Option<&
     None
 }
 
+fn coverage_nodes<C, N, F: FnOnce() -> N>(coverage: Option<C>, nodes: F)
+    -> (out: Option<(C, N)>)
+    requires nodes.requires(()),
+    ensures match coverage {
+        None => out.is_none(),
+        Some(c) => out matches Some((value, map)) && value == c && nodes.ensures((), map),
+    },
+{
+    match coverage { Some(c) => Some((c, nodes())), None => None }
+}
+
+fn absent_input<'a, F: FnOnce(&str) -> Option<&'a str>>(id: Option<&str>, presence: F)
+    -> (valid: bool)
+    requires forall|name: &str| #[trigger] presence.requires((name,)),
+    ensures match id {
+        None => !valid,
+        Some(name) => exists|p: Option<&str>| #[trigger] presence.ensures((name,), p)
+            && valid == (p matches Some(s) && s@ == "absent"@),
+    },
+{
+    let Some(name) = id else { return false; };
+    let value = presence(name);
+    assert(presence.ensures((name,), value));
+    declared_absent(value)
+}
+
+// Preserve the order supplied by the registry, including the first error.
+fn checked_pair<A, B, F, G>(first: F, second: G) -> (out: Result<(A, B), String>)
+    where F: FnOnce() -> Result<A, String>, G: FnOnce() -> Result<B, String>,
+    requires first.requires(()), second.requires(()),
+    ensures match out {
+        Err(e) => first.ensures((), Err(e)) ||
+            ((exists|a: A| #[trigger] first.ensures((), Ok(a))) && second.ensures((), Err(e))),
+        Ok((a, b)) => first.ensures((), Ok(a)) && second.ensures((), Ok(b)),
+    },
+{
+    let a = first()?;
+    assert(first.ensures((), Ok(a)));
+    Ok((a, second()?))
+}
+
+fn run_selectors<I, D, S, E, F, Q>(endpoint: E, documents: F, routes: Q)
+    -> (out: Result<S, String>)
+    where E: FnOnce() -> Result<I, String>, F: FnOnce(&I) -> Result<D, String>,
+        Q: FnOnce(I, D) -> Result<S, String>,
+    requires endpoint.requires(()), forall|i: &I| #[trigger] documents.requires((i,)),
+        forall|i: I, d: D| #[trigger] routes.requires((i, d)),
+    ensures (out matches Err(e) && endpoint.ensures((), Err(e))) ||
+        exists|i: I| #[trigger] endpoint.ensures((), Ok(i)) && (
+            (out matches Err(e) && documents.ensures((&i,), Err(e))) ||
+            exists|d: D| #[trigger] documents.ensures((&i,), Ok(d)) && routes.ensures((i, d), out)),
+{
+    let impact = endpoint()?;
+    assert(endpoint.ensures((), Ok(impact)));
+    let fixed = documents(&impact)?;
+    assert(documents.ensures((&impact,), Ok(fixed)));
+    routes(impact, fixed)
+}
+
+fn selector_documents<V, A, B, F, D, L, R>(
+    findings: &[V], error: F, diagnostic: D, base: L, candidate: R,
+) -> (out: Result<(A, B), String>)
+    where F: Fn(&V) -> bool, D: FnOnce(&V) -> String,
+        L: FnOnce() -> Result<A, String>, R: FnOnce() -> Result<B, String>,
+    requires forall|v: &V| #[trigger] error.requires((v,)),
+        forall|v: &V| #[trigger] diagnostic.requires((v,)),
+        base.requires(()), candidate.requires(()),
+    ensures (exists|i: int| 0 <= i < findings.len()
+        && #[trigger] error.ensures((&findings[i],), true)
+        && (forall|j: int| 0 <= j < i ==> #[trigger] error.ensures((&findings[j],), false))
+        && (out matches Err(e) && diagnostic.ensures((&findings[i],), e))) ||
+        ((forall|i: int| 0 <= i < findings.len() ==> #[trigger] error.ensures((&findings[i],), false))
+            && match out {
+                Err(e) => base.ensures((), Err(e)) ||
+                    ((exists|a: A| #[trigger] base.ensures((), Ok(a))) && candidate.ensures((), Err(e))),
+                Ok((a, b)) => base.ensures((), Ok(a)) && candidate.ensures((), Ok(b)),
+            }),
+{
+    if let Some(finding) = first_error(findings, error) {
+        return Err(diagnostic(finding));
+    }
+    checked_pair(base, candidate)
+}
+
+fn required_consumers<T, E, L, C>(mut plans: Vec<T>, mut judges: Vec<T>, entry: E, local: L, ci: C)
+    -> (out: Result<Vec<T>, String>)
+    where E: FnOnce() -> Result<T, String>, L: FnOnce() -> Result<T, String>, C: FnOnce() -> Result<T, String>,
+    requires entry.requires(()), local.requires(()), ci.requires(()),
+    ensures match out {
+        Err(e) => entry.ensures((), Err(e)) ||
+            ((exists|a: T| #[trigger] entry.ensures((), Ok(a))) &&
+                (local.ensures((), Err(e)) || ((exists|b: T| #[trigger] local.ensures((), Ok(b)))
+                    && ci.ensures((), Err(e))))),
+        Ok(keys) => exists|a: T, b: T, c: T| #[trigger] entry.ensures((), Ok(a))
+            && #[trigger] local.ensures((), Ok(b)) && #[trigger] ci.ensures((), Ok(c))
+            && keys@ == (plans@ + judges@).push(a).push(b).push(c),
+    },
+{
+    let operation = entry()?;
+    assert(entry.ensures((), Ok(operation)));
+    let (left, right) = checked_pair(local, ci)?;
+    plans.append(&mut judges);
+    plans.push(operation);
+    plans.push(left);
+    plans.push(right);
+    Ok(plans)
+}
+
 fn check_scope(ready: bool, enabled: bool, selected_tests: bool) -> (out: Result<bool, &'static str>)
     ensures out == if ready { Ok(false) } else if enabled && selected_tests { Ok(true) }
         else { Err("endpoint requires enabled selected-tests coverage or a complete closure") },
@@ -102,6 +210,47 @@ fn fragment_plan(consumer: &[u8], local: bool) -> (ok: bool)
     broadcast use vstd::array::group_array_axioms;
     assert(prefix@ =~= seq![b't',b'e',b's',b't',b':']);
     local && super::verified_path_components::has_byte_prefix(consumer, &prefix)
+}
+
+fn unique_origin<T, D: FnOnce(T) -> String>(previous: Option<T>, duplicate: D)
+    -> (out: Result<(), String>)
+    requires forall|t: T| #[trigger] duplicate.requires((t,)),
+    ensures match previous {
+        None => out == Ok(()),
+        Some(first) => out matches Err(e) && duplicate.ensures((first,), e),
+    },
+{
+    match previous { None => Ok(()), Some(first) => Err(duplicate(first)) }
+}
+
+fn merge_fragment<T, A, R, V>(state: T, append: A, reasons: R, validate: V)
+    -> (out: Result<(), String>)
+    where A: Fn(T, &str) -> Result<T, String>, R: FnOnce(T) -> Result<T, String>,
+        V: FnOnce(T) -> Result<(), String>,
+    requires forall|s: T, key: &str| #[trigger] append.requires((s, key)),
+        forall|s: T| #[trigger] reasons.requires((s,)),
+        forall|s: T| #[trigger] validate.requires((s,)),
+    ensures (out matches Err(e) && append.ensures((state, "/bindings"), Err(e))) ||
+        exists|b: T| #[trigger] append.ensures((state, "/bindings"), Ok(b)) && (
+            (out matches Err(e) && append.ensures((b, "/coverage/required"), Err(e))) ||
+            exists|q: T| #[trigger] append.ensures((b, "/coverage/required"), Ok(q)) && (
+                (out matches Err(e) && append.ensures((q, "/coverage/rows"), Err(e))) ||
+                exists|w: T| #[trigger] append.ensures((q, "/coverage/rows"), Ok(w)) && (
+                    (out matches Err(e) && reasons.ensures((w,), Err(e))) ||
+                    exists|r: T| #[trigger] reasons.ensures((w,), Ok(r)) && validate.ensures((r,), out)
+                )
+            )
+        ),
+{
+    let b = append(state, "/bindings")?;
+    assert(append.ensures((state, "/bindings"), Ok(b)));
+    let q = append(b, "/coverage/required")?;
+    assert(append.ensures((b, "/coverage/required"), Ok(q)));
+    let w = append(q, "/coverage/rows")?;
+    assert(append.ensures((q, "/coverage/rows"), Ok(w)));
+    let r = reasons(w)?;
+    assert(reasons.ensures((w,), Ok(r)));
+    validate(r)
 }
 
 fn admit_fragments(count: usize, version: Option<u64>, scoped: bool) -> (out: Result<bool, ()>)
@@ -176,7 +325,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary decfe1b6423c0af60da9839b8f1658f132ad13afa9ea8829dcf5c0ccd7ec7daa Decode coverage JSON and preserve ordered set insertions for require_coverage, admit_row, row_state_valid, binding_inputs and finish_coverage.
+// verus-boundary 5d67fdcfc448cdb00f9c63b49d315ef568c79c593e46feed36ca5489e56de468 Decode ordered JSON domain rows and provide native binding membership for first_error and finish_coverage.
 pub(crate) fn shape(coverage: &Value, closure: &Value) -> Result<(), String> {
     schema::object(coverage, &["schema", "required", "rows"], &[])?;
     require_coverage(coverage["schema"] == "chrono-input-coverage/v1", || {
@@ -260,7 +409,8 @@ pub(crate) fn shape(coverage: &Value, closure: &Value) -> Result<(), String> {
             )
         },
         || {
-            bindings.keys().find(|id| !covered.contains(*id)).map(|id| {
+            let ids: Vec<_> = bindings.keys().copied().collect();
+            first_error(&ids, |id| !covered.contains(*id)).map(|id| {
                 format!(
                     "{} coverage omits binding {id}",
                     closure["scope"].as_str().unwrap_or("declared-complete")
@@ -271,13 +421,14 @@ pub(crate) fn shape(coverage: &Value, closure: &Value) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 10855f0fe74d9ac310ec8f12c176184b77d7143e28af747cfc1427db1260dc5e Supply registry nodes and JSON presence to consumer_valid, is_absent and declared_absent, and emit the indexed findings.
+// verus-boundary baf8fc7d47db2d412035e7bbf097a3a238c812ac423ba883c20f1d36a8114303 Project registered nodes and input keys for coverage_nodes, consumer_valid and absent_input and emit the indexed findings.
 pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
     let closure = &registrations.config()["input_closure"];
-    let Some(coverage) = closure.get("coverage") else {
+    let Some((coverage, nodes)) =
+        coverage_nodes(closure.get("coverage"), || registrations.node_data())
+    else {
         return;
     };
-    let nodes = registrations.node_data();
     for (index, scope) in coverage["required"].as_array().unwrap().iter().enumerate() {
         let consumer = scope["consumer"].as_str().unwrap();
         if !consumer_valid(nodes.get(consumer).map(|node| node.kind.input_consumer())) {
@@ -308,12 +459,12 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
         }
         for id in row["bindings"].as_array().unwrap() {
             for input in bindings[id.as_str().unwrap()]["inputs"].as_array().unwrap() {
-                let absent = input
-                    .as_str()
-                    .and_then(|node| node.strip_prefix("input:"))
-                    .and_then(|id| inputs.get(id))
-                    .and_then(|value| value["presence"].as_str());
-                if !declared_absent(absent) {
+                let id = input.as_str().and_then(|node| node.strip_prefix("input:"));
+                if !absent_input(id, |name| {
+                    inputs
+                        .get(name)
+                        .and_then(|value| value["presence"].as_str())
+                }) {
                     issue(
                         response,
                         "E_INPUT_UNDECLARED",
@@ -332,7 +483,7 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
 /// Source the obligations from both installed, identity-checked selectors. Unknown
 /// nested operations stay an obligation of their enclosing registered test.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e97769cd539c093d696192fb9dbfafddc93fbbe9f94fad3df168eb8ec9dd50cc Resolve the bound FILEMAP and routes processes and feed their ordered JSON findings to first_error.
+// verus-boundary 1e0177bdedcca40b75aba8f70e321e8322db9fba09867b8db8b918a9ae278bb5 Resolve bound programs, decode fixed endpoint documents and exchange JSON via run_selectors, first_error and selector_documents.
 pub(crate) fn selection(
     req: &crate::wire::Request,
     previous: &Registrations,
@@ -347,45 +498,55 @@ pub(crate) fn selection(
     }
     let root = &req.candidate.root;
     let program = |id: &str| -> Result<String, String> {
-        let binding = candidate.judges()["judges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|binding| binding["id"] == id)
+        let judges = candidate.judges()["judges"].as_array().unwrap();
+        let binding = first_error(judges, |binding| binding["id"] == id)
             .ok_or_else(|| format!("selected-tests requires a bound {id} judge"))?;
         let path = crate::wire::bound_judge_path(root, binding)?;
         path.into_os_string()
             .into_string()
             .map_err(|_| format!("non-UTF-8 {id} executable"))
     };
-    let impact: Impact = crate::runner_session::query(
-        &program("filemap")?,
-        "endpoint-tests",
-        Some(root),
-        &serde_json::json!({"config":req.config_path,"base":req.base.commit,"candidate":req.candidate.commit}),
-    )?;
-    if let Some(finding) = first_error(&impact.findings, |finding| finding["level"] == "error") {
-        return Err(format!("fixed endpoint selection: {finding}"));
-    }
-    let base_docs = previous.documents_for_routes(crate::transition::base_documents(view)?)?;
-    let candidate_docs =
-        serde_json::from_value(view["candidate"].clone()).map_err(|e| e.to_string())?;
-    let candidate_docs = candidate.documents_for_routes(candidate_docs)?;
-    let selected: BTreeSet<String> = crate::runner_session::query(
-        &program("routes")?,
-        "global-selection",
-        Some(root),
-        &serde_json::json!({"config":req.config_path,
-            "base":base_docs, "candidate":candidate_docs,
-            "tests":impact.tests,"retired_tests":impact.retired_tests}),
-    )?;
-    Ok((selected, impact.retired_tests))
+    run_selectors(
+        || {
+            crate::runner_session::query::<Impact>(
+                &program("filemap")?,
+                "endpoint-tests",
+                Some(root),
+                &serde_json::json!({"config":req.config_path,"base":req.base.commit,"candidate":req.candidate.commit}),
+            )
+        },
+        |impact| {
+            selector_documents(
+                &impact.findings,
+                |finding| finding["level"] == "error",
+                |finding| format!("fixed endpoint selection: {finding}"),
+                || previous.documents_for_routes(crate::transition::base_documents(view)?),
+                || {
+                    candidate.documents_for_routes(
+                        serde_json::from_value(view["candidate"].clone())
+                            .map_err(|e| e.to_string())?,
+                    )
+                },
+            )
+        },
+        |impact, (base_docs, candidate_docs)| {
+            let selected = crate::runner_session::query(
+                &program("routes")?,
+                "global-selection",
+                Some(root),
+                &serde_json::json!({"config":req.config_path,
+                    "base":base_docs, "candidate":candidate_docs,
+                    "tests":impact.tests,"retired_tests":impact.retired_tests}),
+            )?;
+            Ok((selected, impact.retired_tests))
+        },
+    )
 }
 
 /// Verify that every unresolved statement belongs to an explicitly named test
 /// outside this endpoint's obligations. Non-test consumers always participate.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 736d726e5c2dbceb4aac486b4ce26fed4cdc620d3713903f0ad16e281bf48394 Read plan, judge and acquisition keys and reconcile the native reason sets through check_scope, unresolved_domain and require_coverage.
+// verus-boundary 9aeb87b77f656a96651622ff6a17988ff1811ef3bd8144db1033fdbb1cafdb45 Supply native plan and judge identifiers and entry operation readers to required_consumers, sort the result and test membership via first_error.
 pub(crate) fn require_selected(
     registrations: &Registrations,
     selected: &BTreeSet<String>,
@@ -444,22 +605,24 @@ pub(crate) fn require_selected(
     require_coverage(unresolved == statements, || {
         "unresolved declarations must match the reasons of unresolved coverage rows".into()
     })?;
-    let mut required: BTreeSet<String> = plans.into_keys().collect();
-    for judge in registrations.judges()["judges"].as_array().unwrap() {
-        required.insert(format!("judge:{}", schema::string(&judge["id"])?));
-    }
+    let judges = registrations.judges()["judges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|judge| Ok(format!("judge:{}", schema::string(&judge["id"])?)))
+        .collect::<Result<Vec<_>, String>>()?;
     let entry = &config["canonical_check"];
-    required.insert(format!(
-        "operation:{}",
-        schema::string(&entry["operation"])?
-    ));
-    for source in ["local", "ci"] {
-        required.insert(format!(
-            "operation:{}",
-            schema::string(&entry["inputs"][source]["operation"])?
-        ));
-    }
-    if let Some(missing) = required.difference(&consumers).next() {
+    let operation =
+        |row: &Value| schema::string(&row["operation"]).map(|id| format!("operation:{id}"));
+    let mut required = required_consumers(
+        plans.into_keys().collect(),
+        judges,
+        || operation(entry),
+        || operation(&entry["inputs"]["local"]),
+        || operation(&entry["inputs"]["ci"]),
+    )?;
+    required.sort_unstable();
+    if let Some(missing) = first_error(&required, |id| !consumers.contains(id)) {
         return Err(format!("missing selected-tests coverage for {missing}"));
     }
     Ok(())
@@ -526,7 +689,7 @@ pub(crate) fn project_declaration(declaration: &Value, plans: &Value) -> Result<
 /// Work only on the interpreted host configuration. The captured source digest
 /// and fixed Git documents retain the exact original platform and fragment bytes.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 62edf7a40379543d9a708b2c509f3f13204de5c4960b026a3edbd1a367f86b93 Track source locations, append native JSON rows and revalidate the merged closure using admit_fragments and new_reason.
+// verus-boundary 8dc89602d88cd5567cb14cef5929cbdce05d648f2ae436763c5a7a9c111255a5 Read source locations for unique_origin and supply mutable JSON append, reason insertion and schema validation to merge_fragment.
 pub(crate) fn apply_project_declarations(
     config: &mut Value,
     config_path: &str,
@@ -561,36 +724,46 @@ pub(crate) fn apply_project_declarations(
             for (index, row) in schema::array(rows)?.iter().enumerate() {
                 let name = schema::string(&row[field])?;
                 let location = format!("{source}#{scope}{pointer}/{index}");
-                if let Some(first) = origins.insert((field, name.to_owned()), location.clone()) {
-                    return Err(format!("duplicate {field} {name}: {first} and {location}"));
-                }
+                unique_origin(
+                    origins.insert((field, name.to_owned()), location.clone()),
+                    |first| format!("duplicate {field} {name}: {first} and {location}"),
+                )?;
             }
         }
     }
     for (source, project) in declarations {
-        for pointer in ["/bindings", "/coverage/required", "/coverage/rows"] {
-            let target = closure
-                .pointer_mut(pointer)
-                .and_then(Value::as_array_mut)
-                .ok_or_else(|| format!("missing /input_closure{pointer}"))?;
-            target.extend(
-                schema::array(project.pointer(pointer).unwrap())?
-                    .iter()
-                    .cloned(),
-            );
-        }
-        let unresolved = closure["unresolved"]
-            .as_array_mut()
-            .ok_or("missing input_closure.unresolved")?;
-        for row in schema::array(&project["coverage"]["rows"])? {
-            if new_reason(row["state"].as_str(), || {
-                unresolved.contains(&row["reason"])
-            }) {
-                unresolved.push(row["reason"].clone());
-            }
-        }
-        schema::input_closure(closure, version)
-            .map_err(|e| format!("{source}#/test_input_closure: {e}"))?;
+        merge_fragment(
+            &mut *closure,
+            |closure, pointer| {
+                let target = closure
+                    .pointer_mut(pointer)
+                    .and_then(Value::as_array_mut)
+                    .ok_or_else(|| format!("missing /input_closure{pointer}"))?;
+                target.extend(
+                    schema::array(project.pointer(pointer).unwrap())?
+                        .iter()
+                        .cloned(),
+                );
+                Ok(closure)
+            },
+            |closure| {
+                let unresolved = closure["unresolved"]
+                    .as_array_mut()
+                    .ok_or("missing input_closure.unresolved")?;
+                for row in schema::array(&project["coverage"]["rows"])? {
+                    if new_reason(row["state"].as_str(), || {
+                        unresolved.contains(&row["reason"])
+                    }) {
+                        unresolved.push(row["reason"].clone());
+                    }
+                }
+                Ok(closure)
+            },
+            |closure| {
+                schema::input_closure(closure, version)
+                    .map_err(|e| format!("{source}#/test_input_closure: {e}"))
+            },
+        )?;
     }
     Ok(())
 }

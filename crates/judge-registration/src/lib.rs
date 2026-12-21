@@ -134,6 +134,48 @@ fn broken_cost(initial: bool, same: bool, old_test: bool, test: bool, old_cost: 
     ensures ok == ((!test || !cost) && (initial || !same || (old_test && !test) || (old_cost && !cost))),
 { (initial || !same || removed_reference(old_test,test) || removed_reference(old_cost,cost)) && (!test || !cost) }
 
+fn unit_readiness<T, P, U, A>(declared: bool, paths: P, units: U, assignments: A)
+    -> (out: std::result::Result<(), String>)
+    where P: FnOnce() -> std::result::Result<(), String>,
+        U: FnOnce() -> std::result::Result<Option<T>, String>,
+        A: FnOnce(T) -> std::result::Result<(), String>,
+    requires paths.requires(()), units.requires(()), forall|t: T| #[trigger] assignments.requires((t,)),
+    ensures (declared && out.is_err() && paths.ensures((), out)) ||
+        ((!declared || paths.ensures((), Ok(()))) &&
+            ((out matches Err(e) && units.ensures((), Err(e))) ||
+            (out == Ok(()) && units.ensures((), Ok(None))) ||
+            (exists|t: T| #[trigger] units.ensures((), Ok(Some(t))) && assignments.ensures((t,), out)))),
+{
+    if declared { paths()?; }
+    let block = units()?;
+    assert(units.ensures((), Ok(block)));
+    match block { Some(t) => assignments(t), None => Ok(()) }
+}
+
+fn needs_closure<F: FnOnce() -> bool>(scoped: bool, ready: F) -> (missing: bool)
+    requires ready.requires(()),
+    ensures if scoped { !missing } else { ready.ensures((), !missing) },
+{
+    !scoped && !ready()
+}
+
+fn selection_obligations<S, R, H, C, B>(selected: S, retired: R, candidate: C, base: B)
+    -> (out: std::result::Result<(S, R, H), String>)
+    where C: FnOnce(&S) -> std::result::Result<(), String>,
+        B: FnOnce(&S, &R) -> std::result::Result<H, String>,
+    requires candidate.requires((&selected,)), base.requires((&selected, &retired)),
+    ensures match out {
+        Err(e) => candidate.ensures((&selected,), Err(e)) ||
+            (candidate.ensures((&selected,), Ok(())) && base.ensures((&selected, &retired), Err(e))),
+        Ok((s, r, h)) => s == selected && r == retired && candidate.ensures((&selected,), Ok(()))
+            && base.ensures((&selected, &retired), Ok(h)),
+    },
+{
+    candidate(&selected)?;
+    let history = base(&selected, &retired)?;
+    Ok((selected, retired, history))
+}
+
 fn admit_evidence(passed: bool, available: bool) -> (ok: bool)
     ensures ok == (passed && available),
 { passed && available }
@@ -1290,7 +1332,7 @@ fn evaluate(
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary dd27e62e921d199528f2ec0d622af3b95e0887ffcccccf545867c45e8a503a02 Read the selected unit, runner, registry and tool observations for verified_readiness, runner_matches, expected_tool and admit_evidence and report validation failures.
+// verus-boundary 5b20787af69c6a5003d9d1f360068cd806da9cb9b4808c8e6a9340b9cda95917 Supply native registry, tool and snapshot observations and route evidence calls through unit_readiness, needs_closure and selection_obligations.
 fn readiness(
     req: &Request,
     old: &Registrations,
@@ -1298,19 +1340,23 @@ fn readiness(
     view: &Value,
     r: &mut Response,
 ) -> Result<()> {
-    if n.config().get("execution_units").is_some() {
-        wire::evidence::<()>(value!({"operation":"report-paths","profile":n.config(),
-            "evidence":n.workflow()["integration"]["evidence"].as_str()}))?;
-    }
-    if let Some(block) = crate::collection::execution_units(n.config())? {
-        let plans = execution::plans(n.filemap())?;
-        crate::runner_session::query::<()>(
-            "chrono-judge-routes",
-            "check-unit-assignments-v1",
-            None,
-            &value!({"execution_units":block,"plans":plans}),
-        )?;
-    }
+    unit_readiness(
+        n.config().get("execution_units").is_some(),
+        || {
+            wire::evidence::<()>(value!({"operation":"report-paths","profile":n.config(),
+            "evidence":n.workflow()["integration"]["evidence"].as_str()}))
+        },
+        || crate::collection::execution_units(n.config()),
+        |block| {
+            let plans = execution::plans(n.filemap())?;
+            crate::runner_session::query::<()>(
+                "chrono-judge-routes",
+                "check-unit-assignments-v1",
+                None,
+                &value!({"execution_units":block,"plans":plans}),
+            )
+        },
+    )?;
     for (name, v) in [
         ("config", &n.config),
         ("judges", &n.judges),
@@ -1329,13 +1375,13 @@ fn readiness(
         }
     }
     let scoped = n.config["input_closure"]["scope"] == "selected-tests";
-    if !scoped
-        && !verified_readiness::input_ready(
+    if needs_closure(scoped, || {
+        verified_readiness::input_ready(
             n.config["enforcement"].as_str(),
             n.config["input_closure"]["status"].as_str(),
             n.config["input_closure"]["unresolved"].as_array(),
         )
-    {
+    }) {
         issue(
             r,
             "E_EVIDENCE_UNRESOLVED",
@@ -1416,8 +1462,11 @@ fn readiness(
     input_coverage::validate(n, r);
     if admit_evidence(r.status == Status::Pass, scoped) {
         match input_coverage::selection(req, old, n, view).and_then(|(selected, retired)| {
-            input_coverage::require_selected(n, &selected).map_err(|e| format!("candidate: {e}"))?;
-            let joint_retirements = input_coverage::historical_obligations(old, n, &selected, &retired)?;
+            let (selected, retired, joint_retirements) = selection_obligations(
+                selected, retired,
+                |tests| input_coverage::require_selected(n, tests).map_err(|e| format!("candidate: {e}")),
+                |tests, dropped| input_coverage::historical_obligations(old, n, tests, dropped),
+            )?;
             Ok(value!({"base":req.base.commit,"candidate":req.candidate.commit,"selected_tests":selected,"retired_tests":retired,"joint_retirements":joint_retirements}))
         }) {
             Ok(selection) => { r.outputs.insert("input_selection".into(), selection); }
