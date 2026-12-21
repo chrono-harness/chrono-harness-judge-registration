@@ -5,6 +5,15 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+fn close_open_session<F: FnOnce() -> Result<(), String>>(open: bool, finish: F)
+    -> (out: Option<Result<(), String>>)
+    requires open ==> finish.requires(()),
+    ensures if open { out matches Some(response) && finish.ensures((), response) }
+        else { out.is_none() },
+{
+    if open { Some(finish()) } else { None }
+}
+
 /// The installed runner decodes one JSON header line followed by the unchanged stdin bytes.
 pub(crate) fn command_input(mut header: Vec<u8>, input: &[u8]) -> (frame: Vec<u8>)
     ensures frame@ == header@ + seq![b'\n'] + input@,
@@ -148,10 +157,9 @@ impl Stream {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Stream {
+    // verus-boundary 4afde6d9ebb01172bf9cd26c4c93753f1842d52c0fbd79c3cd56d900b65b9c17 Expose the native input handle state to close_open_session and finish the child on drop.
     fn drop(&mut self) {
-        if self.input.is_some() {
-            let _ = self.finish();
-        }
+        let _ = close_open_session(self.input.is_some(), || self.finish());
     }
 }
 

@@ -947,6 +947,12 @@ fn retained_input_duplicates_check_each_descriptor_and_refresh_on_each_validatio
         inputs::validate_retained_at(request, &r, &r, &originals, &request.candidate.root, None)
     };
     assert!(validate_original(&req).is_ok());
+    // A local copy cannot replace a missing original in imported evidence.
+    assert_eq!(
+        inputs::validate_retained_at(&req, &r, &r, &json!({}), &req.candidate.root, None)
+            .unwrap_err(),
+        format!("base: retained input data: missing original artifact {blob}")
+    );
     // The base reference is observed first; the candidate points at that same path.
     for field in ["sha256", "length"] {
         let mut bad = req.clone();
@@ -991,6 +997,7 @@ fn retained_input_duplicates_check_each_descriptor_and_refresh_on_each_validatio
     assert!(validate(&req).is_ok());
     assert!(validate_original(&req).is_ok());
     fs::write(&live, b"corrupt!").unwrap();
+    assert!(validate_original(&req).is_ok());
     assert!(
         validate(&req)
             .unwrap_err()
@@ -4814,6 +4821,12 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         assert!(collect(&q).unwrap_err().contains("rustc version differs"));
     }
     native_receipt("version", native_version);
+    native_receipt("sysroot", &native_pair.repeat(2));
+    assert!(
+        collect(&native_request)
+            .unwrap_err()
+            .contains("different sysroot")
+    );
     native_receipt("sysroot", &roots[1].2);
     assert!(
         collect(&native_request)
@@ -5628,6 +5641,11 @@ fn capture_plan_binds_the_input_set_and_rejects_unregistered_units() {
     );
     input["required"] = json!(["sdk"]);
     assert_eq!(query(&input).unwrap(), plan);
+    input["required"] = json!(["unknown", "zzz", "sdk"]);
+    assert_eq!(
+        query(&input).unwrap_err(),
+        "E_CAPTURE_PLAN: unknown endpoint input unknown"
+    );
     input["required"] = json!(["unknown"]);
     assert!(
         query(&input)
@@ -6243,6 +6261,20 @@ fn sdk_alias_records_require_a_selected_v3_blob() {
             "sha256":digest,"length":7,"sdk_alias":alias}}
     });
     assert!(snapshot_shape(&snapshot).is_ok());
+
+    let mut both = snapshot.clone();
+    both["files"]["sdk"]["system_alias"] = json!({});
+    assert_eq!(
+        snapshot_shape(&both).unwrap_err(),
+        "E_INPUT_SNAPSHOT: system alias evidence requires a single v3 origin"
+    );
+    for environment in [json!({"":"x"}), json!({"SDKROOT":true})] {
+        both["environment"] = environment;
+        assert_eq!(
+            snapshot_shape(&both).unwrap_err(),
+            "E_INPUT_SNAPSHOT: environment values must be strings or null"
+        );
+    }
 
     let mut wrong = snapshot.clone();
     wrong["selection"]["platform"] = json!("linux-x86_64");
