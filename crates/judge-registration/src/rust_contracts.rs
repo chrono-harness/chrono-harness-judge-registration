@@ -53,6 +53,47 @@ fn proof_role(tool: &str, action: &str, owner: &str, dedicated: Option<&str>) ->
     }
 }
 
+fn proof_operation(owner: &str, tool: &str, action_owner: &str) -> (yes: bool)
+    ensures yes == (action_owner@ == owner@ && tool@ == "verus"@),
+{
+    action_owner == owner && tool == "verus"
+}
+
+fn bind_root<'a, T, R: FnOnce(&T) -> Option<bool>>(methods: &'a [T], role: R)
+    -> (out: (Option<&'a T>, bool))
+    requires methods.len() == 1 ==> role.requires((&methods[0],)),
+    ensures if methods.len() != 1 { out == (None, false) }
+        else { (role.ensures((&methods[0],), None) && out == (None, false)) ||
+            (exists|production:bool| #[trigger] role.ensures((&methods[0],), Some(production))
+                && out == (Some(&methods[0]), production)) },
+{
+    let Some(method) = unique_action(methods) else { return (None, false); };
+    match role(method) {
+        Some(production) => (Some(method), production),
+        None => (None, false),
+    }
+}
+
+fn program_roots<'a,T,F: FnOnce() -> Result<&'a [T], String>>(program: bool, read: F)
+    -> (out: Result<&'a [T], String>)
+    requires read.requires(()),
+    ensures if program { read.ensures((), out) } else { out matches Ok(rows) && rows.len() == 0 },
+{
+    if program { read() } else { Ok(&[]) }
+}
+
+enum EdgeError { Target, Policy }
+
+fn edge_errors(target: bool, policy: bool) -> (errors: [Option<EdgeError>; 2])
+    ensures errors@ == seq![
+        if target { None } else { Some(EdgeError::Target) },
+        if policy { None } else { Some(EdgeError::Policy) },
+    ],
+{
+    [if target { None } else { Some(EdgeError::Target) },
+     if policy { None } else { Some(EdgeError::Policy) }]
+}
+
 fn source_check<F: FnOnce(bool) -> Result<(), String>>(program: bool, production: bool, check: F)
     -> (out: (bool, Result<(), String>))
     requires check.requires((production,)),
@@ -67,17 +108,58 @@ fn production_unit(project: bool, production: bool, paired: bool) -> (use_unit: 
     if project { production } else { !paired }
 }
 
-fn dedicated_test(id: &str, test: &str, unique: bool, reverse: bool, nested: bool,
+fn dedicated_test(id: &str, test: &str, reverse: bool, nested: bool,
     script: bool, test_kind: bool) -> (allowed: bool)
-    ensures allowed == (unique && id@ != test@ && reverse && !nested && (script || test_kind)),
+    ensures allowed == (id@ != test@ && reverse && !nested && (script || test_kind)),
 {
-    unique && test != id && reverse && !nested && (script || test_kind)
+    test != id && reverse && !nested && (script || test_kind)
 }
 
 fn unit_scope(selected: Option<&str>, id: &str) -> (keep: bool)
     ensures keep == match selected { None => true, Some(name) => name@ == id@ },
 {
     match selected { None => true, Some(name) => name == id }
+}
+
+enum UnitCheck<'a> { Skip, Missing, Plan(&'a str) }
+
+fn unit_check<'a>(rust: bool, count: usize, test: Option<&'a str>) -> (out: UnitCheck<'a>)
+    ensures out == if !rust && count == 0 { UnitCheck::Skip }
+        else { match test { Some(name) => UnitCheck::Plan(name), None => UnitCheck::Missing } },
+{
+    if !rust && count == 0 { return UnitCheck::Skip; }
+    match test { Some(name) => UnitCheck::Plan(name), None => UnitCheck::Missing }
+}
+
+fn single_pair<T, F: Fn(&T) -> bool>(units: &[T], named: F) -> (out: Option<&T>)
+    requires forall|u:&T| #[trigger] named.requires((u,)),
+    ensures match out {
+        Some(unit) => exists|i:int| 0 <= i < units.len() && unit == &units[i]
+            && #[trigger] named.ensures((&units[i],), true)
+            && forall|j:int| 0 <= j < units.len() && j != i ==> #[trigger] named.ensures((&units[j],), false),
+        None => (forall|j:int| 0 <= j < units.len() ==> #[trigger] named.ensures((&units[j],), false))
+            || exists|i:int,j:int| 0 <= i < j < units.len() && #[trigger] named.ensures((&units[i],), true)
+                && #[trigger] named.ensures((&units[j],), true),
+    },
+{
+    let mut found = None;
+    for i in 0..units.len()
+        invariant
+            forall|u:&T| #[trigger] named.requires((u,)),
+            match found {
+                Some(k) => k < i && named.ensures((&units[k as int],), true),
+                None => true,
+            },
+            forall|j:int| 0 <= j < i && found != Some(j as usize) ==> #[trigger] named.ensures((&units[j],), false),
+    {
+        let hit = named(&units[i]);
+        assert(named.ensures((&units[i as int],), hit));
+        if hit {
+            if found.is_some() { return None; }
+            found = Some(i);
+        }
+    }
+    match found { Some(k) => Some(&units[k]), None => None }
 }
 
 fn coverage_scope<T>(selected: Option<T>, found: usize) -> (out: Result<bool, T>)
@@ -108,6 +190,42 @@ fn profiles(schema: Option<&str>) -> (out: Result<Profiles, &str>)
             else if text == "chrono-git-configs/v2" { Ok(Profiles::Configurations) }
             else { Err(text) },
     }
+}
+
+fn platform_source<T, F: FnOnce() -> Result<T, String>>(kind: Profiles, read: F)
+    -> (out: Result<Option<(T, bool)>, String>)
+    requires read.requires(()),
+    ensures if kind == Profiles::Direct { out == Ok(None) }
+        else { match out {
+            Ok(Some((platforms, paths))) => paths == (kind == Profiles::Paths)
+                && read.ensures((), Ok(platforms)),
+            Ok(None) => false,
+            Err(e) => read.ensures((), Err(e)),
+        } },
+{
+    if matches!(kind, Profiles::Direct) { return Ok(None); }
+    Ok(Some((read()?, matches!(kind, Profiles::Paths))))
+}
+
+fn platform_paths<'a,T,F: FnOnce() -> Result<&'a [T], String>>(paths: bool, read: F)
+    -> (out: Result<Option<&'a [T]>, String>)
+    requires read.requires(()),
+    ensures if paths { out == Ok(None) } else {
+        match out {
+            Ok(Some(rows)) => rows.len() > 0 && read.ensures((), Ok(rows)),
+            Ok(None) => false,
+            Err(e) => read.ensures((), Err(e)) || (e@ == "platform has no configurations"@ &&
+                exists|rows:&[T]| rows.len() == 0 && #[trigger] read.ensures((), Ok(rows))),
+        }
+    },
+{
+    if paths { return Ok(None); }
+    let configs = read()?;
+    assert(read.ensures((), Ok(configs)));
+    if configs.is_empty() {
+        return Err("platform has no configurations".to_string());
+    }
+    Ok(Some(configs))
 }
 
 fn nonempty(count: usize, error: &'static str) -> (out: Result<(), &'static str>)
@@ -363,7 +481,7 @@ mod host {
     }
 
     /// Each distinct registration pair is examined once across the selected profiles.
-    // verus-boundary c2fbc1e3a94792f4aa87016d254439f316760a83283ab1d996d20ddaa2076f51 Decode JSON profiles selected by profiles, enforce nonempty lists and collect distinct registry path pairs.
+    // verus-boundary c49536c138ab2a8e45542b2ee8eab807d2136dcae171325ada35003f384cb7fe Read JSON and native files selected by platform_source and platform_paths and collect distinct registry pairs.
     fn registries(root: &Path, config: &str) -> Result<BTreeSet<(String, String)>, String> {
         let entry = wire::json(&bytes(root, config)?)?;
         let mut pairs = BTreeSet::new();
@@ -375,29 +493,30 @@ mod host {
             ));
             Ok(())
         };
-        match super::profiles(entry["schema"].as_str())
-            .map_err(|other| format!("{config}: unsupported configuration {other}"))?
-        {
-            super::Profiles::Direct => add(&entry)?,
-            kind => {
-                let platforms = entry["platforms"]
-                    .as_object()
-                    .ok_or("missing platform profiles")?;
-                for platform in platforms.values() {
-                    if matches!(kind, super::Profiles::Paths) {
-                        add(&wire::json(&bytes(root, schema::string(platform)?)?)?)?;
-                    } else {
-                        let configs = schema::array(&platform["configurations"])?;
-                        super::nonempty(configs.len(), "platform has no configurations")?;
-                        for profile in configs {
-                            let path = schema::string(&profile["path"])?;
-                            // v2 selects by Git executable digest. The runner binds
-                            // the active profile; registration audits all declared pairs.
-                            add(&wire::json(&bytes(root, path)?)?)?;
-                        }
+        let kind = super::profiles(entry["schema"].as_str())
+            .map_err(|other| format!("{config}: unsupported configuration {other}"))?;
+        let selected = super::platform_source(kind, || {
+            entry["platforms"]
+                .as_object()
+                .ok_or_else(|| "missing platform profiles".into())
+        })?;
+        if let Some((platforms, paths)) = selected {
+            for platform in platforms.values() {
+                let profiles = super::platform_paths(paths, || {
+                    schema::array(&platform["configurations"]).map(Vec::as_slice)
+                })?;
+                if let Some(configs) = profiles {
+                    // Registration audits all configurations, including inactive profiles.
+                    for profile in configs {
+                        let path = schema::string(&profile["path"])?;
+                        add(&wire::json(&bytes(root, path)?)?)?;
                     }
+                } else {
+                    add(&wire::json(&bytes(root, schema::string(platform)?)?)?)?;
                 }
             }
+        } else {
+            add(&entry)?;
         }
         super::nonempty(pairs.len(), "no registered platform profiles")
             .map_err(|e| format!("{config}: {e}"))?;
@@ -438,7 +557,7 @@ mod host {
     }
 
     impl Registry<'_> {
-        // verus-boundary 94f3aae2fcb9aa67d97a708269eadbf5a9ea80a4ad5b473a7b27d2eeee342cbc Iterate JSON edges and action maps through unique_action and proof_role and pass registered source bytes into source_check.
+        // verus-boundary e8db5b50af877964f8a2fe5970971b32c8b784aeeeec944f804e98186fa35b0a Read JSON, methods and file bytes for proof_operation, edge_errors, program_roots, bind_root and source_check.
         fn check_unit(
             &self,
             owner: &str,
@@ -451,18 +570,19 @@ mod host {
                 .methods
                 .values()
                 .flatten()
-                .filter(|m| m.owner == owner && m.tool == "verus");
+                .filter(|m| super::proof_operation(owner, &m.tool, &m.owner));
             let operations: BTreeSet<_> = proofs.map(|m| m.operation.as_str()).collect();
             let policy_tests: BTreeSet<_> = self
                 .plans
                 .iter()
                 .filter(|(_, plan)| {
-                    plan.operations.iter().any(|op| {
+                    crate::inputs::first_match(&plan.operations, |op| {
                         self.methods
                             .get(op)
                             .and_then(|methods| super::unique_action(methods))
                             .is_some_and(|m| selects_contracts(&m.tool, &m.argv, self.config, id))
                     })
+                    .is_some()
                 })
                 .map(|(name, _)| name.as_str())
                 .collect();
@@ -477,35 +597,35 @@ mod host {
                     .filter(|e| e["kind"] == "test-execution")
                     .map(|e| schema::string(&e["to"]))
                     .collect::<Result<_, _>>()?;
-                if !tests.contains(target.as_str()) {
-                    errors.push(format!(
-                        "{location}: missing test-execution edge to {target}"
-                    ));
-                }
-                if tests.is_disjoint(&policy_tests) {
-                    errors.push(format!(
-                        "{location}: select a test plan that runs rust-contracts for {id}"
-                    ));
-                }
+                let missing = super::edge_errors(
+                    tests.contains(target.as_str()),
+                    !tests.is_disjoint(&policy_tests),
+                );
+                errors.extend(missing.into_iter().flatten().map(|error| match error {
+                    super::EdgeError::Target => {
+                        format!("{location}: missing test-execution edge to {target}")
+                    }
+                    super::EdgeError::Policy => {
+                        format!("{location}: select a test plan that runs rust-contracts for {id}")
+                    }
+                }));
                 let verification = &file["verification"];
                 let program = verification["role"] == "program";
-                let roots = if program {
-                    schema::array(&verification["roots"])?.as_slice()
-                } else {
-                    &[]
-                };
+                let roots = super::program_roots(program, || {
+                    schema::array(&verification["roots"]).map(Vec::as_slice)
+                })?;
                 let mut production = false;
                 for root in roots {
                     let op = schema::string(&root["operation"])?;
                     let root_path = schema::string(&root["path"])?;
-                    let action = self.methods.get(op).and_then(|methods| {
-                        let method = super::unique_action(methods)?;
-                        if super::proof_role(&method.tool, &method.owner, owner, dedicated)? {
-                            production = true;
-                            bound.insert(op);
-                        }
-                        Some(method)
+                    let methods = self.methods.get(op).map(Vec::as_slice).unwrap_or_default();
+                    let (action, is_production) = super::bind_root(methods, |method| {
+                        super::proof_role(&method.tool, &method.owner, owner, dedicated)
                     });
+                    if is_production {
+                        production = true;
+                        bound.insert(op);
+                    }
                     if let Some(message) =
                         root_diagnostic(action, self.plans.get(&target), op, root_path, &target)
                     {
@@ -534,7 +654,7 @@ mod host {
         }
     }
 
-    // verus-boundary 804531a332b441c9d36a15ba12d119ea42c34bce3346b4900936321a2ccac58d Project FILEMAP and project fields into production_unit, unit_scope, consumes_source, dedicated_test and coverage_scope.
+    // verus-boundary f90519ae2f4796e5c46f2c4a6046297be33ee6379eebc3af688dfc2aa6408fc2 Read project fields, edges and plan maps for production_unit, consumes_source, unit_check, single_pair and coverage_scope.
     fn check_view(
         root: &Path,
         config: &str,
@@ -562,7 +682,8 @@ mod host {
             ("projects", "project", "test_project"),
             ("scripts", "script", "test_script"),
         ] {
-            for unit in schema::array(&projects[collection])? {
+            let units = schema::array(&projects[collection])?;
+            for unit in units {
                 if !super::production_unit(
                     prefix == "project",
                     unit["kind"] == "production",
@@ -575,39 +696,35 @@ mod host {
                     continue;
                 }
                 let owner = format!("{prefix}:{id}");
-                let rust_unit = unit["language"] == "rust"
-                    || registry
-                        .methods
-                        .values()
-                        .flatten()
-                        .any(|method| method.owner == owner && method.tool == "verus");
+                let rust_unit =
+                    unit["language"] == "rust"
+                        || registry.methods.values().flatten().any(|method| {
+                            super::proof_operation(&owner, &method.tool, &method.owner)
+                        });
                 let mut files = Vec::new();
                 for &file in &sources {
                     let edges = schema::array(&file["edges"])?;
-                    let runtime = edges
-                        .iter()
-                        .any(|e| e["kind"] == "runtime-input" && e["to"] == owner);
+                    let runtime = crate::inputs::first_match(edges, |e| {
+                        e["kind"] == "runtime-input" && e["to"] == owner
+                    })
+                    .is_some();
                     let owned = file["owner"] == id || unit["path"] == file["path"];
                     if consumes_source(runtime, rust_unit, owned) {
                         covered.insert(schema::string(&file["path"])?);
                         files.push(file);
                     }
                 }
-                if !rust_unit && files.is_empty() {
+                let check = super::unit_check(rust_unit, files.len(), unit[pair].as_str());
+                if matches!(check, super::UnitCheck::Skip) {
                     continue;
                 }
                 found += 1;
-                if let Some(test) = unit[pair].as_str() {
-                    let mut matches = schema::array(&projects[collection])?
-                        .iter()
-                        .filter(|row| row["id"] == test);
-                    let dedicated = matches
-                        .next()
+                if let super::UnitCheck::Plan(test) = check {
+                    let dedicated = super::single_pair(units, |row| row["id"] == test)
                         .filter(|row| {
                             super::dedicated_test(
                                 id,
                                 test,
-                                matches.next().is_none(),
                                 row["tests_for"] == id,
                                 row.get(pair).is_some(),
                                 prefix == "script",
