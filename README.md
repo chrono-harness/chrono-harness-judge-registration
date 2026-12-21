@@ -1,6 +1,6 @@
 # chrono-harness-judge-registration
 
-For a fresh base capture, Inputs supplies `baseline: true` and `endpoint` with `base`, `candidate` and `commit` to Registration. The commit must be the distinct base. This projection omits registered installed programs and their relative members. Ordinary files remain in scope. Reusing previous results still requires the original evidence.
+For a fresh base capture, Inputs supplies `baseline: true` and `endpoint` with `base`, `candidate` and `commit` to Registration. The commit must be the distinct base. Capture and DELTA queries keep ordinary checkout files and may return an empty set. They skip absolute paths (including system aliases), SDK and Xcode inputs, sysroot members, registered installed programs and their relative members. The candidate still observes its selected machine inputs. Reusing previous results still requires the original evidence.
 
 [中文](README.zh-CN.md) · [Setup and checks](.chrono-harness/USAGE.md) · [Product SPEC](spec/catalog.json) · [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 

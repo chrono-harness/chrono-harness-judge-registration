@@ -521,26 +521,29 @@ struct CaptureEndpoint {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 697c1e4a92f909ce628f1a03d82c50c4615656611145f5c3282b45cf11f4a9d4 Resolve tool and sysroot compiler paths with first_match and remove omit_baseline_installation results from the native required set.
+// verus-boundary 51ac58762d8063764292f108de6b2a4ace45cbf918a0ae3f5e04f66705ad502b Supply validated path forms and registered tool membership to machine_location and omit_baseline_input before resolving any host paths.
 fn baseline_files(r: &Registrations, required: &mut std::collections::BTreeSet<String>) {
     let cfg = r.config();
+    let tools = cfg["tools"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     for input in cfg["environment"]["inputs"].as_array().unwrap() {
         let location = input["location"].as_str().unwrap();
-        let tools = cfg["tools"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let compiler = input
-            .get("relative_to_sysroot")
-            .and_then(|selector| first_match(tools, |tool| tool["id"] == selector["tool"]))
-            .and_then(|index| tools[index]["program"].as_str());
-        if omit_baseline_installation(
-            input["presence"] == "present",
-            Path::new(location).parent() == Some(Path::new(".chrono-harness/bin")),
-            first_match(tools, |tool| tool["program"] == location).is_some(),
+        let path = Path::new(location);
+        let host_bin = path.parent() == Some(Path::new(".chrono-harness/bin"));
+        let machine = machine_location(
+            path.is_absolute(),
+            input.get("sdk_alias").is_some(),
+            input.get("xcrun_tool").is_some(),
+        );
+        if omit_baseline_input(
+            machine,
             input.get("relative_to_tool").is_some(),
-            compiler.and_then(|path| Path::new(path).parent())
-                == Some(Path::new(".chrono-harness/bin")),
+            input.get("relative_to_sysroot").is_some(),
+            input["presence"] == "present",
+            host_bin,
+            host_bin && first_match(tools, |tool| tool["program"] == location).is_some(),
         ) {
             required.remove(input["id"].as_str().unwrap());
         }

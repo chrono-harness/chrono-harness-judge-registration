@@ -6590,6 +6590,63 @@ fn input_queries_reject_duplicate_registration_members_before_planning() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn fresh_base_and_delta_require_only_checkout_files() {
+    use chrono_judge_registration::inputs::{
+        capture_plan_at, collection_required_files, endpoint_required_files,
+    };
+    let mut docs = current_documents();
+    let cfg = docs.get_mut(support::CONFIG).unwrap();
+    cfg["environment"]["inputs"] = json!([
+        {"id":"book","location":"book.env","presence":"present"},
+        {"id":"host","location":"/opt/bin/compiler","presence":"present"},
+        {"id":"optional","location":"/opt/bin/optional","presence":"absent"}
+    ]);
+    cfg["execution_units"] = json!({"units":{
+        "one":{"tests":["test:t"],"report_path":".chrono-harness/state/one.json"}
+    },"shared_operations":{},"collection_limits":{"manifest_bytes":1024,"report_bytes":1024},
+       "report_path":".chrono-harness/state/collected.json"});
+    let map = docs.get_mut(support::FM).unwrap();
+    map["schema_version"] = json!(2);
+    map["execution_plans"] = json!({
+        "test:t":{"operations":["execute.t"],"timeout_seconds":1,"output_limit_bytes":1024}
+    });
+    for id in ["input:book", "input:host", "input:optional"] {
+        map["project_edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(support::edge(id, "test-execution", "test:t"));
+    }
+    let r = support::load(&docs);
+    let unit = chrono_judge_registration::wire::Scope::Unit { unit: "one".into() };
+    let selected = ["test:t".to_owned()].into_iter().collect();
+    for (name, expected) in [
+        ("base", json!(["book"])),
+        ("candidate", json!(["book", "host", "optional"])),
+    ] {
+        for scope in [None, Some(&unit)] {
+            assert_eq!(
+                json!(endpoint_required_files(name, &r, &r, scope).unwrap()),
+                expected
+            );
+        }
+        for explicit in [None, Some("one")] {
+            assert_eq!(
+                json!(collection_required_files(name, &r, &r, &selected, explicit).unwrap()),
+                expected
+            );
+        }
+    }
+    let host = TempDir::new().unwrap();
+    let mut request = json!({"config":support::CONFIG,"documents":docs,"baseline":true,
+        "endpoint":{"base":"a".repeat(40),"candidate":"b".repeat(40),"commit":"a".repeat(40)}});
+    let capture = |q: &Value| capture_plan_at(q.to_string().as_bytes(), host.path()).unwrap();
+    assert_eq!(capture(&request)["required"], json!(["book"]));
+    request["required"] = json!(["host", "optional"]);
+    assert_eq!(capture(&request)["required"], json!([]));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn collection_query_projects_requested_units_through_both_fixed_endpoints() {
     let mut original = support::values();
     support::script_pair(&mut original, "st");
@@ -6772,6 +6829,17 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
         assert!(collect(&request).unwrap_err().contains("platform"));
         return;
     }
+    let fresh = |q: &Value| {
+        let mut base = q.clone();
+        base["baseline"] = json!(true);
+        base["endpoint"] =
+            json!({"base":"a".repeat(40),"candidate":"b".repeat(40),"commit":"a".repeat(40)});
+        let projection = collect(&base).unwrap();
+        assert_eq!(projection["required"], json!([]));
+        assert!(projection.get("sdk_aliases").is_none());
+        assert!(projection.get("installed_paths").is_none());
+    };
+    fresh(&request);
     assert!(
         collect(&request)
             .unwrap_err()
@@ -6813,6 +6881,7 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
         old["location"] = json!("Old.sdk/usr/lib.tbd");
         old["sdk_alias"]["sdk_root"] = json!("Old.sdk");
         old["sdk_alias"]["links"][0]["path"] = json!("Old.sdk");
+        fresh(&historical);
         assert!(
             collect(&historical)
                 .unwrap_err()
@@ -6829,6 +6898,7 @@ fn capture_plan_preserves_sdk_identity_across_xcode_prefixes() {
         });
         let portable = json!({"config":config,"documents":current,
             "inherited_environment":request["inherited_environment"]});
+        fresh(&portable);
         let actual = collect(&portable).unwrap();
         assert_eq!(&actual["sdk_aliases"]["sdk"], observed);
         assert_eq!(observed["alias"]["links"][0]["path"], json!(selected));
@@ -7053,6 +7123,13 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
     input["location"] = json!(absolute.join("tool"));
     input["system_alias"]["links"][0] = json!({"path":absolute,"target":bin});
     if platform == "linux-x86_64" {
+        let mut base = request.clone();
+        base["baseline"] = json!(true);
+        base["endpoint"] =
+            json!({"base":"a".repeat(40),"candidate":"b".repeat(40),"commit":"a".repeat(40)});
+        let projected = collect(&base).unwrap();
+        assert_eq!(projected["required"], json!([]));
+        assert!(projected.get("system_aliases").is_none());
         let result = collect(&alternate).unwrap();
         assert_eq!(
             result["system_aliases"]["compiler"]["sha256"],

@@ -79,13 +79,13 @@ pub fn installed_program_link(present:bool, host_bin:bool, registered_program:bo
     present && host_bin && registered_program
 }
 
-pub fn omit_baseline_installation(
-    present: bool, host_bin: bool, registered: bool, relative_to_tool: bool,
-    installed_sysroot: bool,
+pub fn omit_baseline_input(
+    machine: bool, relative_to_tool: bool, relative_to_sysroot: bool,
+    present: bool, host_bin: bool, registered: bool,
 ) -> (omit: bool)
-    ensures omit == (relative_to_tool || (present && (installed_sysroot || (host_bin && registered)))),
+    ensures omit == (machine || relative_to_tool || relative_to_sysroot || (present && host_bin && registered)),
 {
-    relative_to_tool || (present && installed_sysroot) || installed_program_link(present, host_bin, registered)
+    machine || relative_to_tool || relative_to_sysroot || installed_program_link(present, host_bin, registered)
 }
 
 /// Legacy snapshot eligibility.
