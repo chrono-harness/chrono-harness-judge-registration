@@ -468,6 +468,61 @@ pub(crate) fn admit_push_preparation(
     scope_matches && context_matches && report_matches && detection_matches && event_matches
 }
 
+fn integration_target(target: &str, prefix: &str) -> (ok: bool)
+    ensures ok == (0 < registrations::bytes(prefix).len() < registrations::bytes(target).len()
+        && verified_path_components::byte_prefix(registrations::bytes(target), registrations::bytes(prefix))),
+{
+    let branch = target.as_bytes();
+    let start = prefix.as_bytes();
+    !start.is_empty() && start.len() < branch.len()
+        && verified_path_components::has_byte_prefix(branch, start)
+}
+
+fn extra_config<T, F: Fn(&T) -> bool>(args: &[T], flag: F) -> (duplicate: bool)
+    requires forall|v: &T| #[trigger] flag.requires((v,)),
+    ensures if duplicate {
+        exists|j: int| 3 <= j < args.len() && flag.ensures((&#[trigger] args@[j],), true)
+    } else {
+        forall|j: int| 3 <= j < args.len() ==> flag.ensures((&#[trigger] args@[j],), false)
+    },
+{
+    let mut i = 3usize;
+    while i < args.len()
+        invariant
+            i >= 3,
+            forall|v: &T| #[trigger] flag.requires((v,)),
+            forall|j: int| 3 <= j < i ==> flag.ensures((&#[trigger] args@[j],), false),
+        decreases args.len() - i,
+    {
+        if flag(&args[i]) { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn provider_argument<'a, F: FnOnce() -> bool>(
+    operation: Option<&str>, tool: Option<&str>, command: Option<&str>,
+    flag: Option<&str>, path: Option<&'a str>, duplicate: F,
+) -> (out: std::result::Result<Option<&'a str>, &'static str>)
+    requires duplicate.requires(()),
+    ensures if (operation matches Some(o) && o@ == "prepare.check.ci"@)
+        && (tool matches Some(t) && t@ == "chrono-ci"@)
+        && (command matches Some(c) && c@ == "check-inputs"@)
+        && (flag matches Some(f) && f@ == "--config"@) {
+        (duplicate.ensures((), true) && out == Ok(None)) ||
+        (duplicate.ensures((), false) && out == match path {
+            Some(p) => Ok(Some(p)),
+            None => Err("missing CI provider path"),
+        })
+    } else { out == Ok(None) },
+{
+    if operation != Some("prepare.check.ci") || tool != Some("chrono-ci")
+        || command != Some("check-inputs") || flag != Some("--config") || duplicate() {
+        return Ok(None);
+    }
+    match path { Some(p) => Ok(Some(p)), None => Err("missing CI provider path") }
+}
+
 pub(crate) fn admit_registered_push(provider: bool, listed: bool, report: bool, detection: bool)
     -> (accepted: bool)
     ensures accepted == (provider && listed && report && detection),
@@ -496,7 +551,7 @@ fn validate_context_time(value: &Value) -> Result<()> {
 
 /// Resolve an additional push target only from the fixed candidate's native CI provider.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9325901395b01e4352aabfb4addf4785cd0dc07a00039cc8bf8c846fa07a75ac Read the candidate provider through bound Git and supply its push list and both raw byte digest comparisons to admit_registered_push.
+// verus-boundary 6c8114eea41049452448758becaaa848d07915f3c52c0bb72f8fc2072766d8ff Read workflow fields and the Git provider, passing the branch bytes, raw CI arguments, listed branches and observed digests to integration_target, provider_argument, extra_config and admit_registered_push.
 pub fn registered_push_ref(
     config: &Value,
     workflow: &Value,
@@ -511,25 +566,22 @@ pub fn registered_push_ref(
         return Ok(true);
     }
     let prefix = schema::string(&workflow["integration_prefix"])?;
-    if prefix.is_empty() || !target.strip_prefix(prefix).is_some_and(|s| !s.is_empty()) {
+    if !integration_target(target, prefix) {
         return Ok(false);
     }
     let ci = &config["canonical_check"]["inputs"]["ci"];
-    let Some(argv) = ci["argv"].as_array() else {
+    let argv = ci["argv"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let Some(path) = provider_argument(
+        ci["operation"].as_str(),
+        ci["tool"].as_str(),
+        argv.first().and_then(Value::as_str),
+        argv.get(1).and_then(Value::as_str),
+        argv.get(2).and_then(Value::as_str),
+        || extra_config(argv, |arg| arg == "--config"),
+    )?
+    else {
         return Ok(false);
     };
-    if ci["operation"] != "prepare.check.ci"
-        || ci["tool"] != "chrono-ci"
-        || argv.first().and_then(Value::as_str) != Some("check-inputs")
-        || argv.get(1).and_then(Value::as_str) != Some("--config")
-        || argv.iter().skip(3).any(|arg| arg == "--config")
-    {
-        return Ok(false);
-    }
-    let path = argv
-        .get(2)
-        .and_then(Value::as_str)
-        .ok_or("missing CI provider path")?;
     schema::literal_path(path)?;
     let bytes = read(path)?;
     let digest = sha256(&bytes);

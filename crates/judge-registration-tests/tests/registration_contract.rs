@@ -203,6 +203,31 @@ fn cli_version_joins_logging_after_stdout_failure() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn cli_logging_uses_first_paired_root_and_ignores_a_trailing_flag() {
+    let root = TempDir::new().unwrap();
+    let alternate = TempDir::new().unwrap();
+    write(alternate.path(), ".chrono-harness/logging.json", &json!({}));
+    let invoke = |args: &[&str]| {
+        registration_cli(root.path())
+            .env("PATH", root.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let logged = alternate.path().to_str().unwrap();
+    let regular = invoke(&["--host-root", ".", "--host-root", logged]);
+    let trailing = invoke(&["--host-root"]);
+    let first = invoke(&["--host-root", logged, "--host-root", "."]);
+    for result in [&regular, &trailing, &first] {
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+    }
+    assert!(String::from_utf8_lossy(&regular.stderr).contains("E_USAGE"));
+    assert!(String::from_utf8_lossy(&trailing.stderr).contains("E_USAGE"));
+    assert!(String::from_utf8_lossy(&first.stderr).starts_with("chrono-diagnostics: "));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn cli_protocol_reports_stdin_read_failure() {
     use std::io::Read;
 
@@ -1979,6 +2004,20 @@ fn native_push_targets_require_exact_candidate_registration() {
         assert!(!admit(&config, &wrong, target));
     }
     let mut wrong = config.clone();
+    let no_read = |cfg: &Value| {
+        registered_push_ref(cfg, &workflow, &report, target, |_| {
+            panic!("unexpected provider read")
+        })
+    };
+    wrong["canonical_check"]["inputs"]["ci"]["argv"] = json!(["check-inputs", "--config"]);
+    assert_eq!(no_read(&wrong).unwrap_err(), "missing CI provider path");
+    wrong["canonical_check"]["inputs"]["ci"]["argv"] =
+        json!(["check-inputs", "--config", null, "--config"]);
+    assert_eq!(no_read(&wrong), Ok(false));
+    wrong["canonical_check"]["inputs"]["ci"]["argv"] =
+        json!(["check-inputs", "--config", "../bad", "tail", "--config"]);
+    assert_eq!(no_read(&wrong), Ok(false));
+    wrong = config.clone();
     wrong["canonical_check"]["inputs"]["ci"]["argv"][0] = json!("generate");
     assert!(!admit(&wrong, &report, target));
     assert!(
@@ -3834,6 +3873,30 @@ fn scoped_query(version: char) -> Value {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn binding_scope_rejects_duplicate_and_invalid_endpoints_before_loading_files() {
+    let run = |q: &Value| chrono_judge_registration::criterion_bindings(q.to_string().as_bytes());
+    let mut q = scoped_query('c');
+    let first = q["criteria"][0].as_str().unwrap().to_owned();
+    q["criteria"][1] = json!(first);
+    q["tree"] = json!({});
+    assert_eq!(
+        run(&q).unwrap_err(),
+        format!("criteria: duplicate endpoint {first}")
+    );
+    let foreign = first.replacen("site/", "foreign/", 1);
+    q["criteria"][0] = json!(foreign);
+    assert_eq!(
+        run(&q).unwrap_err(),
+        format!("criteria: invalid endpoint {foreign}")
+    );
+
+    let mut plain = scoped_query('c');
+    plain.as_object_mut().unwrap().remove("criteria");
+    assert!(run(&plain).unwrap().get("coverage").is_none());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn binding_errors_keep_the_first_cause_and_isolate_scoped_gaps() {
     let run = |q: &Value| chrono_judge_registration::criterion_bindings(q.to_string().as_bytes());
     let mut q = scoped_query('c');
@@ -3887,6 +3950,11 @@ fn successor_rejects_invalid_dispositions_before_target_lookup() {
     assert_eq!(
         reject(&q),
         format!("unknown successor unknown for {}", from.as_str().unwrap())
+    );
+    q["successors"][0]["to"] = json!([q["criteria"][0], "second", "third"]);
+    assert_eq!(
+        reject(&q),
+        format!("unknown successor second for {}", from.as_str().unwrap())
     );
     q["successors"][0]["to"] = json!([q["criteria"][0]]);
     q["tree"].as_object_mut().unwrap().remove("doc.txt");
@@ -3995,6 +4063,16 @@ fn binding_delta_requires_explicit_split_merge_and_rename_destinations() {
     q["successors"] = json!([{"from":old,"to":ids,"reason":"split the old obligation"}]);
     let migrated = run(&q);
     assert_eq!(migrated["coverage"]["gaps"], json!({}));
+    let mut partial = q.clone();
+    partial["documents"]["links.json"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let partial = run(&partial);
+    assert_eq!(
+        partial["coverage"]["gaps"][old.as_str().unwrap()],
+        json!([format!("successor {} has unresolved bindings", ids[1])])
+    );
     let mut rollback = q["base"].clone();
     let mut prior = q.clone();
     prior.as_object_mut().unwrap().remove("base");

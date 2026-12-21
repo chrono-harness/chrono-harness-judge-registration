@@ -259,6 +259,39 @@ pub(crate) fn command<'a>(args: &'a [String], initial: &str, current: &str) -> (
     Action::Invalid
 }
 
+fn protocol_request<T, I: FnOnce() -> T, R: FnOnce() -> T>(
+    initial: bool, inventory: I, regular: R,
+) -> (out: T)
+    requires initial ==> inventory.requires(()), !initial ==> regular.requires(()),
+    ensures if initial { inventory.ensures((), out) } else { regular.ensures((), out) },
+{
+    if initial { inventory() } else { regular() }
+}
+
+// Skip argv[0] and a trailing flag without a value. Preserve non-UTF8 path bytes.
+fn root_argument<T, F: Fn(&T) -> bool>(argv: &[T], is_flag: F) -> (out: Option<&T>)
+    requires forall|arg: &T| #[trigger] is_flag.requires((arg,)),
+    ensures match out {
+        Some(path) => exists|i: int| 2 <= i < argv.len() && *path == argv@[i]
+            && #[trigger] is_flag.ensures((&argv@[i - 1],), true)
+            && forall|j: int| 1 <= j < i - 1 ==> is_flag.ensures((&#[trigger] argv@[j],), false),
+        None => forall|j: int| 1 <= j && j + 1 < argv.len() ==> is_flag.ensures((&#[trigger] argv@[j],), false),
+    },
+{
+    let mut i = 2usize;
+    while i < argv.len()
+        invariant
+            2 <= i,
+            forall|arg: &T| #[trigger] is_flag.requires((arg,)),
+            forall|j: int| 1 <= j < i - 1 ==> is_flag.ensures((&#[trigger] argv@[j],), false),
+        decreases argv.len() - i,
+    {
+        if is_flag(&argv[i - 1]) { return Some(&argv[i]); }
+        i += 1;
+    }
+    None
+}
+
 /// Diagnostics may report their own error, but cannot turn a business failure into success.
 pub(crate) fn diagnostic_exit(business: u8, status: Option<i32>) -> (exit: Option<u8>)
     ensures exit == (if status == Some(2i32) { Some(2u8) }
@@ -288,7 +321,7 @@ fn read_request() -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d88d47c88bf1ddc6fb9b26dd89375f4400ae625df0c2db2ce258716971e8b84a Invoke the action selected by command, supply contract_arguments to the native checker and serialize its diagnostics or the selected wire response.
+// verus-boundary 956636b8c5d4612c4ed5cba378f203a53180192cb07a3374697c21b167d8941a Map command actions to native handlers. Supply the two wire decoders to protocol_request and serialize the selected response or contract diagnostics.
 fn run(args: &[String]) -> Result<u8, String> {
     use chrono_judge_registration::wire::{INITIAL_PROTOCOL, PROTOCOL};
     let initial = match command(args, INITIAL_PROTOCOL, PROTOCOL) {
@@ -347,13 +380,17 @@ fn run(args: &[String]) -> Result<u8, String> {
     Action::Invalid => return Err("E_USAGE: expected a command or --protocol. See chrono-judge-registration --help (English / 中文).".into()),
     };
     let bytes = read_request()?;
-    let decoded = if initial {
-        chrono_judge_registration::wire::decode(&bytes)
-            .map(|r| chrono_judge_registration::initial::judge(&r))
-    } else {
-        chrono_judge_registration::wire::decode(&bytes)
-            .map(|r| chrono_judge_registration::judge(&r))
-    };
+    let decoded = protocol_request(
+        initial,
+        || {
+            chrono_judge_registration::wire::decode(&bytes)
+                .map(|r| chrono_judge_registration::initial::judge(&r))
+        },
+        || {
+            chrono_judge_registration::wire::decode(&bytes)
+                .map(|r| chrono_judge_registration::judge(&r))
+        },
+    );
     let response = decoded.map_err(|e| format!("E_PROTOCOL: {e}"))?;
     let bytes = chrono_judge_registration::wire::canonical(&response)
         .map_err(|e| format!("E_PROTOCOL: {e}"))?;
@@ -364,7 +401,7 @@ fn run(args: &[String]) -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f699c40c9b169a674478b9b4a9b233e03f26dc57ddd32103b2d5eaee190f09c7 Adapt OS arguments, logging metadata and diagnostic process I/O to direct_cli, diagnostics_ready, business_result and diagnostic_exit.
+// verus-boundary 32d8832bacae8303b67452d1e8be793ab7989680e7e07f63dc9837044c777a85 Pass OS argument comparisons to root_argument. Bind logging metadata, process pipes and status to direct_cli, diagnostics_ready, business_result and diagnostic_exit.
 fn protocol_cli() -> Result<u8, String> {
     use serde_json::{Value, json};
     use std::{
@@ -383,12 +420,8 @@ fn protocol_cli() -> Result<u8, String> {
                 .ok_or((index, arg.as_encoded_bytes()))
         })
         .collect::<Result<Vec<_>, _>>();
-    let root = argv
-        .iter()
-        .skip(1)
-        .zip(argv.iter().skip(2))
-        .find(|(key, _)| *key == "--host-root")
-        .map(|(_, value)| PathBuf::from(value))
+    let root = root_argument(&argv, |arg| arg == "--host-root")
+        .map(PathBuf::from)
         .map(Ok)
         .unwrap_or_else(std::env::current_dir)
         .map_err(|e| e.to_string())?;

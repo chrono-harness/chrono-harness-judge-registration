@@ -125,6 +125,24 @@ fn bound_owner<T, F: Fn(&T) -> bool>(bindings: &[T], matches: F) -> (found: bool
     false
 }
 
+fn changed_entry<K, V, F: FnOnce(&K) -> bool>(key: K, value: V, changed: F)
+    -> (out: Option<(K, V)>)
+    requires changed.requires((&key,)),
+    ensures match out {
+        Some(pair) => pair == (key, value) && changed.ensures((&key,), true),
+        None => changed.ensures((&key,), false),
+    },
+{
+    if changed(&key) { Some((key, value)) } else { None }
+}
+
+fn historical_operation<'a>(id: &[u8], operation: Option<&'a str>) -> (out: Option<&'a str>)
+    ensures out == if id.len() >= 5 && id@[0] == 116 && id@[1] == 101 && id@[2] == 115
+        && id@[3] == 116 && id@[4] == 58 { operation } else { None },
+{
+    if historical_test(id) { operation } else { None }
+}
+
 fn historical_test(id: &[u8]) -> (yes: bool)
     ensures yes == (id.len() >= 5 && id@[0] == 116 && id@[1] == 101 && id@[2] == 115
         && id@[3] == 116 && id@[4] == 58),
@@ -140,6 +158,57 @@ fn coverage_gap(scoped: bool, consumer: bool) -> (out: std::result::Result<bool,
     ensures out == if consumer { Ok(false) } else if scoped { Ok(true) } else { Err(()) },
 {
     if consumer { Ok(false) } else if scoped { Ok(true) } else { Err(()) }
+}
+
+enum CriterionError { Invalid, Duplicate }
+
+fn admit_criterion<F: FnOnce() -> bool>(local: bool, label: bool, insert: F)
+    -> (out: std::result::Result<(), CriterionError>)
+    requires local && label ==> insert.requires(()),
+    ensures if !local || !label { out == Err(CriterionError::Invalid) }
+        else { match out {
+            Ok(()) => insert.ensures((), true),
+            Err(CriterionError::Duplicate) => insert.ensures((), false),
+            _ => false,
+        } },
+{
+    if !local || !label { return Err(CriterionError::Invalid); }
+    if insert() { Ok(()) } else { Err(CriterionError::Duplicate) }
+}
+
+fn binding_coverage<T, V, F: FnOnce(T) -> std::result::Result<V, String>>(scope: Option<T>, reconcile: F)
+    -> (out: std::result::Result<Option<V>, String>)
+    requires forall|s: T| scope == Some(s) ==> #[trigger] reconcile.requires((s,)),
+    ensures match scope {
+        None => out == Ok(None),
+        Some(s) => match out {
+            Ok(Some(delta)) => reconcile.ensures((s,), Ok(delta)),
+            Err(e) => reconcile.ensures((s,), Err(e)),
+            _ => false,
+        },
+    },
+{
+    match scope { Some(s) => Ok(Some(reconcile(s)?)), None => Ok(None) }
+}
+
+enum EndpointChange<T> { Added, Changed(T), Same }
+
+fn endpoint_change<T, F: FnOnce(&T) -> bool>(prior: Option<T>, equal: F)
+    -> (out: EndpointChange<T>)
+    requires forall|t: T| prior == Some(t) ==> #[trigger] equal.requires((&t,)),
+    ensures match prior {
+        None => out == EndpointChange::<T>::Added,
+        Some(t) => match out {
+            EndpointChange::Changed(previous) => previous == t && equal.ensures((&t,), false),
+            EndpointChange::Same => equal.ensures((&t,), true),
+            _ => false,
+        },
+    },
+{
+    match prior {
+        None => EndpointChange::Added,
+        Some(t) => if equal(&t) { EndpointChange::Same } else { EndpointChange::Changed(t) },
+    }
 }
 
 fn binding_scope<T, F: FnOnce() -> std::result::Result<T, String>>(
@@ -167,9 +236,55 @@ fn disposition(removed: bool, first: bool, reason: &str, distinct: usize, count:
     ensures ok == (removed && first && reason@.len() > 0 && distinct == count),
 { removed && first && !reason.is_empty() && distinct == count }
 
-fn successor(known: bool, gaps: bool) -> (out: std::result::Result<bool, ()>)
-    ensures out == if known { Ok(gaps) } else { Err(()) },
-{ if known { Ok(gaps) } else { Err(()) } }
+enum MappingError { Invalid, Unknown(usize) }
+
+// An invalid disposition wins even if its first target is absent.
+fn check_mapping<T, F: Fn(&T) -> (bool, bool)>(
+    removed: bool, first: bool, reason: &str, distinct: usize, targets: &[T], lookup: F,
+) -> (out: std::result::Result<Vec<bool>, MappingError>)
+    requires forall|t: &T| #[trigger] lookup.requires((t,)),
+    ensures if !removed || !first || reason@.len() == 0 || distinct != targets.len() {
+        out == Err(MappingError::Invalid)
+    } else {
+        match out {
+            Ok(gaps) => gaps.len() == targets.len() && forall|j: int| 0 <= j < targets.len() ==>
+                lookup.ensures((&#[trigger] targets@[j],), (true, gaps@[j])),
+            Err(MappingError::Unknown(i)) => i < targets.len()
+                && (exists|gap: bool| #[trigger] lookup.ensures((&targets@[i as int],), (false, gap)))
+                && forall|j: int| 0 <= j < i ==> (
+                    lookup.ensures((&#[trigger] targets@[j],), (true, true)) ||
+                    lookup.ensures((&targets@[j],), (true, false))),
+            _ => false,
+        }
+    },
+{
+    if !disposition(removed, first, reason, distinct, targets.len()) { return Err(MappingError::Invalid); }
+    let mut gaps = Vec::new();
+    for i in 0..targets.len()
+        invariant
+            removed && first && reason@.len() != 0 && distinct == targets.len(),
+            gaps.len() == i,
+            forall|t: &T| #[trigger] lookup.requires((t,)),
+            forall|j: int| 0 <= j < i ==> lookup.ensures((&#[trigger] targets@[j],), (true, gaps@[j])),
+    {
+        let (known, gap) = lookup(&targets[i]);
+        if !known {
+            assert forall|j: int| 0 <= j < i implies
+                lookup.ensures((&#[trigger] targets@[j],), (true, true)) ||
+                lookup.ensures((&targets@[j],), (true, false)) by {
+                assert(lookup.ensures((&targets@[j],), (true, gaps@[j])));
+                if gaps@[j] {
+                    assert(lookup.ensures((&targets@[j],), (true, true)));
+                } else {
+                    assert(lookup.ensures((&targets@[j],), (true, false)));
+                }
+            }
+            return Err(MappingError::Unknown(i));
+        }
+        gaps.push(gap);
+    }
+    Ok(gaps)
+}
 
 fn trace_allowed(field: bool, kind: &str, trimmed: Option<&str>) -> (ok: bool)
     ensures ok == (!field || (kind@ == "source"@ && (trimmed matches Some(v) && v@.len() > 0))),
@@ -309,6 +424,25 @@ fn standalone_profile<'a>(profile: Option<&'a str>, embedded: bool, standalone: 
     if embedded || !standalone { None } else { profile }
 }
 
+// Keep system alias errors ahead of Xcode admission and SDK parsing.
+fn platform_input<S, D, X>(system: S, xcode: bool, platform: Option<&str>, invalid: X, sdk: D)
+    -> (out: std::result::Result<(), String>)
+    where S: FnOnce() -> std::result::Result<(), String>, X: FnOnce() -> String,
+          D: FnOnce() -> std::result::Result<(), String>,
+    requires system.requires(()), invalid.requires(()), sdk.requires(()),
+    ensures ({
+        let allowed = !xcode || (platform matches Some(p) &&
+            (p@ == "macos-aarch64"@ || p@ == "macos-x86_64"@));
+        (out matches Err(e) && system.ensures((), Err(e))) ||
+            (system.ensures((), Ok(())) && if allowed { sdk.ensures((), out) }
+                else { out matches Err(e) && invalid.ensures((), e) })
+    }),
+{
+    system()?;
+    if !xcode_platform(xcode, platform) { return Err(invalid()); }
+    sdk()
+}
+
 fn xcode_platform(xcode: bool, platform: Option<&str>) -> (ok: bool)
     ensures ok == (!xcode || (platform matches Some(p) &&
         (p@ == "macos-aarch64"@ || p@ == "macos-x86_64"@))),
@@ -316,9 +450,25 @@ fn xcode_platform(xcode: bool, platform: Option<&str>) -> (ok: bool)
     !xcode || platform == Some("macos-aarch64") || platform == Some("macos-x86_64")
 }
 
-fn route_reservation(source: &str, root: &str, reserved: bool) -> (include: bool)
-    ensures include == (source@ == root@ && reserved),
-{ source == root && reserved }
+fn reserved_origin(pointer: Option<&str>) -> (reserved: bool)
+    ensures reserved == (pointer matches Some(p) &&
+        super::verified_path_components::byte_prefix(bytes(p), bytes("/reserved_files/"))),
+{
+    match pointer {
+        Some(p) => super::verified_path_components::has_byte_prefix(p.as_bytes(), "/reserved_files/".as_bytes()),
+        None => false,
+    }
+}
+
+fn route_reservation(origin: Option<(&str, &str)>, root: &str) -> (include: bool)
+    ensures include == (origin matches Some((source, pointer)) && source@ == root@
+        && super::verified_path_components::byte_prefix(bytes(pointer), bytes("/reserved_files/"))),
+{
+    match origin {
+        Some((source, pointer)) => source == root && reserved_origin(Some(pointer)),
+        None => false,
+    }
+}
 
 fn same_reservations(observed: Option<bool>) -> (out: std::result::Result<(), &'static str>)
     ensures out == if observed == Some(true) { Ok(()) }
@@ -402,6 +552,25 @@ fn sibling_document(source: &str, path: &str, parent: &str, directory: &str, mat
     ensures yes == (source@ != path@ && parent@ == directory@ && matching),
 {
     source != path && parent == directory && matching
+}
+
+fn fragment_name(name: Option<&str>) -> (out: Option<&str>)
+    ensures out == match name {
+        Some(s) => if bytes(s).len() >= bytes("filemap.").len() + bytes(".json").len()
+            && super::verified_path_components::byte_prefix(bytes(s), bytes("filemap."))
+            && byte_suffix(bytes(s), bytes(".json")) { name } else { None },
+        None => None,
+    },
+{
+    match name { Some(s) if matches_filemap(s) => Some(s), _ => None }
+}
+
+fn inspect_sibling<F: FnOnce() -> std::result::Result<bool, String>>(source: &str, root: &str, inspect: F)
+    -> (out: std::result::Result<bool, String>)
+    requires source@ != root@ ==> inspect.requires(()),
+    ensures if source@ == root@ { out == Ok(false) } else { inspect.ensures((), out) },
+{
+    if source == root { Ok(false) } else { inspect() }
 }
 
 fn sibling_kind(directory: bool, file: bool) -> (out: std::result::Result<bool, &'static str>)
@@ -1298,7 +1467,7 @@ pub(crate) fn read_contract_registries(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c96d1c0af4abc90a78f2056526d7d2bc958c4db21382eceb3c1a7a41270bb097 Observe directory names, file types, tree modes and JSON bytes for sibling_kind, candidate_registry and the lexical fragment merge.
+// verus-boundary c1456d66276793ee0864d7ff07f53d0707a9cbbddb531333515433189062f989 Read directory entries and metadata through fragment_name, inspect_sibling and sibling_kind. Sort native paths and decode candidate_registry bytes for composition.
 fn read_filemap_view(
     directory: &std::path::Path,
     path: &str,
@@ -1314,18 +1483,15 @@ fn read_filemap_view(
     {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !matches_filemap(name) {
+        let Some(name) = fragment_name(name.to_str()) else {
             continue;
-        }
+        };
         let source = parent.join(name).to_string_lossy().into_owned();
-        if source == path {
-            continue;
-        }
-        let kind = entry.file_type().map_err(|e| format!("{source}: {e}"))?;
-        if sibling_kind(kind.is_dir(), kind.is_file())
-            .map_err(|error| format!("{source}: {error}"))?
-        {
+        if inspect_sibling(&source, path, || {
+            let kind = entry.file_type().map_err(|e| format!("{source}: {e}"))?;
+            sibling_kind(kind.is_dir(), kind.is_file())
+                .map_err(|error| format!("{source}: {error}"))
+        })? {
             siblings.push(source);
         }
     }
@@ -1481,7 +1647,7 @@ struct Successor {
 
 /// Match unchanged obligations by owner, requirement and content, never array position.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 27e14e77f85bbf575de7cd1adec236e18ec13635366eead5a1d5cd878fbc9e06 Split repository and versioned keys, use local_requirement and criterion_label, and index unique endpoints in a BTreeMap.
+// verus-boundary 081f9d771f2aff3abd3b5470176f60448299aec3179fa1c370eaa868be90fc4f Split versioned criterion keys and supply local_requirement, criterion_label and native map insertion to admit_criterion.
 fn criterion_scope(query: &BindingQuery) -> Result<BTreeMap<String, String>> {
     let mut scope = BTreeMap::new();
     let owner = query
@@ -1493,14 +1659,15 @@ fn criterion_scope(query: &BindingQuery) -> Result<BTreeMap<String, String>> {
         let (req, label) = id
             .split_once(&version)
             .ok_or_else(|| format!("criteria: wrong version for {id}"))?;
-        if !local_requirement(req.split_once('/'), owner, false)
-            || !criterion_label(label.len(), facts::full_oid(label).is_ok())
-        {
-            return Err(format!("criteria: invalid endpoint {id}"));
-        }
-        if scope.insert(format!("{req}:{label}"), id.clone()).is_some() {
-            return Err(format!("criteria: duplicate endpoint {id}"));
-        }
+        admit_criterion(
+            local_requirement(req.split_once('/'), owner, false),
+            criterion_label(label.len(), facts::full_oid(label).is_ok()),
+            || scope.insert(format!("{req}:{label}"), id.clone()).is_none(),
+        )
+        .map_err(|error| match error {
+            CriterionError::Invalid => format!("criteria: invalid endpoint {id}"),
+            CriterionError::Duplicate => format!("criteria: duplicate endpoint {id}"),
+        })?;
     }
     Ok(scope)
 }
@@ -1524,7 +1691,7 @@ impl BoundGraph {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 286d8ff68c932598d1220f05d386ba70e68ff03e1ddbc5fa54470f016714504d Traverse ordered endpoint maps and sets and render their differences under same_base, keeps_binding, disposition and successor.
+// verus-boundary 8d447a7b8e257d11063a3c96e18beb6a4b205fa0bc711c6dd05931a5d24a7d92 Project ordered endpoint map equality to endpoint_change and target membership to check_mapping. Compare native role sets, update gap maps and serialize the delta.
 fn reconcile(
     query: &BindingQuery,
     now: &BTreeMap<String, String>,
@@ -1547,8 +1714,12 @@ fn reconcile(
         let old = binding_graph(base, Some(&before))?;
         prior_gaps = old.gaps;
         for (key, id) in now {
-            if let Some(previous) = before.get(key) {
-                if old.endpoints.get(previous) != current.endpoints.get(id) {
+            match endpoint_change(before.get(key), |previous| {
+                old.endpoints.get(*previous) == current.endpoints.get(id)
+            }) {
+                EndpointChange::Added => added.push(id),
+                EndpointChange::Same => (),
+                EndpointChange::Changed(previous) => {
                     changed.push(id);
                     for (kind, _, path, _) in old.endpoints.get(previous).into_iter().flatten() {
                         let retained = current.endpoints.get(id).is_some_and(|rows| {
@@ -1561,8 +1732,6 @@ fn reconcile(
                         }
                     }
                 }
-            } else {
-                added.push(id);
             }
         }
         for (key, id) in &before {
@@ -1575,22 +1744,24 @@ fn reconcile(
     let mut mapped = BTreeSet::new();
     for mapping in &query.successors {
         let removed_here = removed.contains(&mapping.from);
-        if !disposition(
+        let gaps = check_mapping(
             removed_here,
             removed_here && mapped.insert(mapping.from.clone()),
             mapping.reason.trim(),
             mapping.to.iter().collect::<BTreeSet<_>>().len(),
-            mapping.to.len(),
-        ) {
-            return Err(format!(
-                "invalid or duplicate disposition for {}",
-                mapping.from
-            ));
-        }
-        for id in &mapping.to {
-            if successor(targets.contains(id), current.gaps.contains_key(id))
-                .map_err(|()| format!("unknown successor {id} for {}", mapping.from))?
-            {
+            &mapping.to,
+            |id| (targets.contains(id), current.gaps.contains_key(id)),
+        )
+        .map_err(|error| match error {
+            MappingError::Invalid => {
+                format!("invalid or duplicate disposition for {}", mapping.from)
+            }
+            MappingError::Unknown(i) => {
+                format!("unknown successor {} for {}", mapping.to[i], mapping.from)
+            }
+        })?;
+        for (id, gap) in mapping.to.iter().zip(gaps) {
+            if gap {
                 current.missing(
                     &mapping.from,
                     format!("successor {id} has unresolved bindings"),
@@ -1608,7 +1779,7 @@ fn reconcile(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7f5c1d28940bbea9eeb8e822393106edeb81a0750a7fdcada552d4e3225a9722 Decode a binding query and serialize the graph and optional reconciliation selected by binding_scope.
+// verus-boundary d4034d2cb178d90ae7e9dec45bf279552bfdb520944ad68d514c363c2c283122 Decode the query, build the native graph and use binding_scope and binding_coverage to select reconciliation before writing the JSON fragment.
 pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
     let query: BindingQuery = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     let scope = binding_scope(
@@ -1620,8 +1791,10 @@ pub fn criterion_bindings(input: impl std::io::Read) -> Result<Value> {
     let mut graph = binding_graph(&query, scope.as_ref())?;
     let mut fragment = serde_json::json!({"schema":"chrono-concepts/v1","repository":query.repository,
         "commit":query.commit,"nodes":graph.nodes,"edges":graph.edges});
-    if let Some(scope) = scope {
-        fragment["coverage"] = reconcile(&query, &scope, &mut graph)?;
+    if let Some(delta) =
+        binding_coverage(scope.as_ref(), |scope| reconcile(&query, scope, &mut graph))?
+    {
+        fragment["coverage"] = delta;
     }
     Ok(fragment)
 }
@@ -1927,7 +2100,7 @@ impl Registrations {
         })
     }
 
-    // verus-boundary 49491a02ed53d2f3a968f7ab6aad1038044350f5f3d6f46fe3e7045e19b0361d Adapt selected platform, registry lookups and schema calls to xcode_platform, standalone_profile, read_reservations, effective_config and retirement_match.
+    // verus-boundary 4940639790de09ccd1817b232058647f7f01921d61d2d6c4bf392effc753060e Load registry documents, supply system and SDK alias readers to platform_input and apply standalone_profile, read_reservations, effective_config and retirement_match before ordered schema checks.
     pub(crate) fn load_selected(
         v: &BTreeMap<String, Value>,
         config_path: &str,
@@ -1946,21 +2119,31 @@ impl Registrations {
             .as_ref()
             .and_then(|s| s["platform"].as_str());
         for input in config["environment"]["inputs"].as_array().unwrap() {
-            if let Some(alias) = input.get("system_alias") {
-                crate::system_alias::SystemAlias::parse(alias, platform)
-                    .map_err(|e| format!("config: {}: {e}", input["location"]))?;
-            }
-            if !xcode_platform(input.get("xcrun_tool").is_some(), platform) {
-                return Err(format!(
-                    "Xcode tool requires a selected macOS platform: {}",
-                    input["location"]
-                ));
-            }
-            if let Some(alias) = input.get("sdk_alias") {
-                crate::sdk_alias::SdkAlias::parse(alias)?
-                    .bind_platform(platform)
-                    .map_err(|e| format!("config: {}: {e}", input["location"]))?;
-            }
+            platform_input(
+                || {
+                    if let Some(alias) = input.get("system_alias") {
+                        crate::system_alias::SystemAlias::parse(alias, platform)
+                            .map_err(|e| format!("config: {}: {e}", input["location"]))?;
+                    }
+                    Ok(())
+                },
+                input.get("xcrun_tool").is_some(),
+                platform,
+                || {
+                    format!(
+                        "Xcode tool requires a selected macOS platform: {}",
+                        input["location"]
+                    )
+                },
+                || {
+                    if let Some(alias) = input.get("sdk_alias") {
+                        crate::sdk_alias::SdkAlias::parse(alias)?
+                            .bind_platform(platform)
+                            .map_err(|e| format!("config: {}: {e}", input["location"]))?;
+                    }
+                    Ok(())
+                },
+            )?;
         }
         let get = |k: &str| -> Result<Value> {
             registered_document(config["registries"][k].as_str(), |path| v.get(path))
@@ -2077,7 +2260,7 @@ impl Registrations {
 
     /// Keep original shards and root declarations for a document-only consumer.
     /// Materialize only the rows admitted from this endpoint's reserved paths.
-    // verus-boundary 6bf70a5199ed45ddfd25a7c65cda810a3a68363aa0108ff616ff26030d948886 Update original JSON rows from file origins after same_reservations and route_reservation checks.
+    // verus-boundary 5461205893bec4e1a2ddef7568dd81da9753b8a0ee6dc1152e3610f33fbc8c1c Project optional file origins into route_reservation and append admitted rows after same_reservations checks the original JSON.
     pub fn documents_for_routes(
         &self,
         mut originals: BTreeMap<String, Value>,
@@ -2098,13 +2281,12 @@ impl Registrations {
                 .ok_or("missing original FILEMAP files")?;
             for row in schema::array(&self.filemap()["files"])? {
                 let name = schema::string(&row["path"])?;
-                if self.file_origins.get(name).is_some_and(|origin| {
-                    route_reservation(
-                        &origin.path,
-                        path,
-                        origin.pointer.starts_with("/reserved_files/"),
-                    )
-                }) {
+                if route_reservation(
+                    self.file_origins
+                        .get(name)
+                        .map(|origin| (origin.path.as_str(), origin.pointer.as_str())),
+                    path,
+                ) {
                     files.push(row.clone());
                 }
             }
@@ -2112,17 +2294,19 @@ impl Registrations {
         Ok(originals)
     }
 
-    // verus-boundary 09a3ebdfe3254ae2b4b6d99b7c6bec4866b151740ce798a9fd3bbfb45f686e44 Supply declaration equality, the lazy delta reader and both origin maps to changed_reservation.
+    // verus-boundary 3e29e6f382617f75c066bf22b2ec06bc500bfc4f62ccfbf8ddab7bb6186bf581 Project both native pointer lookups through reserved_origin and supply the lazy DELTA reader to read_reservations and changed_reservation.
     pub(crate) fn validate_reservation_delta(
         &self,
         current: &Self,
         read_delta: impl FnOnce() -> Result<Vec<crate::wire::Delta>>,
     ) -> Result<()> {
         let reserved = |registry: &Self, path: &str| {
-            registry
-                .file_origins
-                .get(path)
-                .is_some_and(|origin| origin.pointer.starts_with("/reserved_files/"))
+            reserved_origin(
+                registry
+                    .file_origins
+                    .get(path)
+                    .map(|origin| origin.pointer.as_str()),
+            )
         };
         if let Some(rows) = read_reservations(
             self.reservation_declarations != current.reservation_declarations,
@@ -2234,14 +2418,16 @@ impl Registrations {
     }
     /// Provide interpreted documents for changed registry paths. The classifier
     /// selects its semantic inputs and reads any additional named Git blobs.
-    // verus-boundary 001544ee6256a59e7d39a167514f34d28356b13410e3ea969aba6c4ab43b0cb8 Project changed file surfaces and registry documents from JSON and the supplied changed-path set.
+    // verus-boundary cdbde0a76a1d29a99c6112eb3dca91970f49ac2027315aab7661db6015276333 Supply native path membership to changed_entry for both surfaces and interpreted documents, and serialize the projected maps.
     pub fn classification_view(&self, changed: &BTreeSet<&str>) -> Value {
         let paths = &self.config()["registries"];
         let mut surfaces = BTreeMap::new();
         for file in self.filemap()["files"].as_array().unwrap() {
             let path = file["path"].as_str().unwrap();
-            if changed.contains(path) {
-                surfaces.entry(path).or_insert(&file["surface"]);
+            if let Some((name, surface)) =
+                changed_entry(path, &file["surface"], |p| changed.contains(p))
+            {
+                surfaces.entry(name).or_insert(surface);
             }
         }
         let documents: BTreeMap<_, _> = [
@@ -2252,7 +2438,7 @@ impl Registrations {
             (paths["workflow"].as_str().unwrap(), self.workflow()),
         ]
         .into_iter()
-        .filter(|(path, _)| changed.contains(path))
+        .filter_map(|(path, doc)| changed_entry(path, doc, |p| changed.contains(p)))
         .collect();
         serde_json::json!({
             "endpoint": {"workflow":paths["workflow"], "surfaces":surfaces,
@@ -2280,17 +2466,16 @@ impl Registrations {
     pub fn nodes(&self) -> BTreeSet<String> {
         self.node_data().into_keys().collect()
     }
-    // verus-boundary 681b51f18089a7144a512f3576ecf33eef59d9fc6997cf97d71b12cd5da93cfc Read historical execute actions under historical_test and filter alias vectors using bindings_complete.
+    // verus-boundary 36b4f56d6f9f44ff50bfd808d1707e737ce8c102e46586d048d9facf0e1a17f8 Resolve native test bindings and feed execution fields to historical_operation before comparing definition counts through bindings_complete.
     pub fn test_bindings(&self) -> BTreeMap<String, Vec<crate::execution::TestBinding>> {
         let mut bindings =
             crate::execution::test_bindings(&self.projects).expect("validated test bindings");
-        for (test, definitions) in self
-            .historical
-            .iter()
-            .filter(|(id, _)| historical_test(id.as_bytes()))
-        {
+        for (test, definitions) in &self.historical {
             for (owner, row) in definitions {
-                if let Some(operation) = row["actions"]["execute"]["operation"].as_str() {
+                if let Some(operation) = historical_operation(
+                    test.as_bytes(),
+                    row["actions"]["execute"]["operation"].as_str(),
+                ) {
                     bindings
                         .entry(test.clone())
                         .or_default()
