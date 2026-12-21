@@ -4930,7 +4930,9 @@ fn capture_plan_binds_verus_sysroot_to_native_toolchain_and_member_identity() {
         fallback["inherited_environment"]["HOME"] = Value::Null;
         assert_eq!(
             collect(&fallback).unwrap_err(),
-            "Rust sysroot requires the declared RUSTUP_HOME or HOME"
+            format!(
+                "E_INPUT_SYSROOT: {location}: Rust sysroot requires the declared RUSTUP_HOME or HOME"
+            )
         );
         roots.push((root, member, pair));
     }
