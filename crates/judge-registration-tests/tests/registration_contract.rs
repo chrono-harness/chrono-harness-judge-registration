@@ -3056,6 +3056,25 @@ fn downstream_verification_uses_the_fixed_filemap_and_project_roots() {
         full.test_bindings()["test:chair44-tests"][0].operation,
         "test.chair44"
     );
+    let mut repeated = docs.clone();
+    let original = base[PROJECTS]["owners"][0].clone();
+    repeated.get_mut(PROJECTS).unwrap()["owners"] = json!([original, original]);
+    let projected = read(&repeated).unwrap();
+    assert_eq!(
+        projected["projects"]["owners"],
+        json!([original, original, "chair44", "chair44-tests"])
+    );
+    repeated.get_mut(fragment).unwrap()["owners"] = json!(["fresh", original, original]);
+    let error = read(&repeated).unwrap_err();
+    assert!(error.contains(&format!("{PROJECTS}#/owners/0")), "{error}");
+    assert!(error.contains(&format!("{fragment}#/owners/1")), "{error}");
+    assert!(!error.contains(&format!("{fragment}#/owners/2")), "{error}");
+    repeated.get_mut(fragment).unwrap()["owners"] = Value::Null;
+    let error = read(&repeated).unwrap_err();
+    assert!(
+        error.contains(&format!("{fragment}#/owners must be an array")),
+        "{error}"
+    );
     for (key, value, conflict) in [
         ("execution_plans", json!({"test:t":plan}), FM),
         ("test_costs", json!([base[FM]["test_costs"][0]]), FM),
