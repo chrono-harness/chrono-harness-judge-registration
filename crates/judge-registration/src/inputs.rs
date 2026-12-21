@@ -2526,7 +2526,7 @@ fn validate_inner(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4ad0b3737c64e3fa1c15acf11ceee718f75c83777d4b5bcbb1f2bd707e80c6a4 Iterate both registrations and project JSON, file, alias and tool observations into binding, identity, live source and evidence decisions.
+// verus-boundary bc92c402842749c7caba8209db8fa10cbb810cf14ed281a10455f7fb438ffd30 Iterate both registrations and project JSON, file, alias and tool observations into binding, identity, live source and evidence decisions.
 fn validate_endpoints(
     req: &Request,
     old: &Registrations,
@@ -2651,6 +2651,7 @@ fn validate_endpoints(
                         declared,
                         schema::string(&input["location"])?,
                         observed,
+                        cfg["schema_version"] == 5,
                     )
                 })?;
             if !sdk_matches {
