@@ -86,6 +86,43 @@ mod native {
     }
 
     #[test]
+    fn attribute_scans_respect_the_delimiter_and_exact_arguments() {
+        let include = format!("#[cfg_attr(external, inline)]{POST}{RULE}");
+        assert_eq!(check(&include, true), Ok(()));
+        for source in [
+            format!("#[cfg_attr(unix, inline, verifier::external)]{POST}{RULE}"),
+            format!("#[cfg(test, unix)]{RULE}"),
+            format!("{}{RULE}", POST.replace("))]", "), inline)]")),
+            format!("{}{RULE}", POST.replace("r == n + 1", "true, returns n")),
+        ] {
+            let error = check(&source, true).unwrap_err();
+            assert!(error.contains("next: missing"), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn syntax_errors_preserve_the_first_failing_child_and_its_line() {
+        let source = "mod outer {\n fn first() { let _ = ~; }\n fn second() { let _ = ~; }\n}";
+        assert_eq!(
+            check(source, true).unwrap_err(),
+            "src/example.rs:2: could not parse production Rust/Verus syntax"
+        );
+        let source = "impl Plain { fn f() {} } impl Trait for Plain { fn f() {} }";
+        let errors = check(source, true).unwrap_err();
+        let names: Vec<_> = errors
+            .lines()
+            .map(|line| line.split(": missing").next().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "src/example.rs:1: Plain::f",
+                "src/example.rs:1: <Plain as Trait>::f"
+            ]
+        );
+    }
+
+    #[test]
     fn parses_native_verus_and_ghost_attributes() {
         let source = r#"mod rules { vstd::prelude::verus! {
         spec fn positive(n:u8) -> bool { n > 0 }
