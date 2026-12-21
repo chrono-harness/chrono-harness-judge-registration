@@ -251,7 +251,7 @@ fn repair_requires_one_matching_record_and_the_exact_definition_set() {
         "to_versions":{"config":5,"projects":1,"workflow":3,"filemap":1,"judges":2}
     }]);
     let ids = ["script:old".to_owned(), "project:t".to_owned()];
-    let run = |docs, definitions: &[String]| {
+    let run = |docs: &support::Values, definitions: &[String]| {
         ambiguity_repaired(&support::load(docs), "test:t", definitions)
     };
     assert!(run(&docs, &ids));
