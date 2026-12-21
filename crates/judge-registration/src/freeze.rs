@@ -17,22 +17,168 @@ fn target_step(frozen: bool, thaw: bool, same: bool) -> (out: Result<Option<bool
     }
 }
 
-fn read_order<T>(candidate: T, base: T, compare: bool) -> (out: [Option<T>; 2])
-    ensures out[0] == Some(candidate), out[1] == if compare { Some(base) } else { None },
+// Pass the actual query and cache through both reads. The base follows a successful candidate.
+fn read_endpoints<S,T: Copy,F: Fn(S,T)->Result<S,String>>(
+    state:S, candidate:T, base:T, compare:bool, read:F,
+) -> (out:Result<S,String>)
+    requires forall|s:S, t:T| #[trigger] read.requires((s,t)),
+    ensures (out matches Err(e) && read.ensures((state,candidate), Err(e))) ||
+        exists|next:S| #[trigger] read.ensures((state,candidate),Ok(next)) &&
+            if compare { read.ensures((next,base),out) } else { out==Ok(next) },
 {
-    [Some(candidate), if compare { Some(base) } else { None }]
+    let next = read(state,candidate)?;
+    assert(read.ensures((state,candidate),Ok(next)));
+    if compare { read(next,base) } else { Ok(next) }
 }
 
-fn catalog_scope<'a>(requirement: Option<&'a str>, changed: bool, candidate: &'a str, base: &'a str)
-    -> (out: Option<(&'a str, [Option<&'a str>; 2])>)
-    ensures match requirement {
-        None => out.is_none(),
-        Some(id) => out matches Some((key, commits)) && key == id && commits[0] == Some(candidate)
-            && commits[1] == if changed { Some(base) } else { None },
+fn catalog_scope<T>(requirement:Option<T>, file:Result<bool,&'static str>)
+    -> (out:Result<Option<(T,bool)>,&'static str>)
+    ensures match file {
+        Err(e) => out==Err(e),
+        Ok(changed) => match requirement {
+            None => out==Ok(None),
+            Some(id) => out==Ok(Some((id,changed))),
+        },
     },
 {
-    let Some(id) = requirement else { return None; };
-    Some((id, read_order(candidate, base, changed)))
+    let changed = file?;
+    match requirement {
+        None => Ok(None),
+        Some(id) => Ok(Some((id,changed))),
+    }
+}
+
+fn read_miss<T,F: FnOnce()->Result<T,String>>(cached:bool, fetch:F)
+    -> (out:Result<Option<T>,String>)
+    requires fetch.requires(()),
+    ensures if cached { out==Ok(None) } else { match out {
+        Ok(Some(value)) => fetch.ensures((),Ok(value)),
+        Err(e) => fetch.ensures((),Err(e)),
+        _ => false,
+    } },
+{
+    if cached { return Ok(None); }
+    Ok(Some(fetch()?))
+}
+
+fn optional_field<T,U,F:FnOnce(T)->Result<U,String>>(field: Option<T>, read:F)
+    -> (out: Result<Option<U>,String>)
+    requires forall|t:T| #[trigger] read.requires((t,)),
+    ensures match field {
+        None => out==Ok(None),
+        Some(value) => match out {
+            Ok(Some(v)) => read.ensures((value,),Ok(v)),
+            Err(e) => read.ensures((value,),Err(e)),
+            _ => false,
+        },
+    },
+{
+    let Some(value) = field else { return Ok(None); };
+    Ok(Some(read(value)?))
+}
+
+fn declaration<T,U,F,G>(id:Option<T>, thaw:Option<T>, read:F, validate:G)
+    -> (out:Result<Option<U>,String>)
+    where F:FnOnce(T)->Result<U,String>, G:FnOnce(T)->Result<(),String>,
+    requires forall|t:T| #[trigger] read.requires((t,)), forall|t:T| #[trigger] validate.requires((t,)),
+    ensures (id matches Some(t) && out matches Err(e) && read.ensures((t,),Err(e))) ||
+        ((id.is_none() || (id matches Some(t) && exists|v:U| #[trigger] read.ensures((t,),Ok(v)))) &&
+        match out {
+            Err(e) => thaw matches Some(t) && validate.ensures((t,),Err(e)),
+            Ok(value) => (thaw.is_none() || (thaw matches Some(t) && validate.ensures((t,),Ok(())))) &&
+                match id {
+                    None => value.is_none(),
+                    Some(t) => value matches Some(v) && read.ensures((t,),Ok(v)),
+                },
+        }),
+{
+    let key = optional_field(id,read)?;
+    optional_field(thaw,validate)?;
+    Ok(key)
+}
+
+fn select_requirement<T,F:Fn(&T)->bool>(rows:&[T], matches_id:F)
+    -> (out:Result<&T,&'static str>)
+    requires forall|r:&T| #[trigger] matches_id.requires((r,)),
+    ensures match out {
+        Ok(row) => exists|i:int| 0 <= i < rows.len() && row == &rows[i] &&
+            #[trigger] matches_id.ensures((&rows[i],),true) &&
+            forall|j:int| 0 <= j < rows.len() && j!=i ==> #[trigger] matches_id.ensures((&rows[j],),false),
+        Err(e) => (e@=="missing requirement"@ &&
+                forall|i:int| 0 <= i < rows.len() ==> #[trigger] matches_id.ensures((&rows[i],),false)) ||
+            (e@=="duplicate requirement"@ && exists|i:int,j:int| 0 <= i < j < rows.len()
+                && #[trigger] matches_id.ensures((&rows[i],),true)
+                && #[trigger] matches_id.ensures((&rows[j],),true)),
+    },
+{
+    let mut found:Option<usize> = None;
+    for i in 0..rows.len()
+        invariant
+            forall|r:&T| #[trigger] matches_id.requires((r,)),
+            found matches Some(k) ==> k < i && matches_id.ensures((&rows[k as int],),true),
+            forall|j:int| 0 <= j < i && !(found matches Some(k) && k==j) ==>
+                #[trigger] matches_id.ensures((&rows[j],),false),
+    {
+        if matches_id(&rows[i]) {
+            assert(matches_id.ensures((&rows[i as int],),true));
+            if let Some(k) = found {
+                return unique_requirement(Some(&rows[k]),true);
+            }
+            found=Some(i);
+        }
+    }
+    match found {
+        Some(k) => unique_requirement(Some(&rows[k]),false),
+        None => unique_requirement(None,false),
+    }
+}
+
+fn list_items<T,F:Fn(&T)->Result<(),String>>(field:&str, items:&[T], check:F)
+    -> (out:Result<(),String>)
+    requires forall|r:&T| #[trigger] check.requires((r,)),
+    ensures if field@=="acceptance"@ && items.len()==0 { out matches Err(e) && e@=="empty acceptance"@ }
+        else { match out {
+            Ok(()) => forall|i:int| 0 <= i < items.len() ==> #[trigger] check.ensures((&items[i],),Ok(())),
+            Err(e) => exists|i:int| 0 <= i < items.len() && #[trigger] check.ensures((&items[i],),Err(e)) &&
+                forall|j:int| 0 <= j < i ==> #[trigger] check.ensures((&items[j],),Ok(())),
+        } },
+{
+    if let Err(e)=listed_required(field,items.len()) { return Err(e.to_string()); }
+    for i in 0..items.len()
+        invariant
+            forall|r:&T| #[trigger] check.requires((r,)),
+            forall|j:int| 0 <= j < i ==> #[trigger] check.ensures((&items[j],),Ok(())),
+    {
+        let result = check(&items[i]);
+        assert(check.ensures((&items[i as int],),result));
+        result?;
+    }
+    Ok(())
+}
+
+fn fields<F:Fn(&'static str)->Result<(),String>>(thaw:bool, read:F)
+    -> (out:Result<(),String>)
+    requires forall|s:&'static str| #[trigger] read.requires((s,)),
+    ensures if thaw {
+        (out.is_err() && read.ensures(("reason",),out)) ||
+        (read.ensures(("reason",),Ok(())) && read.ensures(("impact",),out))
+    } else {
+        (out.is_err() && read.ensures(("acceptance",),out)) ||
+        (read.ensures(("acceptance",),Ok(())) && read.ensures(("requires",),out))
+    },
+{
+    let (first, second) = if thaw { ("reason", "impact") } else { ("acceptance", "requires") };
+    read(first)?;
+    read(second)
+}
+
+fn retain_target<F:FnOnce()->String>(thawed:bool, retained:bool, removed:F)
+    -> (out:Result<(),String>)
+    requires removed.requires(()),
+    ensures if thawed || retained { out==Ok(()) } else { out matches Err(e) && removed.ensures((),e) },
+{
+    if !removal_allowed(thawed,retained) { return Err(removed()); }
+    Ok(())
 }
 
 fn compare_prior<F: FnOnce() -> Result<(bool, bool, bool, bool), String>>(
@@ -202,7 +348,7 @@ fn text(value: &Value) -> Result<&str> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cd7a4219467b25cd394bf1521128393e3acc2f2a5334db58bfaf55435fdba4f8 Parse paths, optional thaw fields and requirement IDs from JSON and supply ordered map insertion results to unique_target.
+// verus-boundary 67ec5ed34e7a73855451652e60a104a7c4768df750511cf472ff9e5aa2cb1f75 Decode JSON paths and optional fields for declaration and fields. Supply ordered insertion results to unique_target.
 fn targets(map: &Value) -> Result<Targets<'_>> {
     let mut targets = Targets::new();
     if let Some(rows) = map.get("contract_freeze") {
@@ -211,12 +357,10 @@ fn targets(map: &Value) -> Result<Targets<'_>> {
                 schema::object(row, &["path"], &["requirement", "thaw"])?;
                 let path = text(&row["path"])?;
                 schema::literal_path(path)?;
-                let id = row.get("requirement").map(text).transpose()?;
-                if let Some(thaw) = row.get("thaw") {
+                let id = declaration(row.get("requirement"), row.get("thaw"), text, |thaw| {
                     schema::object(thaw, &["reason", "impact"], &[])?;
-                    text(&thaw["reason"])?;
-                    text(&thaw["impact"])?;
-                }
+                    fields(true, |name| text(&thaw[name]).map(|_| ()))
+                })?;
                 Ok::<_, String>((path, id))
             };
             let key = parse().map_err(|e| format!("contract_freeze/{i}: {e}"))?;
@@ -268,29 +412,24 @@ fn entry<'a>(tree: &'a BTreeMap<String, Entry>, path: &str) -> Result<&'a Entry>
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d1dde8f207f7983429d0b2e1d72623ef34ae9464a687207e51cd73ad1375d4eb Bind catalog_schema, unique_requirement and listed_required to native SPEC fields and the ordered JSON row iterator.
+// verus-boundary 9b805b56aae9eff30230310223e9bf4698a5540f35d81993912790e50ca191a7 Supply JSON IDs, behavior and arrays to select_requirement, fields and list_items in source order.
 fn requirement<'a>(catalog: &'a Value, id: &str) -> Result<&'a Value> {
     catalog_schema(catalog["schema"] == 2)?;
     text(&catalog["repository"])?;
-    let mut rows = schema::array(&catalog["requirements"])?
-        .iter()
-        .filter(|r| r["id"] == id);
-    let row = unique_requirement(rows.next(), rows.next().is_some())?;
+    let row = select_requirement(schema::array(&catalog["requirements"])?, |r| r["id"] == id)?;
     text(&row["behavior"])?;
-    for field in ["acceptance", "requires"] {
-        let items = schema::array(&row[field])?;
-        listed_required(field, items.len())?;
-        for item in items {
-            text(item)?;
-        }
-    }
+    fields(false, |field| {
+        list_items(field, schema::array(&row[field])?, |item| {
+            text(item).map(|_| ())
+        })
+    })?;
     Ok(row)
 }
 
 /// Read only fixed tree identities and selected catalogs via the input reader.
 /// FILEMAP declarations come from the original endpoints, before any decoder.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f960629ecc56b707d4746dd8aa3a85ee8d85e56e36bbff9c6e9cb50ea4d13555 Use ordered target maps, Git queries and per-endpoint caches for removal_allowed, target_step, read_order, checked_file, catalog_scope and compare_prior.
+// verus-boundary edcfe481c8ef71fe293c110b07b7e38bfa8b8647c63318d1ca3bca604c5061c5 Supply ordered target maps, Git queries and cache operations to retain_target, target_step, read_endpoints, read_miss, checked_file, catalog_scope and compare_prior.
 pub fn check(
     previous: &Value,
     current: &Value,
@@ -301,12 +440,12 @@ pub fn check(
     let old = targets(previous)?;
     let new = targets(current)?;
     for (&(path, id), thaw) in &old {
-        if !removal_allowed(thaw.is_some(), new.contains_key(&(path, id))) {
-            return Err(format!(
+        retain_target(thaw.is_some(), new.contains_key(&(path, id)), || {
+            format!(
                 "{path} {}: frozen declaration removed; land a separate thaw with reason and impact first",
                 id.unwrap_or("")
-            ));
-        }
+            )
+        })?;
     }
     let mut trees = BTreeMap::new();
     let mut catalogs = BTreeMap::new();
@@ -318,40 +457,51 @@ pub fn check(
             continue;
         };
         let mut compare = || -> Result<()> {
-            for side in read_order("candidate", "base", enforce)
-                .into_iter()
-                .flatten()
-            {
-                if !trees.contains_key(side) {
-                    let reply = query(
-                        json!({"op":"tree-entries","endpoint":side,"retain_output_modes":false}),
-                    )?;
-                    trees.insert(
-                        side,
-                        serde_json::from_value(reply).map_err(|e| e.to_string())?,
-                    );
-                }
-                entry(&trees[side], path)?;
-            }
+            read_endpoints(
+                (&mut query, &mut trees),
+                "candidate",
+                "base",
+                enforce,
+                |(query, trees), side| {
+                    if let Some(tree) = read_miss(trees.contains_key(side), || {
+                        let reply = query(
+                            json!({"op":"tree-entries","endpoint":side,"retain_output_modes":false}),
+                        )?;
+                        serde_json::from_value(reply).map_err(|e| e.to_string())
+                    })? {
+                        trees.insert(side, tree);
+                    }
+                    entry(&trees[side], path)?;
+                    Ok((query, trees))
+                },
+            )?;
             let after = &trees["candidate"][path];
             let previous = enforce.then(|| {
                 let before = &trees["base"][path];
                 (before.mode.as_str(), before.oid.as_str())
             });
-            let changed = checked_file(previous, &after.mode, &after.oid, id.is_some())?;
-            let Some((id, commits)) = catalog_scope(id, changed, candidate, base) else {
+            let file = checked_file(previous, &after.mode, &after.oid, id.is_some());
+            let Some((id, changed)) = catalog_scope(id, file)? else {
                 return Ok(());
             };
-            for commit in commits.into_iter().flatten() {
-                if let std::collections::btree_map::Entry::Vacant(slot) =
-                    catalogs.entry((commit, path))
-                {
-                    let reply = query(json!({"op":"blob-bytes","commit":commit,"path":path}))?;
-                    let bytes: Vec<u8> =
-                        serde_json::from_value(reply).map_err(|e| e.to_string())?;
-                    slot.insert(wire::json(&bytes)?);
-                }
-            }
+            read_endpoints(
+                (&mut query, &mut catalogs),
+                candidate,
+                base,
+                changed,
+                |(query, catalogs), commit| {
+                    let key = (commit, path);
+                    if let Some(catalog) = read_miss(catalogs.contains_key(&key), || {
+                        let reply = query(json!({"op":"blob-bytes","commit":commit,"path":path}))?;
+                        let bytes: Vec<u8> =
+                            serde_json::from_value(reply).map_err(|e| e.to_string())?;
+                        wire::json(&bytes)
+                    })? {
+                        catalogs.insert(key, catalog);
+                    }
+                    Ok((query, catalogs))
+                },
+            )?;
             let current = &catalogs[&(candidate, path)];
             let after = requirement(current, id)?;
             compare_prior(changed, || {
