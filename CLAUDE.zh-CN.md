@@ -13,11 +13,11 @@ mise trust
 mise run harness-setup
 ```
 
-[产品实现](crates/judge-registration)和[原生测试](crates/judge-registration-tests)由本仓维护。在工作树根目录运行 `mise exec -- ./check.sh` 验证已提交的变更。[模板答案](.chrono-harness/template-answers.yml)列出所选工具，[mise 配方](.config/mise/conf.d/chrono-harness.toml)固定版本和各平台的校验值。
+[产品实现](crates/judge-registration)和[原生测试](crates/judge-registration-tests)由本仓维护。在工作树根目录运行 `mise exec -- ./check.sh` 验证已提交的变更。普通安装为[安装请求](.chrono-harness/installer/request.json)中的每个 Chrono 命令选择最新公开正式版。[mise 配方](.config/mise/conf.d/chrono-harness.toml)保留回退版本和 Rust 与 Verus 配对。[CI 组件 Action](.chrono-harness/ci/fixed-components/action.yml)独立固定版本。
 
 ## 基础指令
 
-本仓的[规则选择](.chrono-harness/rules.json)为 `{"mode":"all"}`，采用当前和以后新增的全部规则。可直接阅读[本次采用的 31 条规则的中文原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)。按规则 ID 与[英文指南](CLAUDE.md)中的生成块逐项对应。
+本仓的[规则选择](.chrono-harness/rules.json)为 `{"mode":"all"}`，采用当前和以后新增的全部规则。可直接阅读[本次采用的 31 条规则的中文原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/c614b7dd001c307d78724ae830887942d8ea1264/rules.json)。按规则 ID 与[英文指南](CLAUDE.md)中的生成块逐项对应。
 
 要排除部分规则，在 `all` 模式设置 `exclude`。要只选部分规则，使用 `only` 模式并填写 `include`。使用 `{"mode":"off"}` 可关闭继承。
 

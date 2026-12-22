@@ -5,7 +5,7 @@
 
 Registration checks project registrations, execution methods and consumer contracts. Open development PRs against `dev`. Stable releases come from `main`.
 
-## Install the pinned tools
+## Install the selected tools
 
 Run these commands at the root of a fresh checkout with mise installed.
 
@@ -14,9 +14,13 @@ mise trust
 mise run harness-setup
 ```
 
-Setup installs the [pinned recipe](../.config/mise/conf.d/chrono-harness.toml) and refreshes the managed guide. Reread [CLAUDE.md](../CLAUDE.md) or its AGENTS.md alias after success. The [template answers](template-answers.yml) can set `tool_versions` to stable, preview or an exact tag per tool.
+Each setup resolves the latest public stable release of each Chrono command in the [installation request](installer/request.json). After verification it records versions and platform checksums in `.chrono-harness/state/tool-selection/versions.toml` and refreshes the managed guide. Reread [CLAUDE.md](../CLAUDE.md) or its AGENTS.md alias after success. The [mise recipe](../.config/mise/conf.d/chrono-harness.toml) supplies defaults before selection and pins Rust and Verus.
 
-For a temporary preview run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Each selected organization tool resolves its own latest preview. Substitute `stable` or an exact `v` tag as needed. Run ordinary setup again to restore this repository's choices. Branches, tags and detached checkouts use the same rules. CI installs registered check tools through [install.sh](ci/install.sh).
+The [template answers](template-answers.yml) select `stable`. Keep the rendered request in sync with per-tool `tool_versions` overrides such as `preview` or an exact release tag.
+
+For a temporary preview run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Each selected organization tool resolves its own latest preview. Substitute `stable` or an exact `v` tag as needed. Run ordinary setup again to restore this repository's choices. Branches, tags and detached checkouts use the same rules.
+
+CI detection, unit execution and aggregation use the [fixed component actions](ci/fixed-components/action.yml) and [install.sh](ci/install.sh). Dependency PRs update these action pins independently. To identify the Registration CLI that checked a unit, compare its recorded executable digest with the release asset. A development build can report the same version as an earlier release.
 
 <a id="本仓验证"></a>
 ## Check a change

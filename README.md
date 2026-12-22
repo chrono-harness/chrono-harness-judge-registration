@@ -8,7 +8,7 @@ Registration validates project registries, execution methods and consumer contra
 
 ## Read your first registry
 
-[Install the pinned tools](.chrono-harness/USAGE.md). From the host root, use the installed CLI to inspect the file inventory and query test owners.
+[Install the selected tools](.chrono-harness/USAGE.md). From the host root, use the installed CLI to inspect the file inventory and query test owners.
 
 ```sh
 chrono-judge-registration filemap .chrono-harness/FILEMAP.json
@@ -111,7 +111,7 @@ Use `#[cfg_attr(verus_keep_ghost, verus_spec(...))]` or `verus! { ... }` for pos
 
 ## Query reference
 
-The installed execution-methods and test-owners queries accept stdin directly. Full host checks need the pinned Runner and Routes executables on PATH. Runner's record-command-v1 returns original process records for decoders and classification selectors. Routes verifies units through check-unit-assignments-v1. Install Diagnostics for rolling logs.
+The installed execution-methods and test-owners queries accept stdin directly. Full host checks need the host's selected Runner and Routes executables on PATH. Runner's record-command-v1 returns original process records for decoders and classification selectors. Routes verifies units through check-unit-assignments-v1. Install Diagnostics for rolling logs.
 
 ### Projects and worktrees
 
