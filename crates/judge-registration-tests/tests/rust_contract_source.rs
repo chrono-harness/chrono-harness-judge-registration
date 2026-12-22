@@ -156,6 +156,73 @@ pub fn unaffected(global: usize, files_only: bool) -> (ok: bool)
     }
 
     #[test]
+    fn global_as_a_value_keeps_the_original_contract_location_and_tokens() {
+        let source = r#"use vstd::prelude::*;
+verus! {
+pub fn accepts(global: u8) -> (value: u8)
+    ensures value == global,
+{ global }
+}"#;
+        assert_eq!(check(&source.replace("global", "selected"), true), Ok(()));
+        for body in [
+            "global",
+            "global + 0",
+            "if global == 0 { global } else { global }",
+        ] {
+            let input = source.replace("{ global }", &format!("{{ {body} }}"));
+            assert_eq!(check(&input, true), Ok(()), "{body}");
+        }
+        let missing = source.replace("    ensures value == global,\n", "");
+        // Length-prefixed tokens of the declaration, including both lowercase names.
+        let digest = "8523b092cb290ea2e294f80828bf868ea0c67c54542a9980cfde7e1401ad21d3";
+        let spaced = missing
+            .replace("pub fn", "/* 前 */\npub fn")
+            .replace("{ global }", "{ global /* 后 */ }");
+        for (input, line) in [(&missing, 3), (&spaced, 4)] {
+            assert_eq!(
+                check(input, true).unwrap_err(),
+                format!(
+                    "{PATH}:{line}: accepts: missing a production Verus ensures contract (source sha256: {digest})"
+                )
+            );
+        }
+        let malformed = source.replace("{ global }", "{ global + }");
+        assert_eq!(
+            check(&malformed, true).unwrap_err(),
+            "src/example.rs:5: could not parse production Rust/Verus syntax"
+        );
+    }
+
+    #[test]
+    fn global_directives_survive_identifier_disambiguation() {
+        for invalid in ["global;", "global + 0;"] {
+            let input = format!(
+                "verus! {{\n{invalid}\nfn pick(arg: u8) -> (r: u8) ensures r == arg, {{ arg }}\n}}"
+            );
+            assert_eq!(
+                check(&input, true).unwrap_err(),
+                "src/example.rs:2: could not parse production Rust/Verus syntax",
+                "{invalid}"
+            );
+        }
+        for directive in [
+            "global /* type */ size_of usize == 8;",
+            "global layout usize is size == 8, align == 8;",
+        ] {
+            let input = format!(
+                "verus! {{\n{directive}\nfn pick(global: u8) -> (r: u8) ensures r == global, {{ global }}\n}}"
+            );
+            assert_eq!(check(&input, true), Ok(()), "{directive}");
+            let malformed = input.replace("== 8;", "== ;");
+            assert_eq!(
+                check(&malformed, true).unwrap_err(),
+                "src/example.rs:2: could not parse production Rust/Verus syntax",
+                "{directive}"
+            );
+        }
+    }
+
+    #[test]
     fn proof_can_be_borrowed_passed_and_returned_as_an_identifier() {
         for example in [
             r#"pub open spec fn same(value: &bool) -> bool { *value }

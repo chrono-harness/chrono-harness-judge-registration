@@ -330,7 +330,8 @@ fn grammar_edit<F: FnOnce() -> NameEdit>(kind: &str, identifier: F) -> (edit: Na
     else { NameEdit::Preserve }
 }
 
-fn grammar_name(name: &str, next: Option<&str>, borrowed: bool, pipe: bool, group: bool)
+fn grammar_name(name: &str, next: Option<&str>, borrowed: bool, pipe: bool, group: bool,
+    parent: Option<usize>, base: usize)
     -> (edit: NameEdit)
     ensures edit == if name@ == "broadcast"@ && (next matches Some(n) && n@ == "use"@) && group {
         NameEdit::Blank
@@ -338,7 +339,8 @@ fn grammar_name(name: &str, next: Option<&str>, borrowed: bool, pipe: bool, grou
         || (name@ == "exists"@ && !pipe)
         || (name@ == "proof"@ && (next matches Some(n) &&
             (n@ == "."@ || n@ == ","@ || n@ == ")"@ || n@ == "}"@ || n@ == "@"@)))
-        || (name@ == "global"@ && (next matches Some(n) && n@ == "=="@))
+        || (name@ == "global"@ && (next matches Some(n) && (n@ == "=="@ ||
+            ((parent matches Some(start) && start > base) && (n@ == "}"@ || n@ == "+"@)))))
         || ((name@ == "open"@ || name@ == "closed"@) && !(next matches Some(n) &&
             (n@ == "spec"@ || n@ == "proof"@ || n@ == "exec"@ || n@ == "fn"@)))
         || (name@ == "matches"@ && (next matches Some(n) && (n@ == "!"@ || n@ == "}"@))) {
@@ -350,7 +352,10 @@ fn grammar_name(name: &str, next: Option<&str>, borrowed: bool, pipe: bool, grou
         else if name == "exists" { !pipe }
         else if name == "proof" { next == Some(".") || next == Some(",") || next == Some(")")
             || next == Some("}") || next == Some("@") }
-        else if name == "global" { next == Some("==") }
+        // At the outer verus! item level, rewriting a malformed global
+        // directive could turn it into an expression statement.
+        else if name == "global" { next == Some("==") ||
+            (matches!(parent, Some(start) if start > base) && (next == Some("}") || next == Some("+"))) }
         else if name == "open" || name == "closed" { next != Some("spec") && next != Some("proof")
             && next != Some("exec") && next != Some("fn") }
         else { name == "matches" && (next == Some("!") || next == Some("}")) };
@@ -1026,7 +1031,7 @@ mod native {
 
     // On a failed parse, distinguish Rust names from Verus syntax in the
     // grammar input only. Keep original byte offsets for names and digests.
-    // verus-boundary f799f647af8fa7260d66e48c437a06623a1e8bd9ee28a240d5dc97683aab6cc4 Read non-comment siblings and apply grammar_edit and grammar_name in a separate grammar buffer.
+    // verus-boundary f0aa5481faa2604904b510c877a73fa69b582ec4848941a20df70344add7d752 Read sibling tokens and parent offsets for grammar_name. Apply edits only in the separate grammar buffer.
     fn disambiguate_names(node: Node<'_>, source: &str, base: usize, text: &mut String) {
         let edit = super::grammar_edit(node.kind(), || {
             let mut rest = std::iter::successors(node.next_sibling(), Node::next_sibling)
@@ -1045,6 +1050,8 @@ mod native {
                 borrowed,
                 next.is_some_and(|s| s.starts_with('|')),
                 group,
+                node.parent().map(|parent| parent.start_byte()),
+                base,
             )
         });
         match edit {
