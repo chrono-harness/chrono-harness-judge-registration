@@ -17,7 +17,7 @@ bench = false
 
 [dependencies]
 flate2 = "1.1.11"
-vstd = "=0.0.0-2026-12-06-0432"
+vstd = "=0.0.0-2026-12-20-0236"
 serde_yaml_ng = "=0.10.0"
 litrs = "=1.1.0"
 tree-sitter = "=0.27.3"
@@ -26,7 +26,7 @@ tree-sitter-verus = { package = "tree-sitter-rust", git = "https://github.com/se
 sha2 = "0.11"
 digest-io = "0.1"
 hex = "0.4"
-serde_jcs = "=0.4.0"
+serde_jcs = "=1.0.0"
 serde_json = { version = "1", features = ["raw_value"] }
 serde = { version = "1", features = ["derive"] }
 time = { version = "=0.3.55", features = ["parsing"] }
