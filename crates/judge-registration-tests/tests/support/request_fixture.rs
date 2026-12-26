@@ -220,6 +220,15 @@ pub(super) fn invoke(host: &Host, context: Value, initial: bool) -> (i32, Value)
 
 #[cfg(not(verus_keep_ghost))]
 pub(super) fn invoke_request(host: &Host, request: &Value) -> (i32, Value) {
+    query(
+        host,
+        request,
+        &["--protocol", request["protocol"].as_str().unwrap()],
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(super) fn query(host: &Host, request: &Value, args: &[&str]) -> (i32, Value) {
     let root = host.root();
     let mut child = Command::new(root.join(".chrono-harness/bin/chrono-judge-registration"))
         .env(
@@ -231,7 +240,7 @@ pub(super) fn invoke_request(host: &Host, request: &Value) -> (i32, Value) {
             .unwrap(),
         )
         .current_dir(&root)
-        .args(["--protocol", request["protocol"].as_str().unwrap()])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
