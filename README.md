@@ -200,9 +200,13 @@ For scoped CI transitions, send `ci-transition-v1` config (registry entry), full
 
 Read previous, candidate, additional git_facts and result. Ok contains candidate tool declarations, conversions and reusable tools plus replacements, original definitions and costs per selected retired test. Err retains registration rejection. Both business results exit 0. Decode or transport failures exit 2.
 
-For file delivery, set `CHRONO_CI_TRANSITION_FILE` for `ci-transition-v1` or `CHRONO_CI_COLLECTION_FILE` for `impact-views-v1`. Supply an absolute path ending in `/reply.json` in a fresh private directory (mode `0700`). The caller owns the directory and removes it after success or failure. Registration exclusively creates the file with mode `0600` and writes the plain JSON bytes, up to 134217728 bytes inclusive. After flushing the file it writes only `chrono-ci-file-v1 `, the 64 lowercase hexadecimal digits of the file’s SHA-256 and a line feed to stdout. Check the file size, bound the read to the same limit and verify the digest before decoding.
+For size-based delivery, set `CHRONO_CI_TRANSITION_FILE` for `ci-transition-v1` or `CHRONO_CI_COLLECTION_FILE` for `impact-views-v1`. Supply an absolute path ending in `/reply.json` in a fresh private directory (mode `0700`). The caller removes the directory after success or failure. Registration encodes the plain JSON once and selects delivery by its UTF-8 byte count, including escapes.
 
-The selected file setting takes precedence even when empty. Invalid paths and delivery failures exit nonzero without falling back to stdout JSON. Without the corresponding setting, `ci-transition-v1` writes plain JSON to stdout and `impact-views-v1` retains its independent `CHRONO_IMPACT_VIEWS_GZIP=1` option.
+- Below 67108864 bytes, read the JSON directly from stdout. Registration creates no file.
+- From 67108864 through 134217728 bytes inclusive, Registration exclusively creates the file with mode `0600` and writes the same bytes. After flushing the file it writes only `chrono-ci-file-v1 `, the 64 lowercase hexadecimal digits of the file's SHA-256 and a line feed to stdout. Check file size, bound the read and verify the digest before decoding.
+- Larger replies fail before file creation.
+
+The corresponding setting takes precedence even when empty. Invalid paths and delivery failures exit nonzero without switching transports. When the setting is absent, `ci-transition-v1` writes plain JSON to stdout and `impact-views-v1` retains its independent `CHRONO_IMPACT_VIEWS_GZIP=1` option.
 
 For full scheduling use mode full-schedule and empty retired. Read selected configurations, FILEMAPs and projects for both endpoints and all candidate test operation bindings. Preserve rejection when scheduling needs historical decoding.
 

@@ -266,6 +266,7 @@ fn report_findings<T, F: Fn(&T)>(findings: &Vec<T>, report: F) -> (code: u8)
 spec fn reply_path(path: Seq<u8>) -> bool {
     let suffix = vstd::utf8::encode_utf8("/reply.json"@);
     path.len() > 0 && path[0] == 47 && path.len() >= suffix.len()
+        && !path.contains(0)
         && path.skip((path.len() - suffix.len()) as int) =~= suffix
 }
 
@@ -273,7 +274,7 @@ fn valid_reply_path(path: &[u8]) -> (valid: bool)
     ensures valid == reply_path(path@),
 {
     let suffix = "/reply.json".as_bytes();
-    if path.is_empty() || path[0] != b'/' || path.len() < suffix.len() { return false; }
+    if path.is_empty() || path[0] != b'/' || path.len() < suffix.len() || path.contains(&0) { return false; }
     let (_, tail) = path.split_at(path.len() - suffix.len());
     proof { assert(tail.deep_view() =~= tail@); assert(suffix.deep_view() =~= suffix@); }
     tail == suffix
@@ -343,44 +344,55 @@ fn dispatch_reply<T, O, R, F, S>(
     stream(value, gzip, out)
 }
 
-/// Check the inclusive byte budget before committing a complete chunk.
-pub(crate) fn write_chunk<E, W: FnOnce() -> Result<(), E>, L: FnOnce() -> E>(
-    used: usize, size: usize, write: W, limit: L,
-) -> (out: Result<usize, E>)
-    requires
-        used + size <= 134217728 ==> write.requires(()),
-        used + size > 134217728 ==> limit.requires(()),
-    ensures if used + size > 134217728 {
-        out matches Err(e) && limit.ensures((), e)
-    } else { match out {
-        Ok(n) => n == used + size && n <= 134217728 && write.ensures((), Ok(())),
-        Err(e) => write.ensures((), Err(e)),
-    } },
+/// Serialize the selected reply once, without growing the buffer past 128 MiB.
+fn append_reply(bytes: &mut Vec<u8>, chunk: &[u8]) -> (result: Result<usize, &'static str>)
+    ensures if old(bytes)@.len() + chunk@.len() > 134217728 {
+        result == Err::<usize, &'static str>("CI reply exceeds 134217728 bytes")
+            && final(bytes)@ == old(bytes)@
+    } else {
+        result == Ok::<usize, &'static str>(chunk.len())
+            && final(bytes)@ == old(bytes)@ + chunk@ && final(bytes)@.len() <= 134217728
+    },
 {
-    if used > 134217728 || size > 134217728 - used { return Err(limit()); }
-    write()?;
-    Ok(used + size)
+    if bytes.len() > 134217728 || chunk.len() > 134217728 - bytes.len() {
+        return Err("CI reply exceeds 134217728 bytes");
+    }
+    bytes.extend_from_slice(chunk);
+    Ok(chunk.len())
 }
 
-/// Publish a receipt only for a completed and flushed file.
-fn publish_reply<P, H, W, F, S>(opened: Result<P, String>, write: W, flush: F, send: S)
+/// Select delivery using the encoded JSON bytes, including escapes.
+fn deliver_reply<O, P, F>(bytes: Vec<u8>, out: O, pipe: P, file: F) -> (result: Result<u8, String>)
+    where P: FnOnce(Vec<u8>, O) -> Result<u8, String>, F: FnOnce(Vec<u8>, O) -> Result<u8, String>,
+    requires
+        bytes@.len() < 67108864 ==> pipe.requires((bytes, out)),
+        bytes@.len() >= 67108864 ==> file.requires((bytes, out)),
+    ensures if bytes@.len() < 67108864 { pipe.ensures((bytes, out), result) }
+        else { file.ensures((bytes, out), result) },
+{
+    if bytes.len() < 67108864 { pipe(bytes, out) } else { file(bytes, out) }
+}
+
+/// Only a successful flush yields the receipt consumed by send.
+fn publish_reply<P, Q, H, W, F, S>(opened: Result<P, String>, write: W, flush: F, send: S)
     -> (out: Result<u8, String>)
-    where W: FnOnce(P) -> Result<(P, H), String>, F: FnOnce(P) -> Result<(), String>,
+    where W: FnOnce(P) -> Result<Q, String>, F: FnOnce(Q) -> Result<H, String>,
         S: FnOnce(H) -> Result<u8, String>,
     requires
         forall|p: P| opened == Ok::<P, String>(p) ==> #[trigger] write.requires((p,)),
-        forall|p: P| #[trigger] flush.requires((p,)),
+        forall|q: Q| #[trigger] flush.requires((q,)),
         forall|h: H| #[trigger] send.requires((h,)),
     ensures match opened {
         Err(e) => out == Err::<u8, String>(e),
         Ok(p) => (out matches Err(e) && write.ensures((p,), Err(e)))
-            || exists|file: P, hash: H| #[trigger] write.ensures((p,), Ok((file, hash)))
-                && ((out matches Err(e) && flush.ensures((file,), Err(e)))
-                    || (flush.ensures((file,), Ok(())) && send.ensures((hash,), out))),
+            || exists|pending: Q| #[trigger] write.ensures((p,), Ok(pending))
+                && ((out matches Err(e) && flush.ensures((pending,), Err(e)))
+                    || exists|hash: H| #[trigger] flush.ensures((pending,), Ok(hash))
+                        && send.ensures((hash,), out)),
     },
 {
-    let (file, hash) = write(opened?)?;
-    flush(file)?;
+    let pending = write(opened?)?;
+    let hash = flush(pending)?;
     send(hash)
 }
 
@@ -972,55 +984,39 @@ fn protocol_cli() -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-struct ReplyFile<W> {
-    writer: W,
-    hash: sha2::Sha256,
-    used: usize,
-}
+struct ReplyBuffer(Vec<u8>);
 
 #[cfg(not(verus_keep_ghost))]
-impl<W: Write> Write for ReplyFile<W> {
-    // verus-boundary a1f88661cf7b63ba503cfdcab181cbb1ce36b92e89365a97fa47f525c01c83e0 Supply the exact chunk to write_chunk and hash the bytes after write_all succeeds.
+impl Write for ReplyBuffer {
+    // verus-boundary 1edb8a74101e70174375f4ea87d1f14dfaa9c1197943ee5a13529f1b908cfa2b Pass each plain JSON chunk to the bounded buffer and map a rejected append to an I/O error.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        use sha2::Digest;
-        self.used = write_chunk(
-            self.used,
-            bytes.len(),
-            || self.writer.write_all(bytes),
-            || std::io::Error::other("CI reply exceeds 134217728 bytes"),
-        )?;
-        self.hash.update(bytes);
-        Ok(bytes.len())
+        append_reply(&mut self.0, bytes).map_err(std::io::Error::other)
     }
 
-    // verus-boundary 7966ffee740001f525718330c28034e33c693d83da9bac927898f0e5abe97fd6 Forward the buffered file's flush result.
+    // verus-boundary 7bd5a6043b7144d870ca79bf1b30f485ed409ac85e8a753c3dbfeb048415a034 Forward the in-memory writer's flush result.
     fn flush(&mut self) -> std::io::Result<()> {
-        self.writer.flush()
+        self.0.flush()
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7c076739f1cded8fa5b5857ab87441cfd819ed3c304cbab2583003e681de60a7 Bind publish_reply to plain JSON serialization, file flush and the single SHA-256 receipt on stdout.
+// verus-boundary 9e67e581ecf806f3f7452309c0acb517cb9bb1b97dc8d89efb25abb417be360a Bind publish_reply to write_all, file flush, SHA-256 of the same bytes and the stdout receipt.
 pub(crate) fn write_file_reply(
-    value: serde_json::Value,
+    bytes: &[u8],
     opened: Result<impl Write, String>,
     mut out: impl Write,
 ) -> Result<u8, String> {
-    use sha2::Digest;
     publish_reply(
         opened,
-        |writer| {
-            let mut file = ReplyFile {
-                writer,
-                hash: sha2::Sha256::new(),
-                used: 0,
-            };
-            chrono_judge_registration::impact_views::write_reply(&mut file, &value, false)?;
-            Ok((file.writer, file.hash.finalize()))
+        |mut file| {
+            file.write_all(bytes).map_err(|e| e.to_string())?;
+            Ok((file, bytes))
         },
-        |mut file| file.flush().map_err(|e| e.to_string()),
-        |hash| {
-            let digest: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        |(mut file, body)| {
+            file.flush().map_err(|e| e.to_string())?;
+            Ok(chrono_judge_registration::wire::sha256(body))
+        },
+        |digest| {
             writeln!(out, "chrono-ci-file-v1 {digest}").map_err(|e| e.to_string())?;
             out.flush().map(|()| 0).map_err(|e| e.to_string())
         },
@@ -1028,7 +1024,33 @@ pub(crate) fn write_file_reply(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 09921783a9cb7917634d68ca53546a93ca809cdf2dd8dc8735434f669adcdb38 Bind dispatch_reply to exclusive file creation or the existing stdout writer.
+// verus-boundary 69c335c9700dd401b7287fe1b006265d95de201bf9c42fce2491c9827f1253d2 Serialize plain JSON once and bind deliver_reply to stdout or exclusive creation at the selected path.
+fn write_ci_reply(value: serde_json::Value, path: Vec<u8>, out: impl Write) -> Result<u8, String> {
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    let mut buffer = ReplyBuffer(Vec::new());
+    chrono_judge_registration::impact_views::write_reply(&mut buffer, &value, false)?;
+    drop(value);
+    deliver_reply(
+        buffer.0,
+        out,
+        |bytes, mut out| {
+            out.write_all(&bytes).map_err(|e| e.to_string())?;
+            out.flush().map(|()| 0).map_err(|e| e.to_string())
+        },
+        |bytes, out| {
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(std::ffi::OsStr::from_bytes(&path))
+                .map_err(|e| e.to_string());
+            write_file_reply(&bytes, opened, out)
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 60c5c74321eafebf1b10b42950a67a55a5db8f2f329a05cf2b36617b56d1b03e Bind dispatch_reply to bounded CI delivery or the existing stdout writer.
 pub(crate) fn write_query_reply(
     query: &Query,
     operation: Option<&str>,
@@ -1036,23 +1058,13 @@ pub(crate) fn write_query_reply(
     read: impl Fn(&'static str) -> Option<Vec<u8>>,
     out: impl Write,
 ) -> Result<u8, String> {
-    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
     dispatch_reply(
         query,
         operation,
         reply,
         read,
         out,
-        |value, path, out| {
-            let opened = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(std::ffi::OsStr::from_bytes(&path))
-                .map(std::io::BufWriter::new)
-                .map_err(|e| e.to_string());
-            write_file_reply(value, opened, out)
-        },
+        write_ci_reply,
         |value, gzip, mut out| {
             let wrote =
                 chrono_judge_registration::impact_views::write_reply(&mut out, &value, gzip);

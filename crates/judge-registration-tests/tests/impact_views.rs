@@ -401,7 +401,7 @@ fn send_reply(
 }
 
 #[test]
-fn query_transport_only_the_selected_file_replaces_stdout() {
+fn query_transport_small_replies_stay_plain_and_keep_legacy_stdout_when_unset() {
     use chrono_registration_fixture::PROJECTS;
     use std::{fs, io::Read, os::unix::fs::PermissionsExt};
     let docs = values();
@@ -449,19 +449,8 @@ fn query_transport_only_the_selected_file_replaces_stdout() {
             Some(path.as_os_str().as_encoded_bytes().to_vec())
         };
         assert_eq!(send_reply(name, &reply, read, &mut stdout), Ok(0));
-        assert_eq!(fs::read(&path).unwrap(), plain);
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            stdout,
-            format!(
-                "chrono-ci-file-v1 {}\n",
-                chrono_judge_registration::wire::sha256(&plain)
-            )
-            .as_bytes()
-        );
+        assert_eq!(stdout, plain);
+        assert!(!path.exists());
     }
     let mut plain = Vec::new();
     assert_eq!(
@@ -477,11 +466,8 @@ fn query_transport_only_the_selected_file_replaces_stdout() {
 }
 
 #[test]
-fn query_transport_rejects_bad_paths_and_existing_nodes_then_recovers() {
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
+fn query_transport_rejects_bad_paths_then_recovers_to_the_pipe() {
+    use std::{fs, os::unix::fs::PermissionsExt};
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let path = dir.path().join("reply.json");
@@ -511,33 +497,14 @@ fn query_transport_rejects_bad_paths_and_existing_nodes_then_recovers() {
     ] {
         reject(raw);
     }
-    for name in [
-        "other.json",
-        "xreply.json",
-        "reply.json/",
-        "reply.json/.",
-        "missing/reply.json",
-    ] {
+    for name in ["other.json", "xreply.json", "reply.json/", "reply.json/."] {
         reject(dir.path().join(name).as_os_str().as_encoded_bytes());
     }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
-    let other = dir.path().join("other");
-    symlink(&other, &path).unwrap();
-    reject(bytes);
-    assert!(!other.exists());
-    assert_eq!(fs::read_link(&path).unwrap(), other);
-    fs::remove_file(&path).unwrap();
-    fs::write(&path, b"keep").unwrap();
-    reject(bytes);
-    assert_eq!(fs::read(&path).unwrap(), b"keep");
-    fs::remove_file(&path).unwrap();
     let mut stdout = Vec::new();
     assert_eq!(send(bytes, &mut stdout), Ok(0));
-    assert_eq!(
-        fs::read(&path).unwrap(),
-        serde_json::to_vec(&refusal).unwrap()
-    );
-    assert!(!stdout.is_empty());
+    assert_eq!(stdout, serde_json::to_vec(&refusal).unwrap());
+    assert!(!path.exists());
 }
 
 #[test]
@@ -582,13 +549,13 @@ fn query_transport_never_reports_success_on_write_or_flush_failure() {
     ] {
         let sink = || Sink { left, flush_error };
         assert_eq!(
-            cli::write_file_reply(value.clone(), Ok(sink()), &mut stdout),
+            cli::write_file_reply(&plain, Ok(sink()), &mut stdout),
             Err(error.into())
         );
         assert!(stdout.is_empty());
         let mut file = Vec::new();
         assert_eq!(
-            cli::write_file_reply(value.clone(), Ok(&mut file), sink()),
+            cli::write_file_reply(&plain, Ok(&mut file), sink()),
             Err(error.into())
         );
         assert_eq!(file, plain);
@@ -596,10 +563,19 @@ fn query_transport_never_reports_success_on_write_or_flush_failure() {
             send_reply("ci-transition-v1", &value, |_| None, sink()),
             Err(error.into())
         );
+        assert_eq!(
+            send_reply(
+                "ci-transition-v1",
+                &value,
+                |_| Some(b"/reply.json".to_vec()),
+                sink()
+            ),
+            Err(error.into())
+        );
     }
     let mut file = Vec::new();
     assert_eq!(
-        cli::write_file_reply(value, Ok(&mut file), &mut stdout),
+        cli::write_file_reply(&plain, Ok(&mut file), &mut stdout),
         Ok(0)
     );
     assert_eq!(file, plain);
@@ -614,17 +590,78 @@ fn query_transport_never_reports_success_on_write_or_flush_failure() {
 }
 
 #[test]
-fn query_transport_checks_the_inclusive_file_limit_before_each_write() {
-    const LIMIT: usize = 134217728;
-    assert_eq!(
-        cli::write_chunk(LIMIT - 1, 1, || Ok(()), || "large"),
-        Ok(LIMIT)
-    );
-    for (used, size) in [(0, LIMIT + 1), (LIMIT, 1), (1, usize::MAX)] {
-        assert_eq!(
-            cli::write_chunk(used, size, || panic!("over budget"), || "large"),
-            Err("large")
-        );
+fn query_transport_selects_by_encoded_bytes_and_never_overwrites_a_file() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+    const CUT: usize = 67_108_864;
+    const LIMIT: usize = 134_217_728;
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("reply.json");
+    let other = dir.path().join("other");
+    let send = |n: usize, name: &str, key: &str, out: &mut Vec<u8>| {
+        let cli::Route::Query(query) = cli::route(Some(name), false) else {
+            panic!()
+        };
+        // Quotation marks, UTF-8 delta and an escaped newline occupy six encoded bytes.
+        let mut text = "x".repeat(n - 6);
+        text.push_str("Δ\n");
+        cli::write_query_reply(
+            &query,
+            Some(name),
+            Ok(Value::String(text)),
+            |k| {
+                assert_eq!(k, key);
+                Some(path.as_os_str().as_encoded_bytes().to_vec())
+            },
+            out,
+        )
+    };
+    let reject = |n| {
+        let mut out = Vec::new();
+        let code = send(n, "ci-transition-v1", "CHRONO_CI_TRANSITION_FILE", &mut out);
+        assert_eq!(cli::cli_exit(code, |_| {}), 2);
+        assert!(out.is_empty());
+    };
+    reject(LIMIT + 1);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    symlink(&other, &path).unwrap();
+    reject(CUT);
+    assert!(!other.exists());
+    assert_eq!(fs::read_link(&path).unwrap(), other);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"keep").unwrap();
+    reject(CUT);
+    assert_eq!(fs::read(&path).unwrap(), b"keep");
+    fs::remove_file(&path).unwrap();
+
+    for (size, name, key) in [
+        (CUT - 1, "ci-transition-v1", "CHRONO_CI_TRANSITION_FILE"),
+        (CUT, "ci-transition-v1", "CHRONO_CI_TRANSITION_FILE"),
+        (CUT + 1, "impact-views-v1", "CHRONO_CI_COLLECTION_FILE"),
+        (LIMIT, "impact-views-v1", "CHRONO_CI_COLLECTION_FILE"),
+    ] {
+        let mut out = Vec::new();
+        assert_eq!(send(size, name, key, &mut out), Ok(0));
+        let body = if size == CUT - 1 {
+            assert!(!path.exists());
+            out
+        } else {
+            let metadata = fs::metadata(&path).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+            assert_eq!(metadata.len(), size as u64);
+            let body = fs::read(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            let digest = chrono_judge_registration::wire::sha256(&body);
+            assert_eq!(out, format!("chrono-ci-file-v1 {digest}\n").as_bytes());
+            body
+        };
+        assert_eq!(body.len(), size);
+        assert_eq!(body[0], b'"');
+        assert!(body[1..size - 5].iter().all(|&c| c == b'x'));
+        assert_eq!(&body[size - 5..], "Δ\\n\"".as_bytes());
     }
 }
 
