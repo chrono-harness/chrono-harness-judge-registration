@@ -1,4 +1,8 @@
 #![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use super::impact_views::gzip_reply;
+#[cfg(not(verus_keep_ghost))]
+use chrono_judge_registration::impact_views::gzip_reply;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -259,8 +263,141 @@ fn report_findings<T, F: Fn(&T)>(findings: &Vec<T>, report: F) -> (code: u8)
     contract_exit(findings.len())
 }
 
+spec fn reply_path(path: Seq<u8>) -> bool {
+    let suffix = vstd::utf8::encode_utf8("/reply.json"@);
+    path.len() > 0 && path[0] == 47 && path.len() >= suffix.len()
+        && !path.contains(0)
+        && path.skip((path.len() - suffix.len()) as int) =~= suffix
+}
+
+fn valid_reply_path(path: &[u8]) -> (valid: bool)
+    ensures valid == reply_path(path@),
+{
+    let suffix = "/reply.json".as_bytes();
+    if path.is_empty() || path[0] != b'/' || path.len() < suffix.len() || path.contains(&0) { return false; }
+    let (_, tail) = path.split_at(path.len() - suffix.len());
+    proof { assert(tail.deep_view() =~= tail@); assert(suffix.deep_view() =~= suffix@); }
+    tail == suffix
+}
+
+#[verifier::prophetic]
+spec fn selected_file<T, O, F: FnOnce(T, Vec<u8>, O) -> Result<u8, String>>(
+    file: F, v: T, path: Vec<u8>, out: O, result: Result<u8, String>,
+) -> bool {
+    if reply_path(path@) { file.ensures((v, path, out), result) }
+    else { result matches Err(e) && e@ == "expected an absolute path ending in /reply.json"@ }
+}
+
+fn dispatch_reply<T, O, R, F, S>(
+    query: &Query, operation: Option<&str>, reply: Result<T, String>, read: R, out: O, file: F, stream: S,
+) -> (result: Result<u8, String>)
+    where R: Fn(&'static str) -> Option<Vec<u8>>,
+        F: FnOnce(T, Vec<u8>, O) -> Result<u8, String>, S: FnOnce(T, bool, O) -> Result<u8, String>,
+    requires
+        reply.is_ok() && *query == Query::CiTransition ==> read.requires(("CHRONO_CI_TRANSITION_FILE",)),
+        reply.is_ok() && *query == Query::ImpactViews ==> read.requires(("CHRONO_CI_COLLECTION_FILE",)),
+        reply.is_ok() && *query == Query::ImpactViews && read.ensures(("CHRONO_CI_COLLECTION_FILE",), None)
+            ==> read.requires(("CHRONO_IMPACT_VIEWS_GZIP",)),
+        forall|v: T, path: Vec<u8>| reply == Ok::<T, String>(v) && reply_path(path@)
+            ==> #[trigger] file.requires((v, path, out)),
+        forall|v: T, gzip: bool| reply == Ok::<T, String>(v) ==> #[trigger] stream.requires((v, gzip, out)),
+    ensures match reply {
+        Err(e) => result == Err::<u8, String>(e),
+        Ok(v) => match query {
+            Query::CiTransition => exists|setting: Option<Vec<u8>>|
+                #[trigger] read.ensures(("CHRONO_CI_TRANSITION_FILE",), setting) && match setting {
+                    Some(path) => selected_file(file, v, path, out, result),
+                    None => stream.ensures((v, false, out), result),
+                },
+            Query::ImpactViews => exists|setting: Option<Vec<u8>>|
+                #[trigger] read.ensures(("CHRONO_CI_COLLECTION_FILE",), setting) && match setting {
+                    Some(path) => selected_file(file, v, path, out, result),
+                    None => exists|flag: Option<Vec<u8>>|
+                        #[trigger] read.ensures(("CHRONO_IMPACT_VIEWS_GZIP",), flag)
+                        && stream.ensures((v, (flag matches Some(s) && s@.len() == 1 && s@[0] == 49)
+                            && (operation matches Some(name) && name@ == "impact-views-v1"@), out), result),
+                },
+            _ => stream.ensures((v, false, out), result),
+        },
+    },
+{
+    let value = reply?;
+    let path = match query {
+        Query::CiTransition => read("CHRONO_CI_TRANSITION_FILE"),
+        Query::ImpactViews => read("CHRONO_CI_COLLECTION_FILE"),
+        _ => None,
+    };
+    if let Some(path) = path {
+        if !valid_reply_path(&path) {
+            return Err("expected an absolute path ending in /reply.json".to_string());
+        }
+        return file(value, path, out);
+    }
+    let gzip = if matches!(query, Query::ImpactViews) {
+        let flag = read("CHRONO_IMPACT_VIEWS_GZIP");
+        let requested = match flag {
+            Some(s) => s.len() == 1 && s[0] == b'1',
+            None => false,
+        };
+        gzip_reply(operation, requested)
+    } else { false };
+    stream(value, gzip, out)
+}
+
+/// Serialize the selected reply once, without growing the buffer past 128 MiB.
+fn append_reply(bytes: &mut Vec<u8>, chunk: &[u8]) -> (result: Result<usize, &'static str>)
+    ensures if old(bytes)@.len() + chunk@.len() > 134217728 {
+        result == Err::<usize, &'static str>("CI reply exceeds 134217728 bytes")
+            && final(bytes)@ == old(bytes)@
+    } else {
+        result == Ok::<usize, &'static str>(chunk.len())
+            && final(bytes)@ == old(bytes)@ + chunk@ && final(bytes)@.len() <= 134217728
+    },
+{
+    if bytes.len() > 134217728 || chunk.len() > 134217728 - bytes.len() {
+        return Err("CI reply exceeds 134217728 bytes");
+    }
+    bytes.extend_from_slice(chunk);
+    Ok(chunk.len())
+}
+
+/// Select delivery using the encoded JSON bytes, including escapes.
+fn deliver_reply<O, P, F>(bytes: Vec<u8>, out: O, pipe: P, file: F) -> (result: Result<u8, String>)
+    where P: FnOnce(Vec<u8>, O) -> Result<u8, String>, F: FnOnce(Vec<u8>, O) -> Result<u8, String>,
+    requires
+        bytes@.len() < 67108864 ==> pipe.requires((bytes, out)),
+        bytes@.len() >= 67108864 ==> file.requires((bytes, out)),
+    ensures if bytes@.len() < 67108864 { pipe.ensures((bytes, out), result) }
+        else { file.ensures((bytes, out), result) },
+{
+    if bytes.len() < 67108864 { pipe(bytes, out) } else { file(bytes, out) }
+}
+
+/// Only a successful flush yields the receipt consumed by send.
+fn publish_reply<P, Q, H, W, F, S>(opened: Result<P, String>, write: W, flush: F, send: S)
+    -> (out: Result<u8, String>)
+    where W: FnOnce(P) -> Result<Q, String>, F: FnOnce(Q) -> Result<H, String>,
+        S: FnOnce(H) -> Result<u8, String>,
+    requires
+        forall|p: P| opened == Ok::<P, String>(p) ==> #[trigger] write.requires((p,)),
+        forall|q: Q| #[trigger] flush.requires((q,)),
+        forall|h: H| #[trigger] send.requires((h,)),
+    ensures match opened {
+        Err(e) => out == Err::<u8, String>(e),
+        Ok(p) => (out matches Err(e) && write.ensures((p,), Err(e)))
+            || exists|pending: Q| #[trigger] write.ensures((p,), Ok(pending))
+                && ((out matches Err(e) && flush.ensures((pending,), Err(e)))
+                    || exists|hash: H| #[trigger] flush.ensures((pending,), Ok(hash))
+                        && send.ensures((hash,), out)),
+    },
+{
+    let pending = write(opened?)?;
+    let hash = flush(pending)?;
+    send(hash)
+}
+
 fn dispatch_query<I, R, F0, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23>(
-    choice: Query, input: I,
+    choice: &Query, input: I,
         worktree_inputs: F0,
         capture_plan: F1,
         baseline_capture_plan: F2,
@@ -492,7 +629,7 @@ fn business_result<T, A, F: FnOnce(T) -> std::result::Result<u8, String>>(args: 
     }
 }
 
-fn cli_exit<T, F: FnOnce(T)>(outcome: std::result::Result<u8, T>, report: F) -> (code: u8)
+pub(crate) fn cli_exit<T, F: FnOnce(T)>(outcome: std::result::Result<u8, T>, report: F) -> (code: u8)
     requires forall|e:T| outcome == Err::<u8,_>(e) ==> #[trigger] report.requires((e,)),
     ensures match outcome {
         Ok(exit) => code == exit,
@@ -847,7 +984,99 @@ fn protocol_cli() -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 66cf508ffce99fe4ecf05583d8b95c4b18ec30f57dc85e5d1a9ce3e77b2b3313 Bind dispatch_entry, dispatch_query and dispatch_input_view to the native handlers, OS streams, JSON codecs and exit type.
+struct ReplyBuffer(Vec<u8>);
+
+#[cfg(not(verus_keep_ghost))]
+impl Write for ReplyBuffer {
+    // verus-boundary 1edb8a74101e70174375f4ea87d1f14dfaa9c1197943ee5a13529f1b908cfa2b Pass each plain JSON chunk to the bounded buffer and map a rejected append to an I/O error.
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        append_reply(&mut self.0, bytes).map_err(std::io::Error::other)
+    }
+
+    // verus-boundary 7bd5a6043b7144d870ca79bf1b30f485ed409ac85e8a753c3dbfeb048415a034 Forward the in-memory writer's flush result.
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 9e67e581ecf806f3f7452309c0acb517cb9bb1b97dc8d89efb25abb417be360a Bind publish_reply to write_all, file flush, SHA-256 of the same bytes and the stdout receipt.
+pub(crate) fn write_file_reply(
+    bytes: &[u8],
+    opened: Result<impl Write, String>,
+    mut out: impl Write,
+) -> Result<u8, String> {
+    publish_reply(
+        opened,
+        |mut file| {
+            file.write_all(bytes).map_err(|e| e.to_string())?;
+            Ok((file, bytes))
+        },
+        |(mut file, body)| {
+            file.flush().map_err(|e| e.to_string())?;
+            Ok(chrono_judge_registration::wire::sha256(body))
+        },
+        |digest| {
+            writeln!(out, "chrono-ci-file-v1 {digest}").map_err(|e| e.to_string())?;
+            out.flush().map(|()| 0).map_err(|e| e.to_string())
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 69c335c9700dd401b7287fe1b006265d95de201bf9c42fce2491c9827f1253d2 Serialize plain JSON once and bind deliver_reply to stdout or exclusive creation at the selected path.
+fn write_ci_reply(value: serde_json::Value, path: Vec<u8>, out: impl Write) -> Result<u8, String> {
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    let mut buffer = ReplyBuffer(Vec::new());
+    chrono_judge_registration::impact_views::write_reply(&mut buffer, &value, false)?;
+    drop(value);
+    deliver_reply(
+        buffer.0,
+        out,
+        |bytes, mut out| {
+            out.write_all(&bytes).map_err(|e| e.to_string())?;
+            out.flush().map(|()| 0).map_err(|e| e.to_string())
+        },
+        |bytes, out| {
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(std::ffi::OsStr::from_bytes(&path))
+                .map_err(|e| e.to_string());
+            write_file_reply(&bytes, opened, out)
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 60c5c74321eafebf1b10b42950a67a55a5db8f2f329a05cf2b36617b56d1b03e Bind dispatch_reply to bounded CI delivery or the existing stdout writer.
+pub(crate) fn write_query_reply(
+    query: &Query,
+    operation: Option<&str>,
+    reply: Result<serde_json::Value, String>,
+    read: impl Fn(&'static str) -> Option<Vec<u8>>,
+    out: impl Write,
+) -> Result<u8, String> {
+    dispatch_reply(
+        query,
+        operation,
+        reply,
+        read,
+        out,
+        write_ci_reply,
+        |value, gzip, mut out| {
+            let wrote =
+                chrono_judge_registration::impact_views::write_reply(&mut out, &value, gzip);
+            cli_then(wrote, |()| {
+                out.flush().map(|()| 0).map_err(|e| e.to_string())
+            })
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 77ad9ea934421f77d18bb00af4fa3bd8289b3f913893d7f8fb5623d8f8ccad54 Bind dispatch_entry, dispatch_query and dispatch_input_view to the native handlers, OS streams, JSON codecs and exit type.
 fn main() -> std::process::ExitCode {
     use chrono_judge_registration as reg;
     use reg::execution::ExecutionView;
@@ -877,7 +1106,7 @@ fn main() -> std::process::ExitCode {
         |query| {
             let cwd = || std::env::current_dir().map_err(|e| e.to_string());
             let result = dispatch_query(
-                query,
+                &query,
                 std::io::stdin().lock(),
                 |input| reg::worktree::query(input),
                 |input| reg::inputs::capture_plan(input),
@@ -910,16 +1139,13 @@ fn main() -> std::process::ExitCode {
                 |input| cli_then(cwd(), |root| reg::impact_views::query(&root, input)),
                 |input| cli_then(cwd(), |root| reg::workflow_views::query(&root, input)),
             );
-            cli_then(result, |reply| {
-                let mut out = std::io::stdout().lock();
-                use reg::impact_views::{gzip_reply, write_reply};
-                let requested = std::env::var_os("CHRONO_IMPACT_VIEWS_GZIP").as_deref()
-                    == Some(std::ffi::OsStr::new("1"));
-                let wrote = write_reply(&mut out, &reply, gzip_reply(operation, requested));
-                cli_then(wrote, |()| {
-                    out.flush().map(|()| 0).map_err(|e| e.to_string())
-                })
-            })
+            write_query_reply(
+                &query,
+                operation,
+                result,
+                |key| std::env::var_os(key).map(std::ffi::OsString::into_encoded_bytes),
+                std::io::stdout().lock(),
+            )
         },
         |view| {
             cli_then(read_request(), |bytes| {

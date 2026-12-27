@@ -7893,7 +7893,17 @@ fn linux_system_alias_binds_ordered_directory_and_file_links_to_exact_bytes() {
         .as_object_mut()
         .unwrap()
         .remove("length");
-    assert!(collect(&missing).unwrap_err().contains("byte length"));
+    let error = collect(&missing).unwrap_err();
+    assert!(
+        error.ends_with(&format!(
+            "{}: Linux system alias requires its own origin",
+            directory_link.join("tool").display()
+        )),
+        "{error}"
+    );
+    missing["documents"][support::CONFIG]["environment"]["inputs"][0]["length"] =
+        json!(bytes.len());
+    assert_eq!(collect(&missing).unwrap(), reply);
     let mut wrong = request.clone();
     wrong["documents"][support::CONFIG]["environment"]["inputs"][0]["length"] =
         json!(bytes.len() + 1);

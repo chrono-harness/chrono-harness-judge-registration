@@ -1,4 +1,4 @@
-//! FILEMAP consumes these registration responses at the process boundary.
+//! FILEMAP and CI consume these registration responses at the process boundary.
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -28,6 +28,11 @@ use chrono_registration_fixture::{CONFIG, FM, Values, load, script_pair, values}
 use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{collections::BTreeMap, path::Path};
+
+#[cfg(not(verus_keep_ghost))]
+#[expect(dead_code, reason = "Exercise query output without launching the CLI")]
+#[path = "../../judge-registration/src/main.rs"]
+mod cli;
 
 #[cfg(not(verus_keep_ghost))]
 fn originals(values: &Values) -> BTreeMap<&str, String> {
@@ -380,6 +385,284 @@ fn full_ci_schedule_retains_all_operations_for_a_colliding_test_id() {
         plans["test_operations"]["test:t"],
         json!(["execute.t", "script.st"])
     );
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn send_reply(
+    name: &str,
+    value: &Value,
+    read: impl Fn(&'static str) -> Option<Vec<u8>>,
+    out: impl std::io::Write,
+) -> Result<u8, String> {
+    let cli::Route::Query(query) = cli::route(Some(name), false) else {
+        panic!("missing query {name}");
+    };
+    cli::write_query_reply(&query, Some(name), Ok(value.clone()), read, out)
+}
+
+#[test]
+fn query_transport_small_replies_stay_plain_and_keep_legacy_stdout_when_unset() {
+    use chrono_registration_fixture::PROJECTS;
+    use std::{fs, io::Read, os::unix::fs::PermissionsExt};
+    let docs = values();
+    let endpoint = json!({"config":docs[CONFIG],"filemap":docs[FM],"projects":docs[PROJECTS]});
+    let ci = json!({
+        "previous":"1".repeat(40), "candidate":"2".repeat(40),
+        "git_facts":{"evidence":"Δ"},
+        "result":{"Ok":{"previous":endpoint,"candidate":endpoint,
+            "test_operations":{"test:t":["execute.t"]}}}
+    });
+    let impact = json!({"base":endpoint,"candidate":endpoint});
+    for (name, key, reply) in [
+        ("ci-transition-v1", "CHRONO_CI_TRANSITION_FILE", ci),
+        ("impact-views-v1", "CHRONO_CI_COLLECTION_FILE", impact),
+    ] {
+        let mut plain = Vec::new();
+        assert_eq!(send_reply(name, &reply, |_| None, &mut plain), Ok(0));
+        assert_eq!(plain, serde_json::to_vec(&reply).unwrap());
+        for flag in ["1", "01", "1 ", "true", ""] {
+            let mut bytes = Vec::new();
+            let lookup = |k: &'static str| match k {
+                k if k == key => None,
+                "CHRONO_IMPACT_VIEWS_GZIP" if name == "impact-views-v1" => {
+                    Some(flag.as_bytes().to_vec())
+                }
+                _ => panic!("unexpected setting {k}"),
+            };
+            assert_eq!(send_reply(name, &reply, lookup, &mut bytes), Ok(0));
+            if name == "impact-views-v1" && flag == "1" {
+                let mut decoder = flate2::bufread::GzDecoder::new(bytes.as_slice());
+                let mut decoded = Vec::new();
+                decoder.read_to_end(&mut decoded).unwrap();
+                assert_eq!(decoded, plain);
+                assert!(decoder.into_inner().is_empty());
+            } else {
+                assert_eq!(bytes, plain);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("reply.json");
+        let mut stdout = Vec::new();
+        let read = |k: &'static str| {
+            assert_eq!(k, key, "the file setting takes precedence over gzip");
+            Some(path.as_os_str().as_encoded_bytes().to_vec())
+        };
+        assert_eq!(send_reply(name, &reply, read, &mut stdout), Ok(0));
+        assert_eq!(stdout, plain);
+        assert!(!path.exists());
+    }
+    let mut plain = Vec::new();
+    assert_eq!(
+        send_reply(
+            "filemap-view-v1",
+            &json!({}),
+            |_| panic!("unrelated query"),
+            &mut plain
+        ),
+        Ok(0)
+    );
+    assert_eq!(plain, b"{}");
+}
+
+#[test]
+fn query_transport_rejects_bad_paths_then_recovers_to_the_pipe() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("reply.json");
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let refusal = json!({"result":{"Err":"refused"}});
+    let send = |raw: &[u8], out: &mut Vec<u8>| {
+        send_reply(
+            "impact-views-v1",
+            &refusal,
+            |key| {
+                assert_eq!(key, "CHRONO_CI_COLLECTION_FILE");
+                Some(raw.to_vec())
+            },
+            out,
+        )
+    };
+    let reject = |raw: &[u8]| {
+        let mut out = Vec::new();
+        assert_eq!(cli::cli_exit(send(raw, &mut out), |_| {}), 2);
+        assert!(out.is_empty());
+    };
+    for raw in [
+        b"".as_slice(),
+        b"reply.json",
+        b"relative/reply.json",
+        b"/bad\0/reply.json",
+    ] {
+        reject(raw);
+    }
+    for name in ["other.json", "xreply.json", "reply.json/", "reply.json/."] {
+        reject(dir.path().join(name).as_os_str().as_encoded_bytes());
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    let mut stdout = Vec::new();
+    assert_eq!(send(bytes, &mut stdout), Ok(0));
+    assert_eq!(stdout, serde_json::to_vec(&refusal).unwrap());
+    assert!(!path.exists());
+}
+
+#[test]
+fn query_transport_never_reports_success_on_write_or_flush_failure() {
+    use std::io::{self, Write};
+    struct Sink {
+        left: usize,
+        flush_error: bool,
+    }
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.left == 0 {
+                return Err(io::Error::other("output full"));
+            }
+            let n = self.left.min(buf.len()).min(3);
+            self.left -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if self.flush_error {
+                return Err(io::Error::other("flush failed"));
+            }
+            Ok(())
+        }
+    }
+    let mut stdout = Vec::new();
+    let failed = cli::write_query_reply(
+        &cli::Query::CiTransition,
+        Some("ci-transition-v1"),
+        Err("bad request".into()),
+        |_| panic!("failed query read a switch"),
+        &mut stdout,
+    );
+    assert_eq!(failed, Err("bad request".into()));
+    assert!(stdout.is_empty());
+    let value = json!({"result":{"Err":"refused"}});
+    let plain = serde_json::to_vec(&value).unwrap();
+    for (left, flush_error, error) in [
+        (0, false, "output full"),
+        (plain.len() - 1, false, "output full"),
+        (usize::MAX, true, "flush failed"),
+    ] {
+        let sink = || Sink { left, flush_error };
+        assert_eq!(
+            cli::write_file_reply(&plain, Ok(sink()), &mut stdout),
+            Err(error.into())
+        );
+        assert!(stdout.is_empty());
+        let mut file = Vec::new();
+        assert_eq!(
+            cli::write_file_reply(&plain, Ok(&mut file), sink()),
+            Err(error.into())
+        );
+        assert_eq!(file, plain);
+        assert_eq!(
+            send_reply("ci-transition-v1", &value, |_| None, sink()),
+            Err(error.into())
+        );
+        assert_eq!(
+            send_reply(
+                "ci-transition-v1",
+                &value,
+                |_| Some(b"/reply.json".to_vec()),
+                sink()
+            ),
+            Err(error.into())
+        );
+    }
+    let mut file = Vec::new();
+    assert_eq!(
+        cli::write_file_reply(&plain, Ok(&mut file), &mut stdout),
+        Ok(0)
+    );
+    assert_eq!(file, plain);
+    assert_eq!(
+        stdout,
+        format!(
+            "chrono-ci-file-v1 {}\n",
+            chrono_judge_registration::wire::sha256(&plain)
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
+fn query_transport_selects_by_encoded_bytes_and_never_overwrites_a_file() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+    const CUT: usize = 67_108_864;
+    const LIMIT: usize = 134_217_728;
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("reply.json");
+    let other = dir.path().join("other");
+    let send = |n: usize, name: &str, key: &str, out: &mut Vec<u8>| {
+        let cli::Route::Query(query) = cli::route(Some(name), false) else {
+            panic!()
+        };
+        // Quotation marks, UTF-8 delta and an escaped newline occupy six encoded bytes.
+        let mut text = "x".repeat(n - 6);
+        text.push_str("Δ\n");
+        cli::write_query_reply(
+            &query,
+            Some(name),
+            Ok(Value::String(text)),
+            |k| {
+                assert_eq!(k, key);
+                Some(path.as_os_str().as_encoded_bytes().to_vec())
+            },
+            out,
+        )
+    };
+    let reject = |n| {
+        let mut out = Vec::new();
+        let code = send(n, "ci-transition-v1", "CHRONO_CI_TRANSITION_FILE", &mut out);
+        assert_eq!(cli::cli_exit(code, |_| {}), 2);
+        assert!(out.is_empty());
+    };
+    reject(LIMIT + 1);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    symlink(&other, &path).unwrap();
+    reject(CUT);
+    assert!(!other.exists());
+    assert_eq!(fs::read_link(&path).unwrap(), other);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"keep").unwrap();
+    reject(CUT);
+    assert_eq!(fs::read(&path).unwrap(), b"keep");
+    fs::remove_file(&path).unwrap();
+
+    for (size, name, key) in [
+        (CUT - 1, "ci-transition-v1", "CHRONO_CI_TRANSITION_FILE"),
+        (CUT, "ci-transition-v1", "CHRONO_CI_TRANSITION_FILE"),
+        (CUT + 1, "impact-views-v1", "CHRONO_CI_COLLECTION_FILE"),
+        (LIMIT, "impact-views-v1", "CHRONO_CI_COLLECTION_FILE"),
+    ] {
+        let mut out = Vec::new();
+        assert_eq!(send(size, name, key, &mut out), Ok(0));
+        let body = if size == CUT - 1 {
+            assert!(!path.exists());
+            out
+        } else {
+            let metadata = fs::metadata(&path).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+            assert_eq!(metadata.len(), size as u64);
+            let body = fs::read(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            let digest = chrono_judge_registration::wire::sha256(&body);
+            assert_eq!(out, format!("chrono-ci-file-v1 {digest}\n").as_bytes());
+            body
+        };
+        assert_eq!(body.len(), size);
+        assert_eq!(body[0], b'"');
+        assert!(body[1..size - 5].iter().all(|&c| c == b'x'));
+        assert_eq!(&body[size - 5..], "Δ\\n\"".as_bytes());
+    }
 }
 
 #[test]
