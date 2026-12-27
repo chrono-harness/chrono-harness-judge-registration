@@ -263,44 +263,125 @@ fn report_findings<T, F: Fn(&T)>(findings: &Vec<T>, report: F) -> (code: u8)
     contract_exit(findings.len())
 }
 
-fn requested(setting: Option<String>) -> (enabled: bool)
-    ensures enabled == (setting matches Some(s) && s@ == "1"@),
-{
-    match setting {
-        Some(s) => s.as_str() == "1",
-        None => false,
-    }
+spec fn reply_path(path: Seq<u8>) -> bool {
+    let suffix = vstd::utf8::encode_utf8("/reply.json"@);
+    path.len() > 0 && path[0] == 47 && path.len() >= suffix.len()
+        && path.skip((path.len() - suffix.len()) as int) =~= suffix
 }
 
-/// Only a successful query may read its own transport setting and write a reply.
-fn dispatch_reply<T, E, R, W>(query: &Query, operation: Option<&str>, reply: Result<T, E>, read: R, write: W)
-    -> (out: Result<u8, E>)
-    where R: FnOnce(&'static str) -> Option<String>, W: FnOnce(T, bool) -> Result<u8, E>,
+fn valid_reply_path(path: &[u8]) -> (valid: bool)
+    ensures valid == reply_path(path@),
+{
+    let suffix = "/reply.json".as_bytes();
+    if path.is_empty() || path[0] != b'/' || path.len() < suffix.len() { return false; }
+    let (_, tail) = path.split_at(path.len() - suffix.len());
+    proof { assert(tail.deep_view() =~= tail@); assert(suffix.deep_view() =~= suffix@); }
+    tail == suffix
+}
+
+#[verifier::prophetic]
+spec fn selected_file<T, O, F: FnOnce(T, Vec<u8>, O) -> Result<u8, String>>(
+    file: F, v: T, path: Vec<u8>, out: O, result: Result<u8, String>,
+) -> bool {
+    if reply_path(path@) { file.ensures((v, path, out), result) }
+    else { result matches Err(e) && e@ == "expected an absolute path ending in /reply.json"@ }
+}
+
+fn dispatch_reply<T, O, R, F, S>(
+    query: &Query, operation: Option<&str>, reply: Result<T, String>, read: R, out: O, file: F, stream: S,
+) -> (result: Result<u8, String>)
+    where R: Fn(&'static str) -> Option<Vec<u8>>,
+        F: FnOnce(T, Vec<u8>, O) -> Result<u8, String>, S: FnOnce(T, bool, O) -> Result<u8, String>,
     requires
-        reply.is_ok() && *query == Query::CiTransition ==> read.requires(("CHRONO_CI_TRANSITION_GZIP",)),
-        reply.is_ok() && *query == Query::ImpactViews ==> read.requires(("CHRONO_IMPACT_VIEWS_GZIP",)),
-        forall|v: T, gzip: bool| reply == Ok::<T, E>(v) ==> #[trigger] write.requires((v, gzip)),
+        reply.is_ok() && *query == Query::CiTransition ==> read.requires(("CHRONO_CI_TRANSITION_FILE",)),
+        reply.is_ok() && *query == Query::ImpactViews ==> read.requires(("CHRONO_CI_COLLECTION_FILE",)),
+        reply.is_ok() && *query == Query::ImpactViews && read.ensures(("CHRONO_CI_COLLECTION_FILE",), None)
+            ==> read.requires(("CHRONO_IMPACT_VIEWS_GZIP",)),
+        forall|v: T, path: Vec<u8>| reply == Ok::<T, String>(v) && reply_path(path@)
+            ==> #[trigger] file.requires((v, path, out)),
+        forall|v: T, gzip: bool| reply == Ok::<T, String>(v) ==> #[trigger] stream.requires((v, gzip, out)),
     ensures match reply {
-        Err(e) => out == Err::<u8, E>(e),
+        Err(e) => result == Err::<u8, String>(e),
         Ok(v) => match query {
-            Query::CiTransition => exists|setting: Option<String>|
-                #[trigger] read.ensures(("CHRONO_CI_TRANSITION_GZIP",), setting)
-                && write.ensures((v, (setting matches Some(s) && s@ == "1"@)), out),
-            Query::ImpactViews => exists|setting: Option<String>|
-                #[trigger] read.ensures(("CHRONO_IMPACT_VIEWS_GZIP",), setting)
-                && write.ensures((v, (setting matches Some(s) && s@ == "1"@)
-                    && (operation matches Some(name) && name@ == "impact-views-v1"@)), out),
-            _ => write.ensures((v, false), out),
+            Query::CiTransition => exists|setting: Option<Vec<u8>>|
+                #[trigger] read.ensures(("CHRONO_CI_TRANSITION_FILE",), setting) && match setting {
+                    Some(path) => selected_file(file, v, path, out, result),
+                    None => stream.ensures((v, false, out), result),
+                },
+            Query::ImpactViews => exists|setting: Option<Vec<u8>>|
+                #[trigger] read.ensures(("CHRONO_CI_COLLECTION_FILE",), setting) && match setting {
+                    Some(path) => selected_file(file, v, path, out, result),
+                    None => exists|flag: Option<Vec<u8>>|
+                        #[trigger] read.ensures(("CHRONO_IMPACT_VIEWS_GZIP",), flag)
+                        && stream.ensures((v, (flag matches Some(s) && s@.len() == 1 && s@[0] == 49)
+                            && (operation matches Some(name) && name@ == "impact-views-v1"@), out), result),
+                },
+            _ => stream.ensures((v, false, out), result),
         },
     },
 {
     let value = reply?;
-    let gzip = match query {
-        Query::CiTransition => requested(read("CHRONO_CI_TRANSITION_GZIP")),
-        Query::ImpactViews => gzip_reply(operation, requested(read("CHRONO_IMPACT_VIEWS_GZIP"))),
-        _ => false,
+    let path = match query {
+        Query::CiTransition => read("CHRONO_CI_TRANSITION_FILE"),
+        Query::ImpactViews => read("CHRONO_CI_COLLECTION_FILE"),
+        _ => None,
     };
-    write(value, gzip)
+    if let Some(path) = path {
+        if !valid_reply_path(&path) {
+            return Err("expected an absolute path ending in /reply.json".to_string());
+        }
+        return file(value, path, out);
+    }
+    let gzip = if matches!(query, Query::ImpactViews) {
+        let flag = read("CHRONO_IMPACT_VIEWS_GZIP");
+        let requested = match flag {
+            Some(s) => s.len() == 1 && s[0] == b'1',
+            None => false,
+        };
+        gzip_reply(operation, requested)
+    } else { false };
+    stream(value, gzip, out)
+}
+
+/// Check the inclusive byte budget before committing a complete chunk.
+pub(crate) fn write_chunk<E, W: FnOnce() -> Result<(), E>, L: FnOnce() -> E>(
+    used: usize, size: usize, write: W, limit: L,
+) -> (out: Result<usize, E>)
+    requires
+        used + size <= 134217728 ==> write.requires(()),
+        used + size > 134217728 ==> limit.requires(()),
+    ensures if used + size > 134217728 {
+        out matches Err(e) && limit.ensures((), e)
+    } else { match out {
+        Ok(n) => n == used + size && n <= 134217728 && write.ensures((), Ok(())),
+        Err(e) => write.ensures((), Err(e)),
+    } },
+{
+    if used > 134217728 || size > 134217728 - used { return Err(limit()); }
+    write()?;
+    Ok(used + size)
+}
+
+/// Publish a receipt only for a completed and flushed file.
+fn publish_reply<P, H, W, F, S>(opened: Result<P, String>, write: W, flush: F, send: S)
+    -> (out: Result<u8, String>)
+    where W: FnOnce(P) -> Result<(P, H), String>, F: FnOnce(P) -> Result<(), String>,
+        S: FnOnce(H) -> Result<u8, String>,
+    requires
+        forall|p: P| opened == Ok::<P, String>(p) ==> #[trigger] write.requires((p,)),
+        forall|p: P| #[trigger] flush.requires((p,)),
+        forall|h: H| #[trigger] send.requires((h,)),
+    ensures match opened {
+        Err(e) => out == Err::<u8, String>(e),
+        Ok(p) => (out matches Err(e) && write.ensures((p,), Err(e)))
+            || exists|file: P, hash: H| #[trigger] write.ensures((p,), Ok((file, hash)))
+                && ((out matches Err(e) && flush.ensures((file,), Err(e)))
+                    || (flush.ensures((file,), Ok(())) && send.ensures((hash,), out))),
+    },
+{
+    let (file, hash) = write(opened?)?;
+    flush(file)?;
+    send(hash)
 }
 
 fn dispatch_query<I, R, F0, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23>(
@@ -536,7 +617,7 @@ fn business_result<T, A, F: FnOnce(T) -> std::result::Result<u8, String>>(args: 
     }
 }
 
-fn cli_exit<T, F: FnOnce(T)>(outcome: std::result::Result<u8, T>, report: F) -> (code: u8)
+pub(crate) fn cli_exit<T, F: FnOnce(T)>(outcome: std::result::Result<u8, T>, report: F) -> (code: u8)
     requires forall|e:T| outcome == Err::<u8,_>(e) ==> #[trigger] report.requires((e,)),
     ensures match outcome {
         Ok(exit) => code == exit,
@@ -891,24 +972,99 @@ fn protocol_cli() -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d9053d2887c2c349765c1fa66d9d7769eb91fff8141b2f277534df693d2d1ffb Bind dispatch_reply to the shared JSON and gzip writer and flush the output stream.
+struct ReplyFile<W> {
+    writer: W,
+    hash: sha2::Sha256,
+    used: usize,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl<W: Write> Write for ReplyFile<W> {
+    // verus-boundary a1f88661cf7b63ba503cfdcab181cbb1ce36b92e89365a97fa47f525c01c83e0 Supply the exact chunk to write_chunk and hash the bytes after write_all succeeds.
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use sha2::Digest;
+        self.used = write_chunk(
+            self.used,
+            bytes.len(),
+            || self.writer.write_all(bytes),
+            || std::io::Error::other("CI reply exceeds 134217728 bytes"),
+        )?;
+        self.hash.update(bytes);
+        Ok(bytes.len())
+    }
+
+    // verus-boundary 7966ffee740001f525718330c28034e33c693d83da9bac927898f0e5abe97fd6 Forward the buffered file's flush result.
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 7c076739f1cded8fa5b5857ab87441cfd819ed3c304cbab2583003e681de60a7 Bind publish_reply to plain JSON serialization, file flush and the single SHA-256 receipt on stdout.
+pub(crate) fn write_file_reply(
+    value: serde_json::Value,
+    opened: Result<impl Write, String>,
+    mut out: impl Write,
+) -> Result<u8, String> {
+    use sha2::Digest;
+    publish_reply(
+        opened,
+        |writer| {
+            let mut file = ReplyFile {
+                writer,
+                hash: sha2::Sha256::new(),
+                used: 0,
+            };
+            chrono_judge_registration::impact_views::write_reply(&mut file, &value, false)?;
+            Ok((file.writer, file.hash.finalize()))
+        },
+        |mut file| file.flush().map_err(|e| e.to_string()),
+        |hash| {
+            let digest: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+            writeln!(out, "chrono-ci-file-v1 {digest}").map_err(|e| e.to_string())?;
+            out.flush().map(|()| 0).map_err(|e| e.to_string())
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 09921783a9cb7917634d68ca53546a93ca809cdf2dd8dc8735434f669adcdb38 Bind dispatch_reply to exclusive file creation or the existing stdout writer.
 pub(crate) fn write_query_reply(
     query: &Query,
     operation: Option<&str>,
     reply: Result<serde_json::Value, String>,
-    read: impl FnOnce(&'static str) -> Option<String>,
-    mut out: impl Write,
+    read: impl Fn(&'static str) -> Option<Vec<u8>>,
+    out: impl Write,
 ) -> Result<u8, String> {
-    dispatch_reply(query, operation, reply, read, |value, gzip| {
-        let wrote = chrono_judge_registration::impact_views::write_reply(&mut out, &value, gzip);
-        cli_then(wrote, |()| {
-            out.flush().map(|()| 0).map_err(|e| e.to_string())
-        })
-    })
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    dispatch_reply(
+        query,
+        operation,
+        reply,
+        read,
+        out,
+        |value, path, out| {
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(std::ffi::OsStr::from_bytes(&path))
+                .map(std::io::BufWriter::new)
+                .map_err(|e| e.to_string());
+            write_file_reply(value, opened, out)
+        },
+        |value, gzip, mut out| {
+            let wrote =
+                chrono_judge_registration::impact_views::write_reply(&mut out, &value, gzip);
+            cli_then(wrote, |()| {
+                out.flush().map(|()| 0).map_err(|e| e.to_string())
+            })
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6bf26183875d6047dddd9122f1b24f6bda03ca317a926ebaadf5e85f1d4833db Bind dispatch_entry, dispatch_query and dispatch_input_view to the native handlers, OS streams, JSON codecs and exit type.
+// verus-boundary 77ad9ea934421f77d18bb00af4fa3bd8289b3f913893d7f8fb5623d8f8ccad54 Bind dispatch_entry, dispatch_query and dispatch_input_view to the native handlers, OS streams, JSON codecs and exit type.
 fn main() -> std::process::ExitCode {
     use chrono_judge_registration as reg;
     use reg::execution::ExecutionView;
@@ -975,7 +1131,7 @@ fn main() -> std::process::ExitCode {
                 &query,
                 operation,
                 result,
-                |key| std::env::var(key).ok(),
+                |key| std::env::var_os(key).map(std::ffi::OsString::into_encoded_bytes),
                 std::io::stdout().lock(),
             )
         },
