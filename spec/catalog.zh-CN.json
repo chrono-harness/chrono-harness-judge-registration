@@ -449,6 +449,18 @@
   "deliveries": [
     {
       "requirement": "judge-registration/fixed-endpoint-registration",
+      "tag": "v0.2.9",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/pull/568",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/actions/runs/52094013688/attempts/1",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/actions/runs/52096115671/attempts/1",
+        "https://github.com/chrono-harness/chrono-harness-judge-registration/issues/567"
+      ]
+    },
+    {
+      "requirement": "judge-registration/fixed-endpoint-registration",
       "tag": "v0.1.55",
       "change": "fixed",
       "state": "ready",
