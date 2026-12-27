@@ -3387,6 +3387,8 @@ fn cost_filemap_views_keep_all_node_ids_and_only_the_ordered_cost_fields() {
             .unwrap()
             .contains(&json!("project:work"))
     );
+    assert!(costs["git_facts"].is_object());
+    assert_eq!(costs["git_facts"], request["observations"]["git_facts"]);
     assert_eq!(costs["git_facts"], full["git_facts"]);
     for side in ["base", "candidate"] {
         let doc = &full[side]["filemap"];
