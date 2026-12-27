@@ -1,8 +1,8 @@
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
-use super::impact_views::gzip_reply;
+use super::{VIEW_BYTES, impact_views::gzip_reply};
 #[cfg(not(verus_keep_ghost))]
-use chrono_judge_registration::impact_views::gzip_reply;
+use chrono_judge_registration::{VIEW_BYTES, impact_views::gzip_reply};
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -344,18 +344,71 @@ fn dispatch_reply<T, O, R, F, S>(
     stream(value, gzip, out)
 }
 
-/// Serialize the selected reply once, without growing the buffer past 128 MiB.
-fn append_reply(bytes: &mut Vec<u8>, chunk: &[u8]) -> (result: Result<usize, &'static str>)
-    ensures if old(bytes)@.len() + chunk@.len() > 134217728 {
-        result == Err::<usize, &'static str>("CI reply exceeds 134217728 bytes")
-            && final(bytes)@ == old(bytes)@
-    } else {
-        result == Ok::<usize, &'static str>(chunk.len())
-            && final(bytes)@ == old(bytes)@ + chunk@ && final(bytes)@.len() <= 134217728
+/// Keep the old CI reply ceiling, and permit wider projections for other readers.
+pub(crate) const CI_REPLY_BYTES: u64 = 134_217_728;
+
+pub(crate) fn response_bytes(query: &Query, collection: bool) -> (limit: u64)
+    ensures limit == if *query == Query::CiTransition || (*query == Query::ImpactViews && collection) {
+        134217728u64
+    } else { 268435456u64 },
+{
+    match query {
+        Query::CiTransition => CI_REPLY_BYTES,
+        Query::ImpactViews if collection => CI_REPLY_BYTES,
+        _ => VIEW_BYTES,
+    }
+}
+
+/// The preparation adapter can replace itself with this command, keeping the original offer.
+pub(crate) fn classification_limit(operation: &str) -> (limit: Result<u64, &'static str>)
+    ensures limit == if operation@ == "prepare-command-v1"@ {
+        Ok::<u64,&str>(268435456)
+    } else if operation@ == "classification-inputs-v1"@ {
+        Ok::<u64,&str>(67108864)
+    } else { Err::<u64,&str>("invalid classification operation") },
+{
+    if operation == "prepare-command-v1" { return Ok(VIEW_BYTES); }
+    if operation == "classification-inputs-v1" { return Ok(67_108_864); }
+    Err("invalid classification operation")
+}
+
+fn negotiated<T>(offer: &Result<Option<T>, String>) -> (enabled: bool)
+    ensures enabled == (*offer matches Ok(Some(_))),
+{
+    matches!(offer, Ok(Some(_)))
+}
+
+/// A malformed negotiation is terminal. Only an absent offer enables the ordinary protocol.
+fn select_transport<R, T, P, B>(receiver: Result<Option<R>, String>, job: T, plain: P, bulk: B)
+    -> (result: Result<u8, String>)
+    where P: FnOnce(T) -> Result<u8, String>, B: FnOnce(R, T) -> Result<u8, String>,
+    requires
+        receiver == Ok::<Option<R>, String>(None) ==> plain.requires((job,)),
+        forall|r:R| receiver == Ok::<Option<R>, String>(Some(r)) ==> #[trigger] bulk.requires((r, job)),
+    ensures match receiver {
+        Err(e) => result == Err::<u8, String>(e),
+        Ok(None) => plain.ensures((job,), result),
+        Ok(Some(r)) => bulk.ensures((r, job), result),
     },
 {
-    if bytes.len() > 134217728 || chunk.len() > 134217728 - bytes.len() {
-        return Err("CI reply exceeds 134217728 bytes");
+    match receiver? {
+        Some(r) => bulk(r, job),
+        None => plain(job),
+    }
+}
+
+/// Serialize once within the receiver's negotiated ceiling, including JSON escapes.
+fn append_reply(bytes: &mut Vec<u8>, chunk: &[u8], limit: u64) -> (result: Result<usize, u64>)
+    ensures if old(bytes)@.len() + chunk@.len() > limit {
+        result == Err::<usize, u64>(limit)
+            && final(bytes)@ == old(bytes)@
+    } else {
+        result == Ok::<usize, u64>(chunk.len())
+            && final(bytes)@ == old(bytes)@ + chunk@ && final(bytes)@.len() <= limit
+    },
+{
+    if bytes.len() as u64 > limit || chunk.len() as u64 > limit - bytes.len() as u64 {
+        return Err(limit);
     }
     bytes.extend_from_slice(chunk);
     Ok(chunk.len())
@@ -780,13 +833,15 @@ pub(crate) fn diagnostic_exit(business: u8, status: Option<i32>) -> (exit: Optio
 }
 
 #[cfg(not(verus_keep_ghost))]
+use chrono_bulk::Receiver;
+#[cfg(not(verus_keep_ghost))]
 use std::io::{Read, Write};
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 37bc25498054e9bbe99ff4df686cb03bb834777dc7759ff5f1121f0f005f26c3 Read up to one extra byte from stdin and render the size rejection from bounded_request.
-fn read_request() -> Result<Vec<u8>, String> {
+// verus-boundary a9169a28e22cd504b6067b6e2fe7333a45d431297ddd4445ba8b971b7685cf79 Read up to one extra byte from stdin and render the size rejection from bounded_request.
+fn read_request(input: impl Read) -> Result<Vec<u8>, String> {
     let limit = chrono_judge_registration::PROJECTS_INPUT_LIMIT;
     let mut bytes = Vec::new();
-    std::io::stdin()
+    input
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("E_PROTOCOL: stdin read failed: {error}"))?;
@@ -795,7 +850,7 @@ fn read_request() -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 466659ec328c1bf5024a65d56f31acaf17b1ebc6c3da39c624ba38e38f6ab599 Supply native contract, FILEMAP, wire and output callbacks to dispatch_action and cli_then. Bind findings to stderr in report_findings.
+// verus-boundary 0ea305fccdd1a4e667b23a808400a3980c2952f65a42f61faf82aa8b90832df4 Supply native contract, FILEMAP, wire and output callbacks to dispatch_action and cli_then. Bind findings to stderr in report_findings.
 fn run(args: &[String]) -> Result<u8, String> {
     use chrono_judge_registration::wire::{INITIAL_PROTOCOL, PROTOCOL};
     dispatch_action(
@@ -856,7 +911,7 @@ fn run(args: &[String]) -> Result<u8, String> {
             })
         },
         |initial| {
-            let judged = cli_then(read_request(), |bytes| {
+            let judged = cli_then(read_request(std::io::stdin().lock()), |bytes| {
                 protocol_request(
                     initial,
                     || {
@@ -890,7 +945,7 @@ fn run(args: &[String]) -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary dac0e46db7f19578200ee854de05f0c3560ebf3012369208a212817479c90b94 Bind OS arguments, metadata and diagnostics pipes to dispatch_cli, report_business and finish_session.
+// verus-boundary 685bd0dbdf6ab426b2e3b5d8f1c05515211adef6cfa4f17b17d7a7f17c13a9a6 Bind OS arguments, metadata and diagnostics pipes to dispatch_cli, report_business and finish_session.
 fn protocol_cli() -> Result<u8, String> {
     use serde_json::{Value, json};
     use std::{
@@ -926,6 +981,7 @@ fn protocol_cli() -> Result<u8, String> {
         |args| {
             let operation = argv.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
             let mut child = Command::new("chrono-diagnostics")
+                .env_remove(chrono_bulk::ENV)
                 .arg("cli-events-v1")
                 .arg(&root)
                 .args(["chrono-judge-registration", operation])
@@ -984,18 +1040,24 @@ fn protocol_cli() -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-struct ReplyBuffer(Vec<u8>);
+struct ReplyBuffer {
+    bytes: Vec<u8>,
+    limit: u64,
+    label: &'static str,
+}
 
 #[cfg(not(verus_keep_ghost))]
 impl Write for ReplyBuffer {
-    // verus-boundary 1edb8a74101e70174375f4ea87d1f14dfaa9c1197943ee5a13529f1b908cfa2b Pass each plain JSON chunk to the bounded buffer and map a rejected append to an I/O error.
+    // verus-boundary 657857faa5e3ba3fba2f53e2e5808c41382e8a4978550ff527eb2a748dcda500 Pass each plain JSON chunk to the bounded buffer and map a rejected append to an I/O error.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        append_reply(&mut self.0, bytes).map_err(std::io::Error::other)
+        append_reply(&mut self.bytes, bytes, self.limit).map_err(|limit| {
+            std::io::Error::other(format!("{} reply exceeds {limit} bytes", self.label))
+        })
     }
 
-    // verus-boundary 7bd5a6043b7144d870ca79bf1b30f485ed409ac85e8a753c3dbfeb048415a034 Forward the in-memory writer's flush result.
+    // verus-boundary 1bd2e63291413aeda08e2410f484132245ec88733773942981a095fb49cc00de Forward the in-memory writer's flush result.
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+        self.bytes.flush()
     }
 }
 
@@ -1024,14 +1086,18 @@ pub(crate) fn write_file_reply(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 69c335c9700dd401b7287fe1b006265d95de201bf9c42fce2491c9827f1253d2 Serialize plain JSON once and bind deliver_reply to stdout or exclusive creation at the selected path.
+// verus-boundary 24e5c426a13cec00182e009ecc853e298c176fd4562c5dab70e81dd5623133f5 Serialize plain JSON once and bind deliver_reply to stdout or exclusive creation at the selected path.
 fn write_ci_reply(value: serde_json::Value, path: Vec<u8>, out: impl Write) -> Result<u8, String> {
     use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
-    let mut buffer = ReplyBuffer(Vec::new());
+    let mut buffer = ReplyBuffer {
+        bytes: Vec::new(),
+        limit: CI_REPLY_BYTES,
+        label: "CI",
+    };
     chrono_judge_registration::impact_views::write_reply(&mut buffer, &value, false)?;
     drop(value);
     deliver_reply(
-        buffer.0,
+        buffer.bytes,
         out,
         |bytes, mut out| {
             out.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -1076,104 +1142,212 @@ pub(crate) fn write_query_reply(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 77ad9ea934421f77d18bb00af4fa3bd8289b3f913893d7f8fb5623d8f8ccad54 Bind dispatch_entry, dispatch_query and dispatch_input_view to the native handlers, OS streams, JSON codecs and exit type.
-fn main() -> std::process::ExitCode {
+// verus-boundary 73ae84f8a50fc787812f0b192f3ea24f47d0295a4b27304e1f786f17c70eebce Bind dispatch_query to the product decoders, native Git root lookup and JSON result constructors.
+fn evaluate_query(query: &Query, input: impl Read) -> Result<serde_json::Value, String> {
+    use chrono_judge_registration as reg;
+    let cwd = || std::env::current_dir().map_err(|e| e.to_string());
+    dispatch_query(
+        query,
+        input,
+        |input| reg::worktree::query(input),
+        |input| reg::inputs::capture_plan(input),
+        |input| {
+            cli_then(cwd(), |root| {
+                reg::inputs::baseline_capture_plan_at(input, &root)
+            })
+        },
+        |input| reg::inputs::input_profile(input),
+        |input| reg::snapshot_queries::composition(input),
+        |input| reg::project_views::views(input),
+        |input| cli_then(cwd(), |root| reg::project_views::evidence(&root, input)),
+        |input| cli_then(cwd(), |root| reg::project_views::native_unit(&root, input)),
+        |input| reg::project_views::check_projects(input),
+        |input| reg::check_documents(input).map(serde_json::Value::String),
+        |input| reg::filemap_view(input),
+        |input| reg::filemap_tree_view(input),
+        |input| reg::criterion_bindings(input),
+        |input| cli_then(cwd(), |root| reg::ci_transition::query(&root, input)),
+        |input| reg::route_views::views(input),
+        |input| reg::route_views::effective_inputs(input),
+        |input| reg::execution::plan_declarations(input),
+        |input| reg::query_configuration_edges(input),
+        |input| reg::execution::scoped_execution(input),
+        |input| reg::execution::scheduling_tests(input).map(|tests| serde_json::json!(tests)),
+        |input| reg::execution::scoped_startup(input),
+        |input| cli_then(cwd(), |root| reg::test_retirements::query(&root, input)),
+        |input| cli_then(cwd(), |root| reg::impact_views::query(&root, input)),
+        |input| cli_then(cwd(), |root| reg::workflow_views::query(&root, input)),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary e271ae40f0bda31ee18143bad0a7a00b02b3fecdf1fae3e1e93f7971a9813567 Bind dispatch_input_view to the bounded project and request decoders and the JSON output writer.
+pub(crate) fn write_view(view: InputView, bytes: &[u8], out: &mut dyn Write) -> Result<(), String> {
     use chrono_judge_registration as reg;
     use reg::execution::ExecutionView;
+    dispatch_input_view(
+        view,
+        out,
+        |writer| ExecutionView::Methods.write(bytes, writer),
+        |writer| ExecutionView::TestOwners.write(bytes, writer),
+        |writer| ExecutionView::TestBindings.write(bytes, writer),
+        |writer| ExecutionView::ScopedTestBindings.write(bytes, writer),
+        |writer| {
+            cli_then(reg::wire::decode(bytes), |request| {
+                serde_json::to_writer(writer, &reg::filemap_views(&request))
+                    .map_err(|e| e.to_string())
+            })
+        },
+        |writer| {
+            cli_then(reg::wire::decode(bytes), |request| {
+                serde_json::to_writer(writer, &reg::classification_views(&request))
+                    .map_err(|e| e.to_string())
+            })
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary b09c50a888a480108f0c6bdda56581fb2f86607d9ca4fa5b696f0ed0f86dab07 Connect Receiver read and write to the bounded serializer. cli_then forwards the first error before any response is published.
+pub(crate) fn bulk_reply(
+    receiver: Receiver,
+    input: impl Read,
+    out: impl Write,
+    encode: impl FnOnce(&[u8], &mut dyn Write) -> Result<(), String>,
+) -> Result<u8, String> {
+    let mut buffer = ReplyBuffer {
+        bytes: Vec::new(),
+        limit: receiver.response_limit(),
+        label: "registration",
+    };
+    let encoded = cli_then(receiver.read(input), |bytes| encode(&bytes, &mut buffer));
+    cli_then(encoded, |()| receiver.write(out, &buffer.bytes).map(|()| 0))
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 14665d6fa5a5803db10add951d234c9a07c259334c2598b502412e060eccfd93 Bind select_transport to legacy output switches and plain JSON encoding through the verified exchange.
+pub(crate) fn serve_query(
+    query: &Query,
+    operation: Option<&str>,
+    receiver: Result<Option<Receiver>, String>,
+    input: impl Read,
+    out: impl Write,
+    read: impl Fn(&'static str) -> Option<Vec<u8>>,
+) -> Result<u8, String> {
+    select_transport(
+        receiver,
+        (input, out),
+        |(input, out)| write_query_reply(query, operation, evaluate_query(query, input), read, out),
+        |receiver, (input, out)| {
+            bulk_reply(receiver, input, out, |bytes, buffer| {
+                cli_then(evaluate_query(query, bytes), |value| {
+                    chrono_judge_registration::impact_views::write_reply(buffer, &value, false)
+                })
+            })
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 33809a47730d49c1c79d84d017701ebe5f830a47fdacb4ae88cda277d94b053c Bind select_transport to read_request, native flush and exchange I/O for bounded input views.
+pub(crate) fn serve_bounded(
+    receiver: Result<Option<Receiver>, String>,
+    input: impl Read,
+    out: impl Write,
+    encode: impl FnOnce(&[u8], &mut dyn Write) -> Result<(), String>,
+) -> Result<u8, String> {
+    select_transport(
+        receiver,
+        (input, out, encode),
+        |(input, mut out, encode)| {
+            let wrote = cli_then(read_request(input), |bytes| encode(&bytes, &mut out));
+            cli_then(wrote, |()| {
+                out.flush().map(|()| 0).map_err(|e| e.to_string())
+            })
+        },
+        |receiver, (input, out, encode)| bulk_reply(receiver, input, out, encode),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 63a3c70d4ff1cb2525dcbcadc7cf04ad9cfc6b723a53e5d353443d1c5119c97d Read the OS offer and extract its operation for classification_limit before full Receiver validation.
+pub(crate) fn classification_receiver(
+    offer: Option<std::ffi::OsString>,
+) -> Result<Option<Receiver>, String> {
+    offer
+        .map(|raw| {
+            let text = raw.to_str().ok_or("non-UTF8 bulk offer")?;
+            #[derive(serde::Deserialize)]
+            struct Binding {
+                operation: String,
+            }
+            let binding: Binding = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            let limit = classification_limit(&binding.operation)?;
+            Receiver::parse(&binding.operation, text, limit, VIEW_BYTES)
+        })
+        .transpose()
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary b9ed78fbdfd1312400d8b2b555bca9508f9fa0717109c9fac7b651eee60cd88f Bind dispatch_entry to CLI arguments, per-operation offers, native handlers, streams and cli_exit.
+fn main() -> std::process::ExitCode {
+    use chrono_judge_registration as reg;
     let mut args = std::env::args_os().skip(1);
     let operation = args.next();
     let argument = args.next();
     let operation = operation.as_deref().and_then(std::ffi::OsStr::to_str);
     let selected = classification_selector(operation, argument.as_ref(), args.len());
+    let offer =
+        |request, response| Receiver::from_env(operation.unwrap_or_default(), request, response);
+    let bounded = || offer(reg::PROJECTS_INPUT_LIMIT as u64, VIEW_BYTES);
     let result = dispatch_entry(
         selected,
         operation,
         argument.is_some(),
         |selected| {
             cli_then(selected.map_err(String::from), |selector| {
-                let request = cli_then(read_request(), |bytes| reg::wire::decode(&bytes));
-                cli_then(request, |request| {
-                    let output =
-                        reg::classification_inputs::query(&request, std::path::Path::new(selector));
-                    let mut out = std::io::stdout().lock();
-                    let wrote = serde_json::to_writer(&mut out, &output).map_err(|e| e.to_string());
-                    cli_then(wrote, |()| {
-                        out.flush().map(|()| 0).map_err(|e| e.to_string())
-                    })
-                })
+                let receiver = classification_receiver(std::env::var_os(chrono_bulk::ENV));
+                let negotiated = negotiated(&receiver);
+                serve_bounded(
+                    receiver,
+                    std::io::stdin().lock(),
+                    std::io::stdout().lock(),
+                    |bytes, out| {
+                        cli_then(reg::wire::decode(bytes), |request| {
+                            let output = reg::classification_inputs::query_transport(
+                                &request,
+                                std::path::Path::new(selector),
+                                negotiated,
+                            );
+                            serde_json::to_writer(out, &output).map_err(|e| e.to_string())
+                        })
+                    },
+                )
             })
         },
         |query| {
-            let cwd = || std::env::current_dir().map_err(|e| e.to_string());
-            let result = dispatch_query(
-                &query,
-                std::io::stdin().lock(),
-                |input| reg::worktree::query(input),
-                |input| reg::inputs::capture_plan(input),
-                |input| {
-                    cli_then(cwd(), |root| {
-                        reg::inputs::baseline_capture_plan_at(input, &root)
-                    })
-                },
-                |input| reg::inputs::input_profile(input),
-                |input| reg::snapshot_queries::composition(input),
-                |input| reg::project_views::views(input),
-                |input| cli_then(cwd(), |root| reg::project_views::evidence(&root, input)),
-                |input| cli_then(cwd(), |root| reg::project_views::native_unit(&root, input)),
-                |input| reg::project_views::check_projects(input),
-                |input| reg::check_documents(input).map(serde_json::Value::String),
-                |input| reg::filemap_view(input),
-                |input| reg::filemap_tree_view(input),
-                |input| reg::criterion_bindings(input),
-                |input| cli_then(cwd(), |root| reg::ci_transition::query(&root, input)),
-                |input| reg::route_views::views(input),
-                |input| reg::route_views::effective_inputs(input),
-                |input| reg::execution::plan_declarations(input),
-                |input| reg::query_configuration_edges(input),
-                |input| reg::execution::scoped_execution(input),
-                |input| {
-                    reg::execution::scheduling_tests(input).map(|tests| serde_json::json!(tests))
-                },
-                |input| reg::execution::scoped_startup(input),
-                |input| cli_then(cwd(), |root| reg::test_retirements::query(&root, input)),
-                |input| cli_then(cwd(), |root| reg::impact_views::query(&root, input)),
-                |input| cli_then(cwd(), |root| reg::workflow_views::query(&root, input)),
-            );
-            write_query_reply(
+            serve_query(
                 &query,
                 operation,
-                result,
-                |key| std::env::var_os(key).map(std::ffi::OsString::into_encoded_bytes),
+                offer(
+                    VIEW_BYTES,
+                    response_bytes(
+                        &query,
+                        std::env::var_os("CHRONO_CI_COLLECTION_FILE").is_some(),
+                    ),
+                ),
+                std::io::stdin().lock(),
                 std::io::stdout().lock(),
+                |key| std::env::var_os(key).map(std::ffi::OsString::into_encoded_bytes),
             )
         },
         |view| {
-            cli_then(read_request(), |bytes| {
-                let mut out = std::io::stdout().lock();
-                let wrote = dispatch_input_view(
-                    view,
-                    &mut out,
-                    |writer| ExecutionView::Methods.write(&bytes, writer),
-                    |writer| ExecutionView::TestOwners.write(&bytes, writer),
-                    |writer| ExecutionView::TestBindings.write(&bytes, writer),
-                    |writer| ExecutionView::ScopedTestBindings.write(&bytes, writer),
-                    |writer| {
-                        cli_then(reg::wire::decode(&bytes), |request| {
-                            serde_json::to_writer(writer, &reg::filemap_views(&request))
-                                .map_err(|e| e.to_string())
-                        })
-                    },
-                    |writer| {
-                        cli_then(reg::wire::decode(&bytes), |request| {
-                            serde_json::to_writer(writer, &reg::classification_views(&request))
-                                .map_err(|e| e.to_string())
-                        })
-                    },
-                );
-                cli_then(wrote, |()| {
-                    out.flush().map(|()| 0).map_err(|e| e.to_string())
-                })
-            })
+            serve_bounded(
+                bounded(),
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+                |bytes, out| write_view(view, bytes, out),
+            )
         },
         protocol_cli,
     );

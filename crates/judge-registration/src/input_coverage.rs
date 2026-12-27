@@ -483,7 +483,7 @@ pub(crate) fn validate(registrations: &Registrations, response: &mut Response) {
 /// Source the obligations from both installed, identity-checked selectors. Unknown
 /// nested operations stay an obligation of their enclosing registered test.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1e0177bdedcca40b75aba8f70e321e8322db9fba09867b8db8b918a9ae278bb5 Resolve bound programs, decode fixed endpoint documents and exchange JSON via run_selectors, first_error and selector_documents.
+// verus-boundary 4bc1307749451cf5c19dd6428bc10dea52fd6e83ce1be1f9e2f167426c4f4067 Resolve bound programs, decode fixed endpoint documents and exchange JSON via run_selectors, first_error and selector_documents.
 pub(crate) fn selection(
     req: &crate::wire::Request,
     previous: &Registrations,
@@ -508,10 +508,11 @@ pub(crate) fn selection(
     };
     run_selectors(
         || {
-            crate::runner_session::query::<Impact>(
+            crate::runner_session::view::<Impact>(
                 &program("filemap")?,
                 "endpoint-tests",
                 Some(root),
+                &candidate.config()["protocol"],
                 &serde_json::json!({"config":req.config_path,"base":req.base.commit,"candidate":req.candidate.commit}),
             )
         },
@@ -530,10 +531,11 @@ pub(crate) fn selection(
             )
         },
         |impact, (base_docs, candidate_docs)| {
-            let selected = crate::runner_session::query(
+            let selected = crate::runner_session::view(
                 &program("routes")?,
                 "global-selection",
                 Some(root),
+                &candidate.config()["protocol"],
                 &serde_json::json!({"config":req.config_path,
                     "base":base_docs, "candidate":candidate_docs,
                     "tests":impact.tests,"retired_tests":impact.retired_tests}),

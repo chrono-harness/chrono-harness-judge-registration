@@ -89,6 +89,9 @@ pub const PROJECTS_INPUT_LIMIT: usize = 64 * 1024 * 1024;
 use vstd::prelude::*;
 
 verus! {
+/// Maximum negotiated bytes for query views that can contain both fixed endpoints.
+pub const VIEW_BYTES: u64 = 268_435_456;
+
 pub(crate) fn publication_status(passed: bool, previous: Option<&str>) -> (out: Option<&'static str>)
     ensures out == if !passed { None } else if facts::same_text(previous, "proposed") {
         Some("none")
@@ -2013,7 +2016,7 @@ fn evaluate(
     )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5b20787af69c6a5003d9d1f360068cd806da9cb9b4808c8e6a9340b9cda95917 Supply native registry, tool and snapshot observations and route evidence calls through unit_readiness, needs_closure and selection_obligations.
+// verus-boundary 368194997acda40cc10d2f982d22ba9fb6e8ae8766061dcb04d2a7dde419e22b Supply native registry, tool and snapshot observations and route evidence calls through unit_readiness, needs_closure and selection_obligations.
 fn readiness(
     req: &Request,
     old: &Registrations,
@@ -2030,10 +2033,11 @@ fn readiness(
         || crate::collection::execution_units(n.config()),
         |block| {
             let plans = execution::plans(n.filemap())?;
-            crate::runner_session::query::<()>(
+            crate::runner_session::view::<()>(
                 "chrono-judge-routes",
                 "check-unit-assignments-v1",
                 None,
+                &n.config()["protocol"],
                 &value!({"execution_units":block,"plans":plans}),
             )
         },

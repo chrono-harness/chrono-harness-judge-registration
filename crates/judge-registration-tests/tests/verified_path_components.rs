@@ -520,6 +520,30 @@ fn dispatch_and_delta_keep_endpoint_asymmetry() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn negotiated_queries_preserve_local_limits_and_failed_preparation() {
+    use registration::entry::{classification_limit, response_bytes, Query};
+    use registration::runner_session::{optional_exchange, finish_exchange};
+    let ci = response_bytes(&Query::CiTransition, false);
+    let collect = response_bytes(&Query::ImpactViews, true);
+    let view = response_bytes(&Query::ImpactViews, false);
+    assert(ci == 134217728 && collect == 134217728 && view == 268435456);
+    let forward = classification_limit("prepare-command-v1");
+    let direct = classification_limit("classification-inputs-v1");
+    assert(forward == Ok::<u64, &str>(268435456));
+    assert(direct == Ok::<u64, &str>(67108864));
+    let unused = || -> (r: Result<u8, String>) requires false, { Ok(0) };
+    let failed = || -> (r: Result<u8, String>) ensures r matches Err(e) && e@ == "refused"@,
+        { Err("refused".to_string()) };
+    let closed = optional_exchange(false, unused);
+    let rejected = optional_exchange(true, failed);
+    assert(closed == Ok::<Option<u8>, String>(None));
+    assert(rejected matches Err(e) && e@ == "refused"@);
+    let skip = |_:u8, _:Vec<u8>| -> (r: Result<Vec<u8>, String>) requires false, { Ok(Vec::new()) };
+    let original = finish_exchange(None, vec![2u8, 5u8], skip);
+    assert(original matches Ok(v) && v@ == seq![2u8, 5u8]);
+}
+
+#[cfg(verus_keep_ghost)]
 fn command_replies_preserve_limits_and_failures() {
     use registration::entry::{bounded_request, diagnostic_exit, contract_exit};
     let bytes = vec![1u8, 2u8];

@@ -665,6 +665,419 @@ fn query_transport_selects_by_encoded_bytes_and_never_overwrites_a_file() {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+fn transfer(
+    name: &str,
+    request: &[u8],
+    pipe_in: u64,
+    pipe_out: u64,
+    max_response: u64,
+) -> (chrono_bulk::Exchange, chrono_bulk::Receiver) {
+    use chrono_bulk::{ENV, Exchange, Receiver};
+    let cap = chrono_judge_registration::VIEW_BYTES;
+    let exchange = Exchange::new(name, request, pipe_in, pipe_out, cap, max_response).unwrap();
+    let mut env = BTreeMap::new();
+    exchange.configure(&mut env);
+    let cli::Route::Query(query) = cli::route(Some(name), false) else {
+        panic!("not a view")
+    };
+    let receiver =
+        Receiver::parse(name, &env[ENV], cap, cli::response_bytes(&query, false)).unwrap();
+    (exchange, receiver)
+}
+
+#[test]
+fn negotiated_view_keeps_forty_mib_within_a_thirty_two_mib_pipe() {
+    const MIB: usize = 1 << 20;
+    let mut stdout = Vec::new();
+    let name = "ci-transition-v1";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reply.json");
+    let read = |_: &'static str| Some(path.as_os_str().as_encoded_bytes().to_vec());
+    let value = Value::String("a".repeat(40 * MIB - 2));
+    // The original offer contains no stdout budget. It must keep its old behavior.
+    assert_eq!(send_reply(name, &value, read, &mut stdout), Ok(0));
+    let expected = stdout;
+    assert_eq!(expected.len(), 40 * MIB);
+    assert!(!path.exists());
+
+    let request = b"{}";
+    let mut stdout = Vec::new();
+    let (exchange, receiver) = transfer(name, request, 1024, 32 << 20, 64 << 20);
+    let started = std::time::Instant::now();
+    let result = cli::bulk_reply(
+        receiver,
+        exchange.input(request),
+        &mut stdout,
+        |input, out| {
+            assert_eq!(input, request);
+            impact_views::write_reply(out, &value, false)
+        },
+    );
+    assert_eq!(result, Ok(0));
+    assert!(stdout.len() <= 32 * MIB, "{} bytes on stdout", stdout.len());
+    let wire_len = stdout.len();
+    assert_eq!(exchange.finish(stdout).unwrap(), expected);
+    eprintln!(
+        "40 MiB JSON, 32 MiB pipe, stdout {wire_len} bytes, encode through verification {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn negotiated_query_keeps_both_endpoints_for_each_request_and_response_combination() {
+    let mut after = values();
+    let before = after.clone();
+    script_pair(&mut after, "t");
+    let base = "1".repeat(40);
+    let candidate = "2".repeat(40);
+    let schedule = json!({"base":base,"candidate":candidate,"config":CONFIG,
+        "mode":"full-schedule","retired":[],"documents":[before,after]});
+    let views = json!({"operation":{"mode":"endpoints","base":base,"candidate":candidate,"config":CONFIG},
+        "originals":[originals(&before),originals(&after)]});
+    for (name, message) in [("ci-transition-v1", schedule), ("impact-views-v1", views)] {
+        let request = serde_json::to_vec(&message).unwrap();
+        let cli::Route::Query(query) = cli::route(Some(name), false) else {
+            panic!()
+        };
+        let mut expected = Vec::new();
+        assert_eq!(
+            cli::serve_query(
+                &query,
+                Some(name),
+                Ok(None),
+                &request[..],
+                &mut expected,
+                |_| None
+            ),
+            Ok(0)
+        );
+        let received: Value = serde_json::from_slice(&expected).unwrap();
+        match name {
+            "ci-transition-v1" => {
+                assert_eq!(
+                    received["result"]["Ok"]["test_operations"]["test:t"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    2
+                );
+                assert_eq!(received["previous"], base);
+                assert_eq!(received["candidate"], candidate);
+            }
+            _ => assert_eq!(received["commits"], json!([base, candidate])),
+        }
+        for pipe_in in [1024, 1 << 20] {
+            for pipe_out in [1024, 1 << 20] {
+                let (exchange, receiver) = transfer(name, &request, pipe_in, pipe_out, 1 << 20);
+                let wire = exchange.input(&request);
+                assert_eq!(wire == request, pipe_in > 1024);
+                let mut stdout = Vec::new();
+                assert_eq!(
+                    cli::serve_query(
+                        &query,
+                        Some(name),
+                        Ok(Some(receiver)),
+                        wire,
+                        &mut stdout,
+                        |_| panic!("bulk response consulted legacy output flags")
+                    ),
+                    Ok(0)
+                );
+                assert_eq!(stdout == expected, pipe_out > 1024);
+                assert!(stdout.len() <= pipe_out as usize);
+                assert_eq!(exchange.finish(stdout).unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn negotiated_impact_views_preserve_originals_beyond_the_pipe_limit() {
+    use chrono_registration_fixture::file;
+    let mut docs = values();
+    let component = "abcdef0123456789".repeat(12);
+    let suffix: String = (0..19).map(|n| format!("/{n}-{component}")).collect();
+    let files = docs.get_mut(FM).unwrap()["files"].as_array_mut().unwrap();
+    files.extend((0..8809).map(|n| file(&format!("docs/{n}{suffix}"), json!([]))));
+    let count = files.len();
+    let documents = originals(&docs);
+    let mut request = Vec::new();
+    let base = "1".repeat(40);
+    let candidate = "2".repeat(40);
+    serde_json::to_writer(
+        &mut request,
+        &json!({
+            "operation":{"mode":"endpoints","base":base,"candidate":candidate,"config":CONFIG},
+            "originals":[documents,documents]
+        }),
+    )
+    .unwrap();
+    drop(documents);
+    drop(docs);
+    let cut = 1 << 26;
+    assert!(request.len() as u64 > cut);
+    let name = "impact-views-v1";
+    let started = std::time::Instant::now();
+    let (exchange, receiver) = transfer(
+        name,
+        &request,
+        cut,
+        cut,
+        chrono_judge_registration::VIEW_BYTES,
+    );
+    let wire = exchange.input(&request);
+    assert_eq!(wire.len() as u64, chrono_bulk::FRAME);
+    let mut stdout = Vec::new();
+    assert_eq!(
+        cli::serve_query(
+            &cli::Query::ImpactViews,
+            Some(name),
+            Ok(Some(receiver)),
+            wire,
+            &mut stdout,
+            |_| panic!("unexpected legacy option")
+        ),
+        Ok(0)
+    );
+    assert_eq!(stdout.len() as u64, chrono_bulk::FRAME);
+    let bytes = exchange.finish(stdout).unwrap();
+    eprintln!(
+        "{count} files per endpoint, {} bytes in, {} bytes out, 80-byte pipes, request setup through verification {:?}",
+        request.len(),
+        bytes.len(),
+        started.elapsed()
+    );
+    assert!(bytes.len() as u64 > cut);
+    drop(request);
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["commits"], json!([base, candidate]));
+    for endpoint in ["base", "candidate"] {
+        let rows = reply[endpoint]["filemap"]["files"].as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        for (n, row) in rows[12..].iter().enumerate() {
+            assert_eq!(row["path"], format!("docs/{n}{suffix}"));
+        }
+    }
+}
+
+#[test]
+fn negotiated_execution_methods_keep_project_limits_and_original_method_rows() {
+    use chrono_bulk::{ENV, Exchange, Receiver};
+    use chrono_judge_registration::{PROJECTS_INPUT_LIMIT, VIEW_BYTES};
+    let docs = values();
+    let name = "execution-methods";
+    let bytes = serde_json::to_vec(&docs[chrono_registration_fixture::PROJECTS]).unwrap();
+    let mut plain = Vec::new();
+    let encode = |input: &[u8], output: &mut dyn std::io::Write| {
+        cli::write_view(cli::InputView::ExecutionMethods, input, output)
+    };
+    assert_eq!(
+        cli::serve_bounded(Ok(None), &bytes[..], &mut plain, encode),
+        Ok(0)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&plain).unwrap()["execute.p"][0]["owner"],
+        "project:p"
+    );
+    let exchange = Exchange::new(name, &bytes, 80, 80, VIEW_BYTES, VIEW_BYTES).unwrap();
+    let mut env = BTreeMap::new();
+    exchange.configure(&mut env);
+    let receiver =
+        Receiver::parse(name, &env[ENV], PROJECTS_INPUT_LIMIT as u64, VIEW_BYTES).unwrap();
+    let mut stdout = Vec::new();
+    assert_eq!(
+        cli::serve_bounded(
+            Ok(Some(receiver)),
+            exchange.input(&bytes),
+            &mut stdout,
+            encode
+        ),
+        Ok(0)
+    );
+    assert_eq!(stdout.len(), 80);
+    let mut offer: Value = serde_json::from_str(&env[ENV]).unwrap();
+    offer["request_bytes"] = json!(PROJECTS_INPUT_LIMIT + 1);
+    assert!(
+        Receiver::parse(
+            name,
+            &offer.to_string(),
+            PROJECTS_INPUT_LIMIT as u64,
+            VIEW_BYTES
+        )
+        .is_err()
+    );
+    assert_eq!(exchange.finish(stdout).unwrap(), plain);
+    assert_eq!(
+        cli::response_bytes(&cli::Query::CiTransition, false),
+        1 << 27
+    );
+    assert_eq!(cli::response_bytes(&cli::Query::ImpactViews, true), 1 << 27);
+    assert_eq!(
+        cli::response_bytes(&cli::Query::ImpactViews, false),
+        1 << 28
+    );
+}
+
+#[test]
+fn classification_admits_only_direct_and_forwarded_preparation_offers() {
+    use chrono_bulk::{ENV, Exchange, MAX_BYTES};
+    assert!(cli::classification_receiver(None).unwrap().is_none());
+    for operation in [
+        "prepare-command-v1",
+        "classification-inputs-v1",
+        "plan-classification-v1",
+    ] {
+        let request = vec![b' '; 250];
+        let exchange = Exchange::new(operation, &request, 80, 80, MAX_BYTES, MAX_BYTES).unwrap();
+        let mut env = BTreeMap::new();
+        exchange.configure(&mut env);
+        let receiver = cli::classification_receiver(Some(env[ENV].clone().into()));
+        if operation == "plan-classification-v1" {
+            assert!(receiver.is_err());
+        } else {
+            let receiver = receiver.unwrap().unwrap();
+            assert_eq!(receiver.read(exchange.input(&request)).unwrap(), request);
+            let mut stdout = Vec::new();
+            receiver.write(&mut stdout, &request).unwrap();
+            assert_eq!(exchange.finish(stdout).unwrap(), request);
+        }
+    }
+    assert_eq!(
+        cli::classification_limit("prepare-command-v1"),
+        Ok(256 << 20)
+    );
+    assert_eq!(
+        cli::classification_limit("classification-inputs-v1"),
+        Ok(64 << 20)
+    );
+}
+
+#[test]
+fn negotiated_response_preserves_large_filemap_bytes_and_exact_json_limits() {
+    const CUT: usize = 1 << 26;
+    for n in [CUT - 1, CUT, CUT + 1, 173_874_091] {
+        let name = "impact-views-v1";
+        let request = b"{}";
+        let mut stdout = Vec::new();
+        let (exchange, receiver) = transfer(name, request, CUT as u64, CUT as u64, n as u64);
+        let started = std::time::Instant::now();
+        let result = cli::bulk_reply(receiver, exchange.input(request), &mut stdout, |_, out| {
+            let mut text = "x".repeat(n - 6);
+            text.push_str("Δ\n");
+            impact_views::write_reply(out, &Value::String(text), false)
+        });
+        assert_eq!(result, Ok(0));
+        assert_eq!(stdout.len() == n, n < CUT);
+        let wire = stdout.len();
+        let reply = exchange.finish(stdout).unwrap();
+        eprintln!(
+            "impact reply {n} bytes, stdout {wire}, encode through verification {:?}",
+            started.elapsed()
+        );
+        assert_eq!(reply.len(), n);
+        assert_eq!(reply[0], b'"');
+        assert!(reply[1..n - 5].iter().all(|&c| c == b'x'));
+        assert_eq!(&reply[n - 5..], "Δ\\n\"".as_bytes());
+    }
+}
+
+#[test]
+fn bad_offer_or_damaged_request_never_reaches_the_business_handler() {
+    let name = "impact-views-v1";
+    let original = vec![b' '; 8192];
+    for damage in [
+        "invalid offer",
+        "altered receipt",
+        "missing file",
+        "double input",
+    ] {
+        let (exchange, receiver) = transfer(name, &original, 1024, 1024, 1 << 20);
+        let mut wire = exchange.input(&original).to_vec();
+        let mut live = Some(exchange);
+        let offer = match damage {
+            "invalid offer" => Err("wrong operation".to_owned()),
+            _ => {
+                match damage {
+                    "altered receipt" => {
+                        wire.pop().unwrap();
+                    }
+                    "missing file" => drop(live.take()),
+                    _ => wire.extend_from_slice(b"{}"),
+                }
+                Ok(Some(receiver))
+            }
+        };
+        let mut stdout = Vec::new();
+        let result = cli::serve_bounded(offer, &wire[..], &mut stdout, |_, _| {
+            panic!("corrupt request accepted")
+        });
+        assert!(result.is_err(), "{damage}");
+        assert!(stdout.is_empty());
+    }
+    let mut stdout = Vec::new();
+    let (exchange, receiver) = transfer(name, &original, 1024, 1024, 1 << 20);
+    let result = cli::bulk_reply(
+        receiver,
+        exchange.input(&original),
+        &mut stdout,
+        |bytes, out| {
+            assert_eq!(bytes, original);
+            out.write_all(b"{}").map_err(|e| e.to_string())
+        },
+    );
+    assert_eq!(result, Ok(0));
+    assert_eq!(exchange.finish(stdout).unwrap(), b"{}");
+}
+
+#[test]
+fn negotiated_failure_has_no_success_receipt_or_fallback() {
+    let name = "ci-transition-v1";
+    struct NoFlush;
+    impl std::io::Write for NoFlush {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("flush failed"))
+        }
+    }
+    for error in ["decoder", "overflow", "flush"] {
+        let request = b"{}";
+        let (exchange, receiver) = transfer(name, request, 1024, 1024, 4096);
+        let mut stdout = Vec::new();
+        let mut calls = 0;
+        let mut sink = NoFlush;
+        let out: &mut dyn std::io::Write = if error == "flush" {
+            &mut sink
+        } else {
+            &mut stdout
+        };
+        let result = cli::bulk_reply(receiver, exchange.input(request), out, |_, writer| {
+            calls += 1;
+            match error {
+                "decoder" => Err("business decode error".to_owned()),
+                "overflow" => {
+                    impact_views::write_reply(writer, &Value::String("x".repeat(4095)), false)
+                }
+                _ => impact_views::write_reply(writer, &Value::String("x".repeat(4094)), false),
+            }
+        });
+        assert_eq!(calls, 1);
+        assert!(stdout.is_empty());
+        assert!(result.is_err());
+        if error == "decoder" {
+            assert_eq!(result, Err("business decode error".into()));
+        }
+        if error == "flush" {
+            assert_eq!(result, Err("flush failed".into()));
+        }
+        if error == "overflow" {
+            assert!(result.unwrap_err().contains("4096"));
+        }
+    }
+}
+
 #[test]
 fn scoped_scheduling_selects_both_ends_of_changed_claims_and_preserves_unrelated_tests() {
     let old = json!({"scheduling":{"max_running":2,"resources":["lock"],"claims":{
