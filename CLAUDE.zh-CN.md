@@ -17,7 +17,7 @@ mise run harness-setup
 
 ## 基础指令
 
-本仓的[规则选择](.chrono-harness/rules.json)为 `{"mode":"all"}`，采用当前和以后新增的全部规则。可按规则 ID 对照[规则中文原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json)与[英文指南](CLAUDE.md)中的生成块。
+本仓的[规则选择](.chrono-harness/rules.json)为 `{"mode":"all"}`，采用当前和以后新增的全部规则。可按规则 ID 对照[规则中文原文](https://github.com/chrono-harness/chrono-harness-instructions/blob/10b40e850e5d03cd2de01e202207dc07edcaee6a/rules.json)与[英文指南](CLAUDE.md)中的生成块。
 
 要排除部分规则，在 `all` 模式设置 `exclude`。要只选部分规则，使用 `only` 模式并填写 `include`。使用 `{"mode":"off"}` 可关闭继承。
 
