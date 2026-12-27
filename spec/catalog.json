@@ -184,6 +184,7 @@
       "id": "judge-registration/fixed-endpoint-registration",
       "title": "Deliver registration views for fixed endpoints",
       "behavior": "Registration interprets fixed snapshots, current schemas, input readiness, affected references and declared historical conversions to supply other judges with traceable registration views.",
+      "details": "Negotiated bulk registration queries carry each direction in the pipe below 64 MiB if it fits the actual pipe budget. Otherwise bind a private file to this invocation and direction, and verify the receipt before using the original JSON. Preserve independent input and response limits, original execution failures and both endpoint identities.",
       "acceptance": [
         "Readers agree on base, candidate and snapshot bindings for the same request. Paths, languages and directory names alone cannot determine dependencies.",
         "Filemap can select typed edges and tests from the view, routes receives unique methods, and projects receives pairing and execution obligations. Stop using results if sources drift.",

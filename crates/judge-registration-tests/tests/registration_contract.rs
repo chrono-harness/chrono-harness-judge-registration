@@ -7005,6 +7005,33 @@ fn classification_preparation_consumes_each_endpoint_and_starts_only_admitted_se
         "binding":{"base":host.base,"candidate":host.candidate,"candidate_tree":req["candidate"]["tree"],
         "registry_digest":req["registries"]["digest"],"context_digest":req["context"]["sha256"]}})
     );
+    use chrono_judge_registration::classification_inputs::query_transport;
+    let mut large = plan.clone();
+    large["context"]["detail"] = json!("Ω".repeat(1024));
+    fs::write(
+        state.join("selector-plan.json"),
+        serde_json::to_vec(&large).unwrap(),
+    )
+    .unwrap();
+    let negotiated = query_transport(&request, &selector, true);
+    assert_eq!(
+        negotiated["result"]["Ok"]["context"], large["context"],
+        "{negotiated}"
+    );
+    assert_eq!(negotiated["outputs"], reply["outputs"]);
+    let mut recorded: Value = serde_json::from_slice(&fs::read(&observed).unwrap()).unwrap();
+    let offer = recorded["header"]["env"]
+        .as_object_mut()
+        .unwrap()
+        .remove(chrono_bulk::ENV)
+        .unwrap();
+    let offer: Value = serde_json::from_str(offer.as_str().unwrap()).unwrap();
+    assert_eq!(offer["operation"], "plan-classification-v1");
+    assert_eq!(offer["pipe_request"], 455);
+    assert_eq!(offer["pipe_response"], 455);
+    assert!(offer["request_bytes"].as_u64().unwrap() > 455);
+    assert!(!Path::new(offer["directory"].as_str().unwrap()).exists());
+    assert_eq!(recorded, executed);
     fs::write(state.join("selector-plan.json"), b"{").unwrap();
     for (receipt, expected) in [
         (json!([7, "launch failure", "ignored"]), "launch failure"),
@@ -7018,6 +7045,7 @@ fn classification_preparation_consumes_each_endpoint_and_starts_only_admitted_se
         let failed = query(&request, &selector);
         assert_eq!(failed["result"]["Err"], expected);
         assert_eq!(failed["outputs"], reply["outputs"]);
+        assert_eq!(query_transport(&request, &selector, true), failed);
     }
     fs::remove_file(state.join("selector-exit.json")).unwrap();
     let invalid = query(&request, &selector);

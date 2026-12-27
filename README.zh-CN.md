@@ -98,11 +98,17 @@ chrono-judge-registration test-owners < .chrono-harness/projects.json
 
 ## 登记查询
 
+普通 JSON 查询继续使用标准输入和输出。大批量查询由调用方用 [chrono-bulk](https://github.com/chrono-harness/chrono-harness-runner/tree/6987f8bd72036b7e46fa0acec9380b03c667067d/crates/bulk) 创建本次调用独占的 `Exchange`，指定操作名、双向管道预算与正文上限。只给本次子进程设置 `CHRONO_BULK_V1`，将 `Exchange::input` 写入 stdin。检查进程及读写成功后，将原始 stdout 交给 `finish` 核验再解码。失败时释放交换目录。嵌套查询单独协商。
+
+请求和响应分别选择通道。小于 64 MiB 且未超过对应管道限额的 JSON 直接传输，否则传递绑定私有文件、调用、方向、长度和 SHA-256 的 80 字节回执。预算不足以传递回执或核验失败时终止。协商后使用普通 JSON，忽略压缩输出选项。
+
+单向正文上限为 256 MiB，调用方可指定更小的上限。执行方法、测试归属、两种测试绑定、FILEMAP、分类视图和直接调用的 `classification-inputs-v1` 仍对输入执行 64 MiB 上限。经 Runner 接纳并以 `prepare-command-v1` 转发的请求最多 256 MiB。CI 迁移和收集的响应最多 128 MiB。判官协议、执行预算和留存证据继续执行各自的检查。
+
 登记判官的构建、测试和证明只读取本仓源码与锁定的第三方依赖。安装本仓发行后，`execution-methods` 和 `test-owners` 可直接处理 stdin。宿主执行完整登记检查时，通过 PATH 提供宿主选定的 runner 与 routes。runner 通过 `record-command-v1` 返回解码器和分类选择器的原始进程记录，routes 通过 `check-unit-assignments-v1` 校验执行单元。启用滚动日志的宿主同时安装 diagnostics。
 
 `chrono-judge-registration execution-methods` 从标准输入读取一份项目和脚本登记 JSON，沿用判官的 64 MiB 输入上限。成功时输出从操作 ID 到全部方法的 JSON 映射，包含 owner、operation、tool、argv 和已登记的 output_contract。相同操作 ID 的不同声明分别保留，供发布配方检查歧义。成功退出 0，读取、解析、登记或写出失败退出 2，错误发往标准错误。
 
-`chrono-judge-registration test-owners` 接受同一输入，按测试绑定规则验证登记，输出每个所有者对应的测试 ID 列表，包括显式测试组。宿主的发布预览读取这个映射以选择受影响单元。这些查询只读标准输入。
+`chrono-judge-registration test-owners` 接受同一输入，按测试绑定规则验证登记，输出每个所有者对应的测试 ID 列表，包括显式测试组。宿主的发布预览读取这个映射以选择受影响单元。未协商时这些查询只读标准输入。
 
 `test-bindings-v1` 读取同一份项目登记，按测试 ID 输出全部绑定。每条绑定包含 owner、action 和 operation。CI 用它按登记的终止操作执行测试，并把受影响的测试关联到所有者。
 
@@ -147,7 +153,7 @@ Linux x86_64 的 v5 平台配置可为 `present` 输入登记 `system_alias`、�
 
 ## 固定视图与路由
 
-`impact-views-v1` 供 FILEMAP 解释两个固定端点的登记。stdin 中的 `originals` 按基线、候选顺序给出两个按仓内路径索引的 UTF-8 原文表，保留换行和空白。`operation.mode` 为 `endpoints` 时提供 `base`、`candidate`、`config` 和可选的 `scheduling`。为 `request` 或 `collection` 时提供已封存的 `request`，收集时还可提供按原单元绑定的 `migration` 原件。 仅对这条命令在子进程中设置 `CHRONO_IMPACT_VIEWS_GZIP=1` 即可接收单个 gzip 成员，解压后的 JSON 字节与默认的普通 JSON 完全一致。FILEMAP 对解码结果设置 256 MiB 上限。runner 继续对传输字节执行原有输出上限。
+`impact-views-v1` 供 FILEMAP 解释两个固定端点的登记。stdin 中的 `originals` 按基线、候选顺序给出两个按仓内路径索引的 UTF-8 原文表，保留换行和空白。`operation.mode` 为 `endpoints` 时提供 `base`、`candidate`、`config` 和可选的 `scheduling`。为 `request` 或 `collection` 时提供已封存的 `request`，收集时还可提供按原单元绑定的 `migration` 原件。未设置 `CHRONO_BULK_V1` 和 `CHRONO_CI_COLLECTION_FILE` 时，仅对这条命令在子进程中设置 `CHRONO_IMPACT_VIEWS_GZIP=1` 即可接收单个 gzip 成员，解压后的 JSON 字节与默认的普通 JSON 完全一致。FILEMAP 对解码结果设置 256 MiB 上限。runner 继续对传输字节执行原有输出上限。
 
 成功响应包含两个端点的配置、登记文档、原始 schema、节点定义、现役测试别名和调度冲突，以及已修复的基线歧义。执行请求还携带输入环境的判定和请求身份。FILEMAP 负责读取原文、计算 DELTA、图闭包及最终影响。登记工具仅在需要额外读取时返回自己的 Git 观察。注册拒绝通过请求响应的 `error` 或普通端点命令的 stderr 返回，解码与进程失败退出 2。
 

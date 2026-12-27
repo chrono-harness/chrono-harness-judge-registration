@@ -1,6 +1,6 @@
 [package]
 name = "chrono-judge-registration"
-version = "0.2.8"
+version = "0.2.9"
 edition = "2024"
 publish = false
 
@@ -16,6 +16,7 @@ test = false
 bench = false
 
 [dependencies]
+chrono-bulk = { git = "https://github.com/chrono-harness/chrono-harness-runner", rev = "6987f8bd72036b7e46fa0acec9380b03c667067d" }
 flate2 = "1.1.11"
 vstd = "=0.0.0-2026-12-06-0432"
 serde_yaml_ng = "=0.10.0"

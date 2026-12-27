@@ -956,13 +956,19 @@ pub use fields::*;
 #[path = "verified_reference_syntax.rs"]
 pub mod reference_syntax;
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3464e7004ac0f9a5160b2f0849e414e93e6b8bcdedfa16c9f77e95031222411f Serialize the compiler query and decode the runner's protocol response into the caller's type.
-fn compiler_query<T: serde::de::DeserializeOwned>(request: &Value) -> Result<T> {
-    crate::runner_session::query("chrono-harness", "compiler-output-v1", None, request)
+// verus-boundary 00def9b17cbc7827a2aaf6ba59de495fdf73dc2eb7706f7265e546be2d577bc1 Send the declaration batch to compiler-output-v1 using a separate exchange under the default pipe budget.
+fn source_declarations<T: serde::de::DeserializeOwned>(request: &Value) -> Result<T> {
+    crate::runner_session::bulk_query(
+        "chrono-harness",
+        "compiler-output-v1",
+        None,
+        crate::PROJECTS_INPUT_LIMIT as u64,
+        request,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c73a9cfbd6f3ba8b7a33d3b891730098017dc83900c8ba05b72098b67154d5a6 Deserialize the declared forms and supply compiler replies through reference_verdicts to the reference syntax validator.
+// verus-boundary 02bdd374ceae9b7811fbf03a2b414364c349705f391582b24e35309ce1333443 Deserialize the declared forms and supply compiler replies through reference_verdicts to the reference syntax validator.
 pub fn validate_reference_syntax(declaration: &Value) -> Result {
     use reference_syntax::ReferenceFields;
     #[derive(serde::Deserialize)]
@@ -983,7 +989,7 @@ pub fn validate_reference_syntax(declaration: &Value) -> Result {
         serde::Deserialize::deserialize(declaration).map_err(|e| e.to_string())?;
     let Some(canonical) = reference_verdicts(forms.len(), || {
         let paths: Vec<_> = forms.iter().map(|form| &form.file).collect();
-        compiler_query(&serde_json::json!({
+        source_declarations(&serde_json::json!({
             "operation":"source-declarations", "files":[], "operations":[], "reference_paths":paths
         }))
     })?
@@ -1154,10 +1160,15 @@ fn action(v: &Value) -> Result {
     )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4735d6e394c3690f84b1c628401a8d30abefaf297b8b77722b9a66b2fd2df814 Supply the null flag and the compiler-output-v1 validation request to validate_output.
+// verus-boundary 29be0d9bb7374200816b23b24ea3961c1ea2d19970c86688e9d0c3676a467765 Supply the null flag and the compiler-output-v1 validation request to validate_output.
 pub(crate) fn output_contract(v: &Value) -> Result {
     validate_output(v.is_null(), || {
-        compiler_query(&serde_json::json!({"operation":"validate-contract","contract":v}))
+        crate::runner_session::query(
+            "chrono-harness",
+            "compiler-output-v1",
+            None,
+            &serde_json::json!({"operation":"validate-contract","contract":v}),
+        )
     })
 }
 #[cfg(not(verus_keep_ghost))]
@@ -2003,7 +2014,7 @@ pub(crate) fn reservation(v: &Value) -> Result<crate::registrations::Reservation
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e6a6560fcb2ee8ec6d89c59a12922d8b9e2338387549d925a5ff279e9f4392e5 Read FILEMAP JSON and native path components. Select v2 declarations via input_stage and enforce registered policies and configured_edges in order.
+// verus-boundary 3467a16866275d8d324c57b75c3c02f85482307c1d47835823edb2975ec54da8 Read FILEMAP JSON and native path components. Select v2 declarations via input_stage and enforce registered policies and configured_edges in order.
 pub fn filemap(v: &Value) -> Result {
     require_concrete_filemap(v)?;
     filemap_header(v)?;
@@ -2094,7 +2105,7 @@ pub fn filemap(v: &Value) -> Result {
         },
     )?;
     source_verdicts(declared_sources.len(), || {
-        compiler_query(&serde_json::json!({
+        source_declarations(&serde_json::json!({
             "operation":"source-declarations", "files":declared_sources, "operations":plan_operations, "reference_paths":[]
         }))
     })?;

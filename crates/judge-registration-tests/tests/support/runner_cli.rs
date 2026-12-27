@@ -235,7 +235,16 @@ fn retained_session() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(verus_keep_ghost))]
 fn compiler_fixture() -> Result<(), Box<dyn std::error::Error>> {
-    let query: Value = serde_json::from_reader(std::io::stdin().lock())?;
+    let cap = chrono_judge_registration::VIEW_BYTES;
+    let receiver = chrono_bulk::Receiver::from_env("compiler-output-v1", cap, cap)?;
+    let query: Value = match &receiver {
+        Some(receiver) => serde_json::from_slice(&receiver.read(std::io::stdin().lock())?)?,
+        None => serde_json::from_reader(std::io::stdin().lock())?,
+    };
+    assert_eq!(
+        query["operation"] == "source-declarations",
+        receiver.is_some()
+    );
     let reply = match query["operation"].as_str() {
         Some("source-declarations")
             if query["files"] == json!([]) && query["operations"] == json!([]) =>
@@ -294,7 +303,10 @@ fn compiler_fixture() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => return Err(format!("unexpected compiler fixture request: {query}").into()),
     };
-    serde_json::to_writer(std::io::stdout().lock(), &reply)?;
+    match receiver {
+        Some(receiver) => receiver.write(std::io::stdout().lock(), &serde_json::to_vec(&reply)?)?,
+        None => serde_json::to_writer(std::io::stdout().lock(), &reply)?,
+    }
     Ok(())
 }
 
@@ -522,7 +534,15 @@ fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
         std::io::stdout().write_all(&process)?;
         return Ok(());
     }
-    let message: Value = serde_json::from_slice(&payload)?;
+    let cap = chrono_judge_registration::VIEW_BYTES;
+    let receiver = header["env"][chrono_bulk::ENV]
+        .as_str()
+        .map(|offer| chrono_bulk::Receiver::parse("plan-classification-v1", offer, cap, cap))
+        .transpose()?;
+    let message: Value = match &receiver {
+        Some(receiver) => serde_json::from_slice(&receiver.read(&payload[..])?)?,
+        None => serde_json::from_slice(&payload)?,
+    };
     let state = Path::new(".chrono-harness/state");
     fs::write(
         state.join("selector-observed.json"),
@@ -533,6 +553,15 @@ fn record_classification() -> Result<(), Box<dyn std::error::Error>> {
         Ok(bytes) => serde_json::from_slice::<(i32, Option<String>, String)>(&bytes)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (0, None, String::new()),
         Err(e) => return Err(e.into()),
+    };
+    let plan = match receiver {
+        Some(receiver) if receipt.0 == 0 && receipt.1.is_none() => {
+            let mut stdout = Vec::new();
+            receiver.write(&mut stdout, &plan)?;
+            assert!(stdout.len() as u64 <= header["output_limit_bytes"].as_u64().unwrap());
+            stdout
+        }
+        _ => plan,
     };
     let mut invocation = vec![header["program"].clone()];
     invocation.extend_from_slice(header["args"].as_array().ok_or("command arguments")?);
@@ -614,6 +643,36 @@ fn version_contract() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn view(operation: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let cap = chrono_judge_registration::VIEW_BYTES;
+    let receiver = chrono_bulk::Receiver::from_env(operation, cap, cap)?.ok_or("no view offer")?;
+    let query: Value = serde_json::from_slice(&receiver.read(std::io::stdin().lock())?)?;
+    let state = Path::new(".chrono-harness/state");
+    let bytes = match operation {
+        "endpoint-tests" => {
+            assert_eq!(query["config"], ".chrono-harness/config.json");
+            assert_ne!(query["base"], query["candidate"]);
+            fs::write(state.join("endpoint-request.json"), query.to_string())?;
+            fs::read(state.join("endpoint-impact.json"))?
+        }
+        "global-selection" => {
+            assert_eq!(query["config"], ".chrono-harness/config.json");
+            assert!(query["base"].is_object() && query["candidate"].is_object());
+            fs::write(state.join("routes-request.json"), query.to_string())?;
+            serde_json::to_vec(&query["tests"])?
+        }
+        "check-unit-assignments-v1" => {
+            assert_eq!(query["plans"], json!({}));
+            assert_eq!(query["execution_units"]["units"]["one"]["tests"], json!([]));
+            b"null".to_vec()
+        }
+        _ => unreachable!(),
+    };
+    receiver.write(std::io::stdout().lock(), &bytes)?;
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
@@ -630,34 +689,11 @@ fn main() -> ExitCode {
             }
         }
         [op] if op == "record-command-v1" => record_classification(),
-        [op] if op == "endpoint-tests" => {
-            let query: Value = serde_json::from_reader(std::io::stdin()).unwrap();
-            assert_eq!(query["config"], ".chrono-harness/config.json");
-            assert_ne!(query["base"], query["candidate"]);
-            let state = Path::new(".chrono-harness/state");
-            std::fs::write(state.join("endpoint-request.json"), query.to_string()).unwrap();
-            let impact = std::fs::read_to_string(state.join("endpoint-impact.json")).unwrap();
-            println!("{impact}");
-            Ok(())
-        }
-        [op] if op == "global-selection" => {
-            let query: Value = serde_json::from_reader(std::io::stdin()).unwrap();
-            assert_eq!(query["config"], ".chrono-harness/config.json");
-            assert!(query["base"].is_object() && query["candidate"].is_object());
-            std::fs::write(
-                ".chrono-harness/state/routes-request.json",
-                query.to_string(),
-            )
-            .unwrap();
-            println!("{}", query["tests"]);
-            Ok(())
-        }
-        [op] if op == "check-unit-assignments-v1" => {
-            let query: Value = serde_json::from_reader(std::io::stdin()).unwrap();
-            assert_eq!(query["plans"], json!({}));
-            assert_eq!(query["execution_units"]["units"]["one"]["tests"], json!([]));
-            println!("null");
-            Ok(())
+        [op] if op == "endpoint-tests"
+            || op == "global-selection"
+            || op == "check-unit-assignments-v1" =>
+        {
+            view(op.to_str().unwrap())
         }
         [op] if op == "tool-version-v1" => version_contract(),
         [op] if op == "observed-tool-v1" => migration_tool(),

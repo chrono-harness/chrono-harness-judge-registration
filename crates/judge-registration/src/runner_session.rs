@@ -5,6 +5,49 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Open a separate selector exchange only for a negotiated preparation call.
+pub(crate) fn optional_exchange<T, F: FnOnce() -> Result<T, String>>(enabled: bool, open: F)
+    -> (out: Result<Option<T>, String>)
+    requires enabled ==> open.requires(()),
+    ensures if enabled {
+        match out {
+            Ok(Some(t)) => open.ensures((), Ok(t)),
+            Ok(None) => false,
+            Err(e) => open.ensures((), Err(e)),
+        }
+    } else { out == Ok::<Option<T>, String>(None) },
+{
+    if enabled { Ok(Some(open()?)) } else { Ok(None) }
+}
+
+fn bind_input<T, B, F: FnOnce(T, B) -> B>(exchange: Option<T>, original: B, bind: F) -> (out: B)
+    requires exchange.is_some() ==> bind.requires((exchange->Some_0, original)),
+    ensures match exchange {
+        Some(session) => bind.ensures((session, original), out),
+        None => out == original,
+    },
+{
+    match exchange {
+        Some(session) => bind(session, original),
+        None => original,
+    }
+}
+
+pub(crate) fn finish_exchange<T, F: FnOnce(T, Vec<u8>) -> Result<Vec<u8>, String>>(
+    exchange: Option<T>, bytes: Vec<u8>, finish: F,
+) -> (out: Result<Vec<u8>, String>)
+    requires exchange.is_some() ==> finish.requires((exchange->Some_0, bytes)),
+    ensures match exchange {
+        Some(t) => finish.ensures((t, bytes), out),
+        None => out == Ok::<Vec<u8>, String>(bytes),
+    },
+{
+    match exchange {
+        Some(t) => finish(t, bytes),
+        None => Ok(bytes),
+    }
+}
+
 fn close_open_session<F: FnOnce() -> Result<(), String>>(open: bool, finish: F)
     -> (out: Option<Result<(), String>>)
     requires open ==> finish.requires(()),
@@ -76,6 +119,8 @@ pub(crate) fn failure_message<F>(stderr: String, fallback: F) -> (out: String)
 }
 
 #[cfg(not(verus_keep_ghost))]
+use chrono_bulk::Exchange;
+#[cfg(not(verus_keep_ghost))]
 use serde::{Serialize, de::DeserializeOwned};
 #[cfg(not(verus_keep_ghost))]
 use std::{
@@ -106,13 +151,14 @@ impl Stream {
         super::inputs::finish_validation(result, Some(stream), |mut stream| stream.finish())
     }
 
-    // verus-boundary ca41b888f3abfcc34ede9a939493569abfcade86a971723a0105ed160563ddf9 Configure the optional process working directory and open the installed runner with OS pipes.
+    // verus-boundary 25e9a3128652ac0ef812ff1b4d6af43a32fc557da73b5a1aaf47a66a6f4e35a0 Configure the optional process working directory and open the installed runner with OS pipes.
     pub(crate) fn start(protocol: &'static str, cwd: Option<&Path>) -> Result<Self> {
         let mut command = Command::new("chrono-harness");
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
         let mut child = command
+            .env_remove(chrono_bulk::ENV)
             .arg(protocol)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -165,7 +211,7 @@ impl Drop for Stream {
 
 #[cfg(not(verus_keep_ghost))]
 /// Invoke a one-request installed tool and collect the child's original outcome.
-// verus-boundary 38133943d71636170ded00f4c403d231e0e36054185630a67684aa498bcdd271 Serialize the single request and forward it to query_bytes.
+// verus-boundary b10ca5e04021a943b44c041e19cec2a2cdc781ac31c2d760561ec586c413956c Serialize the single request and forward it to query_bytes.
 pub(crate) fn query<T: DeserializeOwned>(
     program: &str,
     operation: &str,
@@ -173,18 +219,70 @@ pub(crate) fn query<T: DeserializeOwned>(
     request: &impl Serialize,
 ) -> Result<T> {
     let bytes = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-    query_bytes(program, operation, cwd, &bytes)
+    query_bytes(program, operation, cwd, &bytes, None)
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e853d408001ae80fea2ed61acabb5131ba78789edf92fff0ff80a7df027e72a6 Bind the child process, joined stdin writer and JSON decoder to query_result and failure_message.
+// verus-boundary 37b9009a7f1a05808876407ca29753a831aead1b20cebcf359112360ab0ce842 Strip any inherited offer and give bind_input the fresh command environment and exchange input.
+pub(crate) fn configure_input<'a>(
+    exchange: Option<&'a Exchange>,
+    env: &mut std::collections::BTreeMap<String, String>,
+    bytes: &'a [u8],
+) -> &'a [u8] {
+    env.remove(chrono_bulk::ENV);
+    bind_input(exchange, bytes, |session, original| {
+        session.configure(env);
+        session.input(original)
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary a970f828dbe5547b18eaf63099cd057377f3a0329173755cc161c97b43e5badc Pass the observed host protocol limits and the native request to bulk_query.
+pub(crate) fn view<T: DeserializeOwned>(
+    program: &str,
+    operation: &str,
+    cwd: Option<&Path>,
+    protocol: &serde_json::Value,
+    request: &impl Serialize,
+) -> Result<T> {
+    let (_, pipe) = crate::schema::protocol_limits(protocol)?;
+    bulk_query(program, operation, cwd, pipe, request)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 937010a336aaeda81389bc2b2ae8a612d938d0a3903aea11454708b4725a579c Serialize the request and attach the new exchange to a single child, using the caller's supplied pipe budget.
+pub(crate) fn bulk_query<T: DeserializeOwned>(
+    program: &str,
+    operation: &str,
+    cwd: Option<&Path>,
+    pipe: u64,
+    request: &impl Serialize,
+) -> Result<T> {
+    let bytes = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    let exchange = Exchange::new(
+        operation,
+        &bytes,
+        pipe,
+        pipe,
+        crate::VIEW_BYTES,
+        crate::VIEW_BYTES,
+    )?;
+    query_bytes(program, operation, cwd, &bytes, Some(exchange))
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary f6084085b2700e9912e696f35373877864a604faf3c5b21ec737800cdcad5ac8 Bind the child process, joined stdin writer and JSON decoder to query_result and failure_message.
 fn query_bytes<T: DeserializeOwned>(
     program: &str,
     operation: &str,
     cwd: Option<&Path>,
     bytes: &[u8],
+    exchange: Option<Exchange>,
 ) -> Result<T> {
     let mut command = Command::new(program);
+    let mut env = std::collections::BTreeMap::new();
+    let bytes = configure_input(exchange.as_ref(), &mut env, bytes);
+    command.env_remove(chrono_bulk::ENV).envs(env);
     if let Some(root) = cwd {
         command.current_dir(root);
     }
@@ -214,15 +312,15 @@ fn query_bytes<T: DeserializeOwned>(
             })
         },
         || {
-            serde_json::from_slice(&output.stdout)
-                .map_err(|e| format!("{program} {operation}: {e}"))
+            let body = finish_exchange(exchange, output.stdout, Exchange::finish)?;
+            serde_json::from_slice(&body).map_err(|e| format!("{program} {operation}: {e}"))
         },
     )
 }
 
 #[cfg(not(verus_keep_ghost))]
 /// Ask the runner which launched the child for the complete original receipt.
-// verus-boundary 6f04985f150e4555c869150f2d16c33cda05da162c5be53f4430d79651814b32 Serialize the launch receipt header and pass command_input bytes to the runner.
+// verus-boundary 4305eae1474787872742026d431376c2ed83a6ebe4a9dfe9338714e1a39c19d4 Serialize the launch receipt header and pass command_input bytes to the runner.
 pub(crate) fn record<T: DeserializeOwned>(
     root: &Path,
     program: &str,
@@ -237,5 +335,11 @@ pub(crate) fn record<T: DeserializeOwned>(
         "timeout_seconds":timeout_seconds,"output_limit_bytes":output_limit_bytes,"expected_sha256":digest});
     let header = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
     let bytes = command_input(header, input);
-    query_bytes("chrono-harness", "record-command-v1", Some(root), &bytes)
+    query_bytes(
+        "chrono-harness",
+        "record-command-v1",
+        Some(root),
+        &bytes,
+        None,
+    )
 }

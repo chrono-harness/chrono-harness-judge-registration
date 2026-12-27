@@ -227,16 +227,22 @@ pub fn documents(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ea2af88fe470e67b87e786e506e13268dafcda9fcc0da542f8caf904fc903735 Supply selector process and JSON observations to selector_plan. Collect prior outputs and semantic_document paths via visit_rows and index_rows before selected_blob and endpoint_documents.
-fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Value, String> {
+// verus-boundary 040886fdbb2c89591601c725498d32d4151ab175da9d617d2b093343f3bf09a4 Open the selector exchange via optional_exchange. Bind the process and verified reply to selector_plan and resolve semantic documents against both Git endpoints.
+fn prepare(
+    req: &Request,
+    reader: &InstalledGit,
+    selector: &Path,
+    negotiated: bool,
+) -> Result<Value, String> {
     let (a, b, _) = installed_views(req, reader, None)?;
     let changed = req.delta.iter().map(|d| d.path.as_str()).collect();
     let base = a.classification_view(&changed);
     let candidate = b.classification_view(&changed);
     let protocol = &b.config()["protocol"];
     admit_selector(selector.is_absolute())?;
-    let env = serde_json::from_value(req.observations["environment"]["effective"].clone())
-        .map_err(|e| e.to_string())?;
+    let mut env: BTreeMap<String, String> =
+        serde_json::from_value(req.observations["environment"]["effective"].clone())
+            .map_err(|e| e.to_string())?;
     let (timeout, output_bytes) = crate::schema::protocol_limits(protocol)?;
     let limit = usize::try_from(output_bytes).map_err(|e| e.to_string())?;
     let prior = |field: &str| {
@@ -255,23 +261,43 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
         "binding":{"base":req.base.commit,"candidate":req.candidate.commit,"candidate_tree":req.candidate.tree,
                    "registry_digest":req.registries.digest,"context_digest":req.context.sha256}
     });
+    let encoded = crate::wire::canonical(&input)?;
+    const OPERATION: &str = "plan-classification-v1";
+    let exchange = runner_session::optional_exchange(negotiated, || {
+        chrono_bulk::Exchange::new(
+            OPERATION,
+            &encoded,
+            limit as u64,
+            limit as u64,
+            crate::VIEW_BYTES,
+            crate::VIEW_BYTES,
+        )
+    })?;
+    let bytes = runner_session::configure_input(exchange.as_ref(), &mut env, &encoded);
     let result: crate::transition::Process = runner_session::record(
         &req.candidate.root,
         selector
             .to_str()
             .ok_or("classification selector is not UTF-8")?,
-        &["plan-classification-v1".into()],
+        &[OPERATION.into()],
         &env,
         timeout,
         limit,
         &crate::inputs::file_identity(selector)?.0,
-        &crate::wire::canonical(&input)?,
+        bytes,
     )?;
     let plan: Plan = selector_plan(
         result.failure,
         result.exit_code,
         result.stderr.trim_end(),
-        || crate::wire::decode(&result.stdout_bytes),
+        || {
+            let bytes = runner_session::finish_exchange(
+                exchange,
+                result.stdout_bytes,
+                chrono_bulk::Exchange::finish,
+            )?;
+            crate::wire::decode(&bytes)
+        },
         |code| format!("classification selector exited {code}"),
     )?;
     let named = super::visit_rows(&[&a, &b], BTreeSet::new(), |named, _, &endpoint| {
@@ -328,10 +354,16 @@ fn prepare(req: &Request, reader: &InstalledGit, selector: &Path) -> Result<Valu
 
 #[cfg(not(verus_keep_ghost))]
 /// Judge pipeline input producer. Data errors preserve every completed Git read.
-// verus-boundary 34905a967a0526d18cff2afb479983cf5c16a57fc6c6e4382e46b6f0526474b4 Serialize the request-bound session result and the verified git_output entry with Serde. The session owns Git I/O.
+// verus-boundary cb7603d8234239addeda03583a85d60fb46882ff9ec69bc3266e4dce1760eac3 Forward direct library calls to the same request-bound Git session without offering a child transport.
 pub fn query(req: &Request, selector: &Path) -> Value {
+    query_transport(req, selector, false)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 5e8b52c5c9f11069f8fccdcbacea94969a09bbf686fed0b062c9e0124d774db2 Use InstalledGit::with_request for the request-bound observation and serialize the verified git_output and selector result.
+pub fn query_transport(req: &Request, selector: &Path, negotiated: bool) -> Value {
     let (result, observation) =
-        InstalledGit::with_request(req, |reader| prepare(req, reader, selector));
+        InstalledGit::with_request(req, |reader| prepare(req, reader, selector, negotiated));
     let outputs: BTreeMap<_, _> = git_output(observation).into_iter().collect();
     json!({"request_id":req.request_id,"outputs":outputs,"result":result})
 }
