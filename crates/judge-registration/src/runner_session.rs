@@ -237,7 +237,7 @@ pub(crate) fn configure_input<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 531ff1c66080d8349188b89b7d1483424dc331fbaf0ca913a99a69a5a73a446b Serialize the request and supply the observed pipe limit to the operation-specific exchange.
+// verus-boundary a970f828dbe5547b18eaf63099cd057377f3a0329173755cc161c97b43e5badc Pass the observed host protocol limits and the native request to bulk_query.
 pub(crate) fn view<T: DeserializeOwned>(
     program: &str,
     operation: &str,
@@ -246,6 +246,18 @@ pub(crate) fn view<T: DeserializeOwned>(
     request: &impl Serialize,
 ) -> Result<T> {
     let (_, pipe) = crate::schema::protocol_limits(protocol)?;
+    bulk_query(program, operation, cwd, pipe, request)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 937010a336aaeda81389bc2b2ae8a612d938d0a3903aea11454708b4725a579c Serialize the request and attach the new exchange to a single child, using the caller's supplied pipe budget.
+pub(crate) fn bulk_query<T: DeserializeOwned>(
+    program: &str,
+    operation: &str,
+    cwd: Option<&Path>,
+    pipe: u64,
+    request: &impl Serialize,
+) -> Result<T> {
     let bytes = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     let exchange = Exchange::new(
         operation,

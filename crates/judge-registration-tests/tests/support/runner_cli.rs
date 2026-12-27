@@ -235,7 +235,16 @@ fn retained_session() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(verus_keep_ghost))]
 fn compiler_fixture() -> Result<(), Box<dyn std::error::Error>> {
-    let query: Value = serde_json::from_reader(std::io::stdin().lock())?;
+    let cap = chrono_judge_registration::VIEW_BYTES;
+    let receiver = chrono_bulk::Receiver::from_env("compiler-output-v1", cap, cap)?;
+    let query: Value = match &receiver {
+        Some(receiver) => serde_json::from_slice(&receiver.read(std::io::stdin().lock())?)?,
+        None => serde_json::from_reader(std::io::stdin().lock())?,
+    };
+    assert_eq!(
+        query["operation"] == "source-declarations",
+        receiver.is_some()
+    );
     let reply = match query["operation"].as_str() {
         Some("source-declarations")
             if query["files"] == json!([]) && query["operations"] == json!([]) =>
@@ -294,7 +303,10 @@ fn compiler_fixture() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => return Err(format!("unexpected compiler fixture request: {query}").into()),
     };
-    serde_json::to_writer(std::io::stdout().lock(), &reply)?;
+    match receiver {
+        Some(receiver) => receiver.write(std::io::stdout().lock(), &serde_json::to_vec(&reply)?)?,
+        None => serde_json::to_writer(std::io::stdout().lock(), &reply)?,
+    }
     Ok(())
 }
 
