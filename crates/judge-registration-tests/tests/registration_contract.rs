@@ -3360,7 +3360,10 @@ fn scoped_execution_checks_the_declarations_behind_the_returned_bindings() {
 
 #[test]
 fn cost_filemap_views_keep_all_node_ids_and_only_the_ordered_cost_fields() {
-    let host = Host::new();
+    let mut host = paired_host("projects");
+    host.edit(support::FM, |map| {
+        map["test_costs"] = json!([{"test":"work-test", "cost":"unmeasured"}]);
+    });
     let mut request = request_fixture::sealed(&host, host.context(), false);
     let mut read = |judge: &str| {
         request["judge_id"] = json!(judge);
@@ -3374,6 +3377,17 @@ fn cost_filemap_views_keep_all_node_ids_and_only_the_ordered_cost_fields() {
     };
     let full = read("filemap");
     let costs = read("cost");
+    assert_ne!(
+        full["base"]["filemap"]["test_costs"],
+        full["candidate"]["filemap"]["test_costs"]
+    );
+    assert!(
+        costs["candidate"]["nodes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("project:work"))
+    );
+    assert_eq!(costs["git_facts"], full["git_facts"]);
     for side in ["base", "candidate"] {
         let doc = &full[side]["filemap"];
         assert!(doc.get("schema_version").is_some());
