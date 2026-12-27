@@ -129,6 +129,9 @@
 
   {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"ed03ba635d6d0033683ada08d8fa77e64635bab2","kind":"source","path":"crates/judge-registration/src/lib.rs","owner":"judge-registration"},
   {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"ed03ba635d6d0033683ada08d8fa77e64635bab2","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
+  {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"42068053534b51c272b605e2332482c7f29c916a","kind":"source","path":"crates/judge-registration/src/transition.rs","owner":"judge-registration"},
+  {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"42068053534b51c272b605e2332482c7f29c916a","kind":"test","path":"crates/judge-registration-tests/tests/registration_contract.rs","owner":"judge-registration-tests"},
+  {"requirement":"judge-registration/fixed-endpoint-registration","criterion":"42068053534b51c272b605e2332482c7f29c916a","kind":"document","path":"README.md","owner":"host"},
   {"requirement":"judge-registration/host-registry-contracts","criterion":"0eb9e3e877213baa3f30e9672f56e7bdbb2b6c89","kind":"source","path":"crates/judge-registration/src/facts.rs","owner":"judge-registration"},
   {"requirement":"judge-registration/host-registry-contracts","criterion":"0eb9e3e877213baa3f30e9672f56e7bdbb2b6c89","kind":"source","path":"crates/judge-registration/src/inputs.rs","owner":"judge-registration"},
   {"requirement":"judge-registration/host-registry-contracts","criterion":"0eb9e3e877213baa3f30e9672f56e7bdbb2b6c89","kind":"source","path":"crates/judge-registration/src/historical_git.rs","owner":"judge-registration"},

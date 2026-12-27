@@ -3359,6 +3359,59 @@ fn scoped_execution_checks_the_declarations_behind_the_returned_bindings() {
 }
 
 #[test]
+fn cost_filemap_views_keep_all_node_ids_and_only_the_ordered_cost_fields() {
+    let mut host = paired_host("projects");
+    host.edit(support::FM, |map| {
+        map["test_costs"] = json!([{"test":"work-test", "cost":"unmeasured"}]);
+    });
+    let mut request = request_fixture::sealed(&host, host.context(), false);
+    let mut read = |judge: &str| {
+        request["judge_id"] = json!(judge);
+        request.as_object_mut().unwrap().remove("request_id");
+        request["request_id"] = json!(wire::digest(&request).unwrap());
+        let (exit, reply) = request_fixture::query(&host, &request, &["filemap-views"]);
+        assert_eq!(exit, 0);
+        assert_eq!(reply["request_id"], request["request_id"]);
+        assert!(reply.get("error").is_none(), "{}", reply["error"]);
+        reply
+    };
+    let full = read("filemap");
+    let costs = read("cost");
+    assert_ne!(
+        full["base"]["filemap"]["test_costs"],
+        full["candidate"]["filemap"]["test_costs"]
+    );
+    assert!(
+        costs["candidate"]["nodes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("project:work"))
+    );
+    assert!(costs["git_facts"].is_object());
+    assert_eq!(costs["git_facts"], request["observations"]["git_facts"]);
+    assert_eq!(costs["git_facts"], full["git_facts"]);
+    for side in ["base", "candidate"] {
+        let doc = &full[side]["filemap"];
+        assert!(doc.get("schema_version").is_some());
+        let files: Vec<_> = doc["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| json!({"path":row["path"], "owner":row["owner"], "cost":row["cost"]}))
+            .collect();
+        assert!(!files.is_empty());
+        assert_eq!(
+            costs[side],
+            json!({
+                "path":full[side]["path"], "nodes":full[side]["nodes"],
+                "filemap":{"files":files, "cost_models":doc["cost_models"], "test_costs":doc["test_costs"]}
+            })
+        );
+    }
+    assert!(costs.to_string().len() < full.to_string().len());
+}
+
+#[test]
 fn filemap_projection_preserves_declared_cost_data_and_test_group_identities() {
     let mut values = support::values();
     let project = &mut values.get_mut(support::PROJECTS).unwrap()["projects"][1];

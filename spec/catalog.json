@@ -191,7 +191,8 @@
         "Same-platform Projects collection can derive a Filemap view from verified original unit registrations at both endpoints and the effective environment. Recompute the full inventory digest. Report mismatched units, commits or candidate environments.",
         "A v2 context may include GitHub branch publication provenance. Registration checks fields, identities, branch and time against the context. Workflow verifies actual GitHub runs and publication evidence. Local provenance omits this field.",
         "Native target-branch pushes use v2, run_kind=push, fixed before/after, validate.delta and retained_inputs. From the current unit or collect CI preparation, Registration reads digest-bound reports and native push data. Verify repository, target and endpoints before supplying the view. Reject source or binding mismatches.",
-        "GitHub branch provenance may include head_publication. It must contain exactly a positive integer activity, a complete nonzero commit ID head and a UTC RFC3339 timestamp published_at. Extra fields, omissions and invalid values produce E_INPUT."
+        "GitHub branch provenance may include head_publication. It must contain exactly a positive integer activity, a complete nonzero commit ID head and a UTC RFC3339 timestamp published_at. Extra fields, omissions and invalid values produce E_INPUT.",
+        "For a sealed cost request, filemap-views returns both validated registry paths and all nodes, files in order with path, owner and cost, all test costs and cost models, and the original request identity and Git observations. Other requests retain complete FILEMAP views."
       ],
       "requires": []
     },

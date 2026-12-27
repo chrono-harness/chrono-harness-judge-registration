@@ -1200,6 +1200,26 @@ fn historical_config(identity: bool, entry: bool, effective: bool) -> (out: Resu
     Ok(())
 }
 
+/// Cost reads the complete node inventory, but only these declarations from FILEMAP.
+fn cost_fields(judge: &str) -> (keys: Option<([&'static str; 3], [&'static str; 3])>)
+    ensures
+        keys.is_some() == (judge@ == "cost"@),
+        keys matches Some((document, file)) ==> {
+            &&& document[0]@ == "files"@
+            &&& document[1]@ == "test_costs"@
+            &&& document[2]@ == "cost_models"@
+            &&& file[0]@ == "path"@
+            &&& file[1]@ == "owner"@
+            &&& file[2]@ == "cost"@
+        },
+{
+    if judge == "cost" {
+        Some((["files", "test_costs", "cost_models"], ["path", "owner", "cost"]))
+    } else {
+        None
+    }
+}
+
 fn prior_filemap<'a, T, F: FnOnce(&'a T) -> Result<&'a T, &'static str>>(
     raw: Option<&'a T>, original: F, base: &'a T,
 ) -> (out: Result<&'a T, &'static str>)
@@ -1753,9 +1773,28 @@ pub(crate) fn installed_views(
 }
 #[cfg(not(verus_keep_ghost))]
 /// Resolve the same sealed request as an in-process registration consumer.
-// verus-boundary dcb072d7faba28da851467322315b6eff3e691925d00abfe860fdd834d83a19a Project both native FILEMAP values through endpoint_reply.
+// verus-boundary 6a913d3a39ab0ac45aa7c32a1cce32f37cfbc8d1222b8089cf6fbb23c892c96d Serialize the validated FILEMAP fields selected by cost_fields for both endpoints, retaining nodes and Git facts.
 pub fn filemap_views(req: &Request) -> Value {
-    endpoint_reply(req, |endpoint| endpoint.filemap_view())
+    let fields = cost_fields(&req.judge_id);
+    endpoint_reply(req, |endpoint| {
+        let mut view = endpoint.filemap_view();
+        if let Some((document, file)) = fields {
+            // Both endpoints have passed schema validation. Keep row order and
+            // all node IDs, including owners and retired test groups.
+            let map = view["filemap"].as_object_mut().expect("validated FILEMAP");
+            map.retain(|name, _| document.contains(&name.as_str()));
+            for row in map
+                .get_mut(document[0])
+                .and_then(Value::as_array_mut)
+                .expect("validated files")
+            {
+                row.as_object_mut()
+                    .expect("validated file")
+                    .retain(|name, _| file.contains(&name.as_str()));
+            }
+        }
+        view
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
