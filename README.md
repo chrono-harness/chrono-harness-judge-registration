@@ -200,6 +200,8 @@ For scoped CI transitions, send `ci-transition-v1` config (registry entry), full
 
 Read previous, candidate, additional git_facts and result. Ok contains candidate tool declarations, conversions and reusable tools plus replacements, original definitions and costs per selected retired test. Err retains registration rejection. Both business results exit 0. Decode or transport failures exit 2.
 
+`ci-transition-v1` writes plain JSON by default. Set `CHRONO_CI_TRANSITION_GZIP=1` in the child environment to receive one gzip member containing the same JSON bytes, including both endpoint views and any Git evidence. The runner applies its output limit to the bytes on the wire. This setting affects only `ci-transition-v1`. The independent `CHRONO_IMPACT_VIEWS_GZIP` setting affects only `impact-views-v1`.
+
 For full scheduling use mode full-schedule and empty retired. Read selected configurations, FILEMAPs and projects for both endpoints and all candidate test operation bindings. Preserve rejection when scheduling needs historical decoding.
 
 For full collection send `impact-views-v1` operation.mode ci-collection, sealed request and originals preserving exact UTF-8 at both endpoints. Check commits and request_id. outcome.ready supplies the same planning inputs and outcome.error retains registry errors. Only historical conversions requiring original reports produce outcome.needed units. Retrieve those originals and reuse the request and endpoint documents with units and originals lists in operation.migration. Collection rechecks selected original reports and conversions.

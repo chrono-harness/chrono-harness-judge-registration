@@ -1,4 +1,8 @@
 #![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use super::impact_views::gzip_reply;
+#[cfg(not(verus_keep_ghost))]
+use chrono_judge_registration::impact_views::gzip_reply;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -259,8 +263,48 @@ fn report_findings<T, F: Fn(&T)>(findings: &Vec<T>, report: F) -> (code: u8)
     contract_exit(findings.len())
 }
 
+fn requested(setting: Option<String>) -> (enabled: bool)
+    ensures enabled == (setting matches Some(s) && s@ == "1"@),
+{
+    match setting {
+        Some(s) => s.as_str() == "1",
+        None => false,
+    }
+}
+
+/// Only a successful query may read its own transport setting and write a reply.
+fn dispatch_reply<T, E, R, W>(query: &Query, operation: Option<&str>, reply: Result<T, E>, read: R, write: W)
+    -> (out: Result<u8, E>)
+    where R: FnOnce(&'static str) -> Option<String>, W: FnOnce(T, bool) -> Result<u8, E>,
+    requires
+        reply.is_ok() && *query == Query::CiTransition ==> read.requires(("CHRONO_CI_TRANSITION_GZIP",)),
+        reply.is_ok() && *query == Query::ImpactViews ==> read.requires(("CHRONO_IMPACT_VIEWS_GZIP",)),
+        forall|v: T, gzip: bool| reply == Ok::<T, E>(v) ==> #[trigger] write.requires((v, gzip)),
+    ensures match reply {
+        Err(e) => out == Err::<u8, E>(e),
+        Ok(v) => match query {
+            Query::CiTransition => exists|setting: Option<String>|
+                #[trigger] read.ensures(("CHRONO_CI_TRANSITION_GZIP",), setting)
+                && write.ensures((v, (setting matches Some(s) && s@ == "1"@)), out),
+            Query::ImpactViews => exists|setting: Option<String>|
+                #[trigger] read.ensures(("CHRONO_IMPACT_VIEWS_GZIP",), setting)
+                && write.ensures((v, (setting matches Some(s) && s@ == "1"@)
+                    && (operation matches Some(name) && name@ == "impact-views-v1"@)), out),
+            _ => write.ensures((v, false), out),
+        },
+    },
+{
+    let value = reply?;
+    let gzip = match query {
+        Query::CiTransition => requested(read("CHRONO_CI_TRANSITION_GZIP")),
+        Query::ImpactViews => gzip_reply(operation, requested(read("CHRONO_IMPACT_VIEWS_GZIP"))),
+        _ => false,
+    };
+    write(value, gzip)
+}
+
 fn dispatch_query<I, R, F0, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23>(
-    choice: Query, input: I,
+    choice: &Query, input: I,
         worktree_inputs: F0,
         capture_plan: F1,
         baseline_capture_plan: F2,
@@ -847,7 +891,24 @@ fn protocol_cli() -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 66cf508ffce99fe4ecf05583d8b95c4b18ec30f57dc85e5d1a9ce3e77b2b3313 Bind dispatch_entry, dispatch_query and dispatch_input_view to the native handlers, OS streams, JSON codecs and exit type.
+// verus-boundary d9053d2887c2c349765c1fa66d9d7769eb91fff8141b2f277534df693d2d1ffb Bind dispatch_reply to the shared JSON and gzip writer and flush the output stream.
+pub(crate) fn write_query_reply(
+    query: &Query,
+    operation: Option<&str>,
+    reply: Result<serde_json::Value, String>,
+    read: impl FnOnce(&'static str) -> Option<String>,
+    mut out: impl Write,
+) -> Result<u8, String> {
+    dispatch_reply(query, operation, reply, read, |value, gzip| {
+        let wrote = chrono_judge_registration::impact_views::write_reply(&mut out, &value, gzip);
+        cli_then(wrote, |()| {
+            out.flush().map(|()| 0).map_err(|e| e.to_string())
+        })
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 6bf26183875d6047dddd9122f1b24f6bda03ca317a926ebaadf5e85f1d4833db Bind dispatch_entry, dispatch_query and dispatch_input_view to the native handlers, OS streams, JSON codecs and exit type.
 fn main() -> std::process::ExitCode {
     use chrono_judge_registration as reg;
     use reg::execution::ExecutionView;
@@ -877,7 +938,7 @@ fn main() -> std::process::ExitCode {
         |query| {
             let cwd = || std::env::current_dir().map_err(|e| e.to_string());
             let result = dispatch_query(
-                query,
+                &query,
                 std::io::stdin().lock(),
                 |input| reg::worktree::query(input),
                 |input| reg::inputs::capture_plan(input),
@@ -910,16 +971,13 @@ fn main() -> std::process::ExitCode {
                 |input| cli_then(cwd(), |root| reg::impact_views::query(&root, input)),
                 |input| cli_then(cwd(), |root| reg::workflow_views::query(&root, input)),
             );
-            cli_then(result, |reply| {
-                let mut out = std::io::stdout().lock();
-                use reg::impact_views::{gzip_reply, write_reply};
-                let requested = std::env::var_os("CHRONO_IMPACT_VIEWS_GZIP").as_deref()
-                    == Some(std::ffi::OsStr::new("1"));
-                let wrote = write_reply(&mut out, &reply, gzip_reply(operation, requested));
-                cli_then(wrote, |()| {
-                    out.flush().map(|()| 0).map_err(|e| e.to_string())
-                })
-            })
+            write_query_reply(
+                &query,
+                operation,
+                result,
+                |key| std::env::var(key).ok(),
+                std::io::stdout().lock(),
+            )
         },
         |view| {
             cli_then(read_request(), |bytes| {

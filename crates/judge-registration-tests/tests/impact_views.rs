@@ -1,4 +1,4 @@
-//! FILEMAP consumes these registration responses at the process boundary.
+//! FILEMAP and CI consume these registration responses at the process boundary.
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -28,6 +28,11 @@ use chrono_registration_fixture::{CONFIG, FM, Values, load, script_pair, values}
 use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{collections::BTreeMap, path::Path};
+
+#[cfg(not(verus_keep_ghost))]
+#[expect(dead_code, reason = "Exercise query output without launching the CLI")]
+#[path = "../../judge-registration/src/main.rs"]
+mod cli;
 
 #[cfg(not(verus_keep_ghost))]
 fn originals(values: &Values) -> BTreeMap<&str, String> {
@@ -380,6 +385,135 @@ fn full_ci_schedule_retains_all_operations_for_a_colliding_test_id() {
         plans["test_operations"]["test:t"],
         json!(["execute.t", "script.st"])
     );
+}
+
+#[test]
+fn query_transport_uses_only_the_selected_switch_and_one_complete_member() {
+    use chrono_registration_fixture::PROJECTS;
+    use std::io::Read;
+    let docs = values();
+    let endpoint = json!({"config":docs[CONFIG],"filemap":docs[FM],"projects":docs[PROJECTS]});
+    let ci = json!({
+        "previous":"1".repeat(40), "candidate":"2".repeat(40),
+        "git_facts":{"evidence":"Δ"},
+        "result":{"Ok":{"previous":endpoint,"candidate":endpoint,
+            "test_operations":{"test:t":["execute.t"]}}}
+    });
+    let impact = json!({"base":endpoint,"candidate":endpoint});
+    let ci_key = "CHRONO_CI_TRANSITION_GZIP";
+    let impact_key = "CHRONO_IMPACT_VIEWS_GZIP";
+    for (name, expected, reply) in [
+        ("ci-transition-v1", Some(ci_key), ci),
+        ("impact-views-v1", Some(impact_key), impact),
+        ("filemap-view-v1", None, json!({"files":[]})),
+    ] {
+        let cli::Route::Query(query) = cli::route(Some(name), false) else {
+            panic!("missing query {name}");
+        };
+        let plain = serde_json::to_vec(&reply).unwrap();
+        for (ci, impact) in [
+            (None, None),
+            (Some("1"), None),
+            (None, Some("1")),
+            (Some("1"), Some("1")),
+            (Some("true"), Some("01")),
+            (Some("1 "), Some("0")),
+        ] {
+            let mut bytes = Vec::new();
+            let lookup = |key: &'static str| {
+                assert_eq!(Some(key), expected);
+                if key == ci_key { ci } else { impact }.map(String::from)
+            };
+            let code =
+                cli::write_query_reply(&query, Some(name), Ok(reply.clone()), lookup, &mut bytes);
+            assert_eq!(code, Ok(0));
+            if (name == "ci-transition-v1" && ci == Some("1"))
+                || (name == "impact-views-v1" && impact == Some("1"))
+            {
+                let mut decoder = flate2::bufread::GzDecoder::new(bytes.as_slice());
+                let mut decoded = Vec::new();
+                decoder.read_to_end(&mut decoded).unwrap();
+                assert_eq!(decoded, plain);
+                assert!(decoder.into_inner().is_empty());
+            } else {
+                assert_eq!(bytes, plain);
+            }
+        }
+    }
+}
+
+#[test]
+fn query_transport_propagates_query_write_finish_and_flush_errors_then_recovers() {
+    use std::io::{self, Read, Write};
+    struct Sink {
+        left: usize,
+        flush_error: bool,
+    }
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.left == 0 {
+                return Err(io::Error::other("output full"));
+            }
+            let n = self.left.min(buf.len());
+            self.left -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if self.flush_error {
+                return Err(io::Error::other("flush failed"));
+            }
+            Ok(())
+        }
+    }
+    let query = cli::Query::CiTransition;
+    let mut bytes = Vec::new();
+    let failed = cli::write_query_reply(
+        &query,
+        Some("ci-transition-v1"),
+        Err("bad request".into()),
+        |_| panic!("failed query read a switch"),
+        &mut bytes,
+    );
+    assert_eq!(failed, Err("bad request".into()));
+    assert!(bytes.is_empty());
+    let refusal = json!({"result":{"Err":"refused"}});
+    for setting in [None, Some("1")] {
+        let send = |out: &mut dyn Write| {
+            cli::write_query_reply(
+                &query,
+                Some("ci-transition-v1"),
+                Ok(refusal.clone()),
+                |_| setting.map(String::from),
+                out,
+            )
+        };
+        let mut good = Vec::new();
+        assert_eq!(send(&mut good), Ok(0));
+        if setting.is_some() {
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(good.as_slice())
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, serde_json::to_vec(&refusal).unwrap());
+        } else {
+            assert_eq!(good, serde_json::to_vec(&refusal).unwrap());
+        }
+        for left in [0, good.len() - 1] {
+            let mut sink = Sink {
+                left,
+                flush_error: false,
+            };
+            assert_eq!(send(&mut sink), Err("output full".into()));
+        }
+        let mut sink = Sink {
+            left: usize::MAX,
+            flush_error: true,
+        };
+        assert_eq!(send(&mut sink), Err("flush failed".into()));
+        bytes.clear();
+        assert_eq!(send(&mut bytes), Ok(0));
+        assert_eq!(bytes, good);
+    }
 }
 
 #[test]
