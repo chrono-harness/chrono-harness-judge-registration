@@ -100,6 +100,65 @@ mod native {
         }
     }
 
+    fn check_bindings(clause: &str, function: &str) {
+        for name in ["window", "cfg", "external", "external_body", "verify"] {
+            let expr = clause.replace("window", name);
+            let source = format!(
+                "#[cfg(verus_keep_ghost)]\nuse vstd::prelude::*;\n\n#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures\n    {expr},\n))]\n{function}\n"
+            );
+            assert_eq!(check(&source, true), Ok(()), "{source}");
+            assert!(check(&source, false).unwrap_err().contains(": register"));
+        }
+    }
+
+    #[test]
+    fn pattern_bindings_are_not_exclusion_attributes() {
+        check_bindings(
+            "match out { Some(window) => window == x, None => false }",
+            "pub fn wrap(x: u8) -> Option<u8> { Some(x) }",
+        );
+    }
+
+    #[test]
+    fn quantified_bindings_are_not_exclusion_attributes() {
+        check_bindings(
+            "forall|window: int| 0 <= window < x.len() ==> #[trigger] out[window] == x[window]",
+            "pub fn same(x: &[u8]) -> &[u8] { x }",
+        );
+    }
+
+    #[test]
+    fn spec_bindings_do_not_hide_exclusions() {
+        let post = POST.replace("r == n + 1", "match r { cfg => cfg == n + 1 }");
+        for attr in [
+            "cfg(any())",
+            "verifier::external",
+            "verifier::external_body",
+            "verifier::verify",
+            "cfg_attr(unix, cfg_attr(windows, verifier::external))",
+        ] {
+            for source in [
+                format!("#[{attr}]{post}{RULE}"),
+                format!("{post}#[cfg_attr(unix, inline, {attr})]{RULE}"),
+                format!("#[{attr}] mod outer {{ {post}{RULE} }}"),
+                format!(
+                    "{}{RULE}",
+                    post.replace("match", &format!("#[{attr}] match"))
+                ),
+            ] {
+                let error = check(&source, true).unwrap_err();
+                assert!(error.contains("next: missing"), "{source}: {error}");
+            }
+        }
+        for malformed in [
+            post.replace("verus_keep_ghost", "unix"),
+            post.replace("))]", "), inline)]"),
+        ] {
+            let error = check(&format!("{malformed}{RULE}"), true).unwrap_err();
+            assert!(error.contains("next: missing"), "{malformed}: {error}");
+        }
+    }
+
     #[test]
     fn syntax_errors_preserve_the_first_failing_child_and_its_line() {
         let source = "mod outer {\n fn first() { let _ = ~; }\n fn second() { let _ = ~; }\n}";
