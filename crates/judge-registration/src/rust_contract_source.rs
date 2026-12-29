@@ -745,6 +745,33 @@ fn excludes_token(t: &str) -> (excludes: bool)
     t == "cfg" || t == "external" || t == "external_body" || t == "verify"
 }
 
+// Only the exact configured spec has expression tokens. There, '#' opens an
+// attribute and its matching ']' returns to the expression (e.g. #[trigger] x).
+fn exclusion_step(spec_body: bool, depth: Option<u32>, t: &str) -> (out: (Option<u32>, bool))
+    ensures
+        out.1 == ((!spec_body || depth.is_some()) && (t@ == "cfg"@ || t@ == "external"@
+            || t@ == "external_body"@ || t@ == "verify"@)),
+        out.0 == match depth {
+            None => if t@ == "#"@ || t@ == "#!"@ { Some(0u32) } else { None },
+            Some(n) => if n == u32::MAX { depth }
+                else if t@ == "["@ { Some((n+1) as u32) }
+                else if t@ == "]"@ && n == 1 { None }
+                else if t@ == "]"@ && n > 1 { Some((n-1) as u32) }
+                else { depth },
+        },
+{
+    let excludes = (!spec_body || depth.is_some()) && excludes_token(t);
+    let next = match depth {
+        None => if t == "#" || t == "#!" { Some(0) } else { None },
+        Some(n) => if n == u32::MAX { depth }
+            else if t == "[" { Some(n+1) }
+            else if t == "]" && n == 1 { None }
+            else if t == "]" && n > 1 { Some(n-1) }
+            else { depth },
+    };
+    (next, excludes)
+}
+
 fn ghost_mode(t: &str) -> (skip: bool)
     ensures skip == (t@ == "spec"@ || t@ == "proof"@),
 {
@@ -884,20 +911,25 @@ mod native {
         super::nonproduction(&attr_name(attr, source), single)
     }
 
-    // verus-boundary 380299b44c9a220c6870708081c79d5c6abb9444c0f89712efd8cbd328195f32 Supply attribute spellings and native token folds to excluded_attribute and after_delimiter.
+    // verus-boundary 0fbb691f207b96756460d7ea9f091fbfd4d57b1307ea0ff3ccb9356e002a4e1a Supply Tree-sitter node identity and ordered tokens to excluded_attribute, after_delimiter and exclusion_step.
     fn can_exclude(attr: Node<'_>, source: &str) -> bool {
         let name = attr_name(attr, source);
         super::excluded_attribute(
             &name,
             name == "cfg" && joined(attr, source) == "cfg(not(test))",
             || {
+                let spec = config_spec(attr, source);
                 super::after_delimiter(
                     &attr_args(attr),
                     |_, node| spelling(*node, source) == ",",
                     |node| {
+                        let spec_body = spec == Some(*node);
+                        let mut depth = None;
                         let mut excludes = false;
                         tokens(*node, source, &mut |token| {
-                            excludes |= super::excludes_token(token)
+                            let (next, hit) = super::exclusion_step(spec_body, depth, token);
+                            depth = next;
+                            excludes |= hit;
                         });
                         excludes.then_some(true)
                     },

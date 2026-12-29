@@ -130,12 +130,14 @@ mod native {
     #[test]
     fn spec_bindings_do_not_hide_exclusions() {
         let post = POST.replace("r == n + 1", "match r { cfg => cfg == n + 1 }");
+        assert_eq!(check(&format!("{post}{RULE}"), true), Ok(()));
         for attr in [
             "cfg(any())",
             "verifier::external",
             "verifier::external_body",
             "verifier::verify",
             "cfg_attr(unix, cfg_attr(windows, verifier::external))",
+            "cfg_attr(unix, doc = include_str!(env![\"FILE\"]), verifier::verify)",
         ] {
             for source in [
                 format!("#[{attr}]{post}{RULE}"),
@@ -154,8 +156,10 @@ mod native {
             post.replace("verus_keep_ghost", "unix"),
             post.replace("))]", "), inline)]"),
         ] {
-            let error = check(&format!("{malformed}{RULE}"), true).unwrap_err();
-            assert!(error.contains("next: missing"), "{malformed}: {error}");
+            for extra in ["", POST] {
+                let error = check(&format!("{malformed}{extra}{RULE}"), true).unwrap_err();
+                assert!(error.contains("next: missing"), "{malformed}: {error}");
+            }
         }
     }
 
