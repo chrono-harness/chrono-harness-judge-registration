@@ -569,6 +569,56 @@ fn rust_child<V, R>(invocation: bool, name: &str, kind: &str, parse_block: V, ru
     if verus_child(invocation, name, kind) { parse_block() } else { rust() }
 }
 
+fn ghost_guard(attr: &str, guard: Option<&str>) -> (yes: bool)
+    ensures yes == (attr@ == "cfg"@ && (guard matches Some(g) && g@ == "verus_keep_ghost"@)),
+{
+    attr == "cfg" && guard == Some("verus_keep_ghost")
+}
+
+// Only a directly guarded proof statement may explain an error in a Rust token tree.
+pub(crate) fn proof_statement(parent: &str, function: bool, guarded: bool, path: &str) -> (yes: bool)
+    ensures yes == (parent@ == "block"@ && function && guarded
+        && (path@ == "proof"@ || path@ == "vstd::prelude::proof"@)),
+{
+    parent == "block" && function && guarded
+        && (path == "proof" || path == "vstd::prelude::proof")
+}
+
+fn possible_shadow(token: &str) -> (yes: bool)
+    ensures yes == (token@ == "*"@ || token@ == "proof"@ || token@ == "vstd"@),
+{
+    token == "*" || token == "proof" || token == "vstd"
+}
+
+// Bare proof! needs a prelude import. A conflicting binding defeats the inference.
+pub(crate) fn proof_binding(kind: &str, name: &str, import: &str, guarded: bool, conflict: bool) -> (out: Option<bool>)
+    ensures out == if kind@ == "use_declaration"@ {
+        if import@ == "vstd::prelude::*"@ || import@ == "vstd::prelude::proof"@ { Some(guarded) }
+        else if conflict { Some(false) } else { None }
+    } else if (kind@ == "macro_definition"@ && name@ == "proof"@)
+        || ((kind@ == "mod_item"@ || kind@ == "extern_crate_declaration"@) && name@ == "vstd"@)
+        { Some(false) } else { None },
+{
+    if kind == "use_declaration" {
+        if import == "vstd::prelude::*" || import == "vstd::prelude::proof" { Some(guarded) }
+        else if conflict { Some(false) } else { None }
+    } else if (kind == "macro_definition" && name == "proof")
+        || ((kind == "mod_item" || kind == "extern_crate_declaration") && name == "vstd")
+        { Some(false) } else { None }
+}
+
+pub(crate) fn rust_token_tree<G, P, R>(name: &str, kind: &str, ghost: G, proof_block: P, rust: R)
+    -> (out: Result<(), String>)
+    where G: FnOnce() -> bool, P: FnOnce() -> Result<(), String>, R: FnOnce() -> Result<(), String>,
+    requires ghost.requires(()), proof_block.requires(()), rust.requires(()),
+    ensures if name@ == "proof"@ && kind@ == "token_tree"@ {
+        (ghost.ensures((), true) && proof_block.ensures((), out))
+            || (ghost.ensures((), false) && rust.ensures((), out))
+    } else { rust.ensures((), out) },
+{
+    if name == "proof" && kind == "token_tree" && ghost() { proof_block() } else { rust() }
+}
+
 #[verifier::prophetic]
 spec fn child_passed<C: Fn(u32) -> Result<(), String>>(child: C, i: u32) -> bool {
     exists|result:Result<(),String>| result.is_ok() && #[trigger] child.ensures((i,), result)
@@ -1022,16 +1072,17 @@ mod native {
             .unwrap_or_default()
     }
 
+    // verus-boundary 1ed386a67d611fa8c95f56eb9007d1b3e6e7fd5ec11c885a65c694a93dfdf900 Read named child nodes recursively for data_children.
+    fn data(node: Node<'_>) -> bool {
+        super::data_children(node.kind(), node.child_count(), |i| {
+            node.child(i).filter(|n| n.is_named()).map(data)
+        })
+    }
+
     // A bare thread_local! may resolve to a macro that generates items.
     // Only admit standard declarations whose entire body parses as data.
-    // verus-boundary 084a28bb14411b6f99a87c2e37c480c3cbeebeb1e4292f65a1394c46037d7864 Read macro paths, token spans and parser children for thread_items, thread_data and selected_list.
+    // verus-boundary b6f632bb0cb25b300c480f1d45eaca907abbb27635684445c693a528238636a2 Read macro paths, token spans and parser children for thread_items, thread_data and selected_list.
     fn standard_thread_locals(node: Node<'_>, source: &str) -> bool {
-        // verus-boundary 1ed386a67d611fa8c95f56eb9007d1b3e6e7fd5ec11c885a65c694a93dfdf900 Read named child nodes recursively for data_children.
-        fn data(node: Node<'_>) -> bool {
-            super::data_children(node.kind(), node.child_count(), |i| {
-                node.child(i).filter(|n| n.is_named()).map(data)
-            })
-        }
         let items = super::thread_items(
             node.child_by_field_name("macro")
                 .map(|n| spelling(n, source)),
@@ -1160,7 +1211,103 @@ mod native {
         Ok((block, tree))
     }
 
-    // verus-boundary 34b6af9e7bae25d3e3f7cfa470152dbcf848a5acb9ad76549088571700faabd7 Supply Tree-sitter flags, children and recursive grammar readers to rust_errors and rust_child.
+    // verus-boundary 8de4be6b855cf02d8ada49edee76ed38b60f99808e0d07750089aef9f785302c Supply the preceding Tree-sitter attribute name and sole argument to ghost_guard.
+    fn guarded(node: Node<'_>, source: &str) -> bool {
+        let Some(attr) = std::iter::successors(node.prev_named_sibling(), Node::prev_named_sibling)
+            .find(|n| !comment(*n))
+            .filter(|n| n.kind() == "attribute_item")
+            .and_then(|n| n.named_child(0))
+        else {
+            return false;
+        };
+        let guard = super::sole_argument(&attr_args(attr)).map(|arg| spelling(*arg, source));
+        super::ghost_guard(&attr_name(attr, source), guard)
+    }
+
+    // verus-boundary 35c4837df146f5129fddcb8ca33b3f62a95c39eb3830251c9033d07f3a059a73 Supply Tree-sitter macro paths, enclosing scopes, use tokens and item names to proof_statement, selected_list and proof_binding.
+    fn ghost_proof(node: Node<'_>, source: &str) -> bool {
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        let path = node
+            .child_by_field_name("macro")
+            .map(|n| joined(n, source))
+            .unwrap_or_default();
+        let scopes = std::iter::successors(Some(parent), Node::parent)
+            .take_while(|n| n.kind() != "mod_item");
+        let function = scopes.clone().any(|n| n.kind() == "function_item");
+        if !super::proof_statement(parent.kind(), function, guarded(node, source), &path) {
+            return false;
+        }
+        let bindings: Vec<_> = scopes
+            .filter(|n| matches!(n.kind(), "block" | "source_file" | "declaration_list"))
+            .flat_map(named)
+            .filter(|n| {
+                matches!(
+                    n.kind(),
+                    "use_declaration"
+                        | "macro_definition"
+                        | "mod_item"
+                        | "extern_crate_declaration"
+                )
+            })
+            .collect();
+        let Ok(count) = u32::try_from(bindings.len()) else {
+            return false;
+        };
+        super::selected_list(false, path == "proof", count, |i| {
+            let item = bindings[i as usize];
+            let name = item
+                .child_by_field_name("alias")
+                .or_else(|| item.child_by_field_name("name"))
+                .map(|n| spelling(n, source))
+                .unwrap_or_default()
+                .trim_start_matches("r#");
+            let mut conflict = false;
+            let import = item
+                .child_by_field_name("argument")
+                .map(|arg| {
+                    let mut value = String::new();
+                    tokens(arg, source, &mut |t| {
+                        conflict |= super::possible_shadow(t.trim_start_matches("r#"));
+                        value.push_str(t);
+                    });
+                    value
+                })
+                .unwrap_or_default();
+            super::proof_binding(item.kind(), name, &import, guarded(item, source), conflict)
+        })
+    }
+
+    // Keep the entire original brace span. An opaque nested macro cannot
+    // discharge a Rust parse error simply by hiding its arguments from Verus.
+    // verus-boundary 84368e92cadee1cba02b0471c715e91070672f25ff2aa430f7f2dd953dd884ec Pass original Tree-sitter delimiters, Verus parse and named nodes through delimited, verify_parse and data_children.
+    fn verify_proof(body: Node<'_>, source: &str, path: &str) -> Result<(), String> {
+        let offset = body.start_position().row;
+        let text = spelling(body, source);
+        let report = || {
+            format!(
+                "{path}:{}: could not parse production Rust/Verus syntax",
+                offset + 1
+            )
+        };
+        let closed = body
+            .child_count()
+            .checked_sub(1)
+            .and_then(|i| body.child(i))
+            .is_some_and(|end| !end.is_missing() && end.kind() == "}");
+        let valid = super::delimited(
+            text.as_bytes().first().copied(),
+            text.as_bytes().last().copied(),
+            closed,
+        );
+        super::parse_result(!valid, report)?;
+        let tree = parse(tree_sitter_verus::LANGUAGE.into(), text)?;
+        verify_parse(tree.root_node(), path, offset)?;
+        super::parse_result(!data(tree.root_node()), report)
+    }
+
+    // verus-boundary 954a061f06e9ef28897b86bca14115304fe9d66cb07efdf65a88b3eabb663c11 Supply Tree-sitter flags, children and recursive grammar readers to rust_errors, rust_child and rust_token_tree.
     fn verify_rust_parse(node: Node<'_>, source: &str, path: &str) -> Result<(), String> {
         super::rust_errors(
             node.is_error(),
@@ -1188,7 +1335,15 @@ mod native {
                         parse_verus_body(child, source, path, child.start_position().row)
                             .map(|_| ())
                     },
-                    || verify_rust_parse(child, source, path),
+                    || {
+                        super::rust_token_tree(
+                            name,
+                            child.kind(),
+                            || ghost_proof(node, source),
+                            || verify_proof(child, source, path),
+                            || verify_rust_parse(child, source, path),
+                        )
+                    },
                 )
             },
         )

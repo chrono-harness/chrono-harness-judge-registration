@@ -5,6 +5,26 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn proof_syntax_needs_its_original_context_and_propagates_parser_errors() {
+    use super::registration::rust_contract_source::{proof_statement, proof_binding, rust_token_tree};
+    proof {
+        reveal_strlit("proof"); reveal_strlit("other"); reveal_strlit("other::proof");
+        reveal_strlit("vstd::prelude::proof"); reveal_strlit("vstd::prelude::*");
+        reveal_strlit("macro_definition"); reveal_strlit("use_declaration");
+    }
+    super::expect(proof_statement("block", true, true, "vstd::prelude::proof"));
+    super::expect(proof_statement("block", true, true, "proof"));
+    super::expect(!proof_statement("block", true, true, "other::proof"));
+    super::expect(!proof_statement("block", true, false, "proof"));
+    super::expect(proof_binding("use_declaration", "", "vstd::prelude::*", true, true) == Some(true));
+    super::expect(proof_binding("macro_definition", "proof", "", false, false) == Some(false));
+    let guarded = || -> (r:bool) ensures r, { true };
+    let pass = || -> (r:Result<(),String>) ensures r.is_ok(), { Ok(()) };
+    let fail = || -> (r:Result<(),String>) ensures r.is_err(), { Err(String::new()) };
+    super::expect(rust_token_tree("proof", "token_tree", guarded, fail, pass).is_err());
+    super::expect(rust_token_tree("other", "token_tree", guarded, pass, fail).is_err());
+}
+
 fn check_rust_contracts_expectations() {
     use super::registration::rust_contracts::{admit_root, consumes_source, root_ownership, RootError, RootOwner};
     super::expect(matches!(root_ownership("verus", "api", "api", Some("tests")), Some(RootOwner::Production)));
@@ -132,6 +152,98 @@ mod native {
             let errors = self.check(None).unwrap().join("\n");
             assert!(errors.contains(text), "{errors:?} did not contain {text:?}");
         }
+    }
+
+    const GHOST_PROOF: &str = r#"#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(n => ensures n == a.len()))]
+pub fn length(a: &[u8]) -> usize {
+    let b = a;
+    #[cfg(verus_keep_ghost)]
+    vstd::prelude::proof! { assert(a@ =~= b@); }
+    b.len()
+}"#;
+
+    fn proof_host() -> Host {
+        let host = Host::new();
+        std::fs::write(
+            host.dir.path().join(ROOT),
+            "#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]\nmod page;",
+        )
+        .unwrap();
+        host
+    }
+
+    #[test]
+    fn ghost_proofs_preserve_the_production_function_and_its_obligations() {
+        let mut host = proof_host();
+        let path = host.dir.path().join(SOURCE);
+        for spelling in ["proof!", "vstd::prelude::proof!"] {
+            for operator in ["==", "=~="] {
+                let source = GHOST_PROOF
+                    .replace("vstd::prelude::proof!", spelling)
+                    .replace("=~=", operator);
+                std::fs::write(&path, &source).unwrap();
+                assert_eq!(
+                    host.check(Some("api")).unwrap(),
+                    Vec::<String>::new(),
+                    "{source}"
+                );
+                for contract in [
+                    "",
+                    "#[cfg_attr(verus_keep_ghost, verus_spec(n => ensures true))]",
+                ] {
+                    let missing = source.replace(source.lines().nth(3).unwrap(), contract);
+                    std::fs::write(&path, missing).unwrap();
+                    host.rejects("page.rs:5: length: missing a production Verus ensures contract");
+                }
+            }
+        }
+        std::fs::write(&path, GHOST_PROOF).unwrap();
+        host.map["execution_plans"]["test:api-tests"]["operations"] = json!(["contracts"]);
+        host.rejects("schedule prove in test:api-tests");
+        host.map["execution_plans"]["test:api-tests"]["operations"] = json!(["contracts", "prove"]);
+        host.map["files"][0]["verification"]["roots"] = json!([]);
+        host.rejects("page.rs): register a production Verus root");
+    }
+
+    #[test]
+    fn only_guarded_proofs_with_complete_verus_syntax_can_explain_a_rust_error() {
+        let host = proof_host();
+        let bare = GHOST_PROOF.replace("vstd::prelude::proof!", "proof!");
+        for invalid in [
+            GHOST_PROOF.replace("=~= b@", "=~="),
+            bare.replace("=~= b@", "=~="),
+            bare.replace("); }", "); assert(true && ); }"),
+            bare.replace("assert(a@ =~= b@);", "other!(a@ =~= );"),
+            bare.replace("); }", ");"),
+            bare.replace("proof!", "other!"),
+            bare.replace("proof!", "other::proof!"),
+            bare.replace("use vstd::prelude::*;", "use other::proof;"),
+            bare.replacen("#[cfg(verus_keep_ghost)]", "#[cfg(test)]", 1),
+            bare.replace("let b", "macro_rules! proof { ($($t:tt)*) => {} }\nlet b"),
+            bare.replace("let b", "use other::proof;\nlet b"),
+            GHOST_PROOF.replace("let b", "mod vstd {}\nlet b"),
+            GHOST_PROOF.replace("let b", "extern crate other as vstd;\nlet b"),
+            bare.replace("    #[cfg(verus_keep_ghost)]", ""),
+            bare.replace("    #[cfg(verus_keep_ghost)]", "    #[cfg(test)]"),
+            bare.replace(
+                "    #[cfg(verus_keep_ghost)]",
+                "    #[cfg(verus_keep_ghost)] let _ = 1;",
+            ),
+            format!("{bare}\nfn broken() {{ let _ = ~; }}"),
+        ] {
+            std::fs::write(host.dir.path().join(SOURCE), &invalid).unwrap();
+            let errors = host.check(Some("api")).unwrap().join("\n");
+            assert!(
+                errors.contains("could not parse production Rust/Verus syntax"),
+                "{invalid}\n{errors}"
+            );
+        }
+        let multiline = bare.replace("assert(a@ =~= b@);", "\nassert(a@ =~= );\n");
+        std::fs::write(host.dir.path().join(SOURCE), multiline).unwrap();
+        host.rejects("page.rs:9: could not parse production Rust/Verus syntax");
     }
 
     fn paired_host() -> Host {
