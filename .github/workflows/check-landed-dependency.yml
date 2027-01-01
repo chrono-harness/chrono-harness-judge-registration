@@ -75,7 +75,7 @@ jobs:
           persist-credentials: false
       - name: Install the verified landing checkout
         id: checkout-tool
-        uses: chrono-harness/chrono-harness-host-release@c2ec4a523aaeb6d529648e54ea0a0b7f68b6d9f2
+        uses: chrono-harness/chrono-harness-host-release@f61f5bff27df27b286be76349b16f0b8ecf7cfa1
       - name: Verify the landed commit belongs to protected dev
         working-directory: source
         shell: bash
