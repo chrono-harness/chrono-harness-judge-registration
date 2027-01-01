@@ -8,7 +8,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'chrono-harness/chrono-harness-ci@component-actions/stable'
         - 'chrono-harness/chrono-harness-host-release@f61f5bff27df27b286be76349b16f0b8ecf7cfa1'
-        - 'jdx/mise-action@v5.7.1'
+        - 'jdx/mise-action@v5.8.0'
     '.github/workflows/check.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
@@ -34,7 +34,7 @@ workflows:
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
         - 'chrono-harness/chrono-harness-host-release@f61f5bff27df27b286be76349b16f0b8ecf7cfa1'
-        - 'jdx/mise-action@v5.7.1'
+        - 'jdx/mise-action@v5.8.0'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -164,8 +164,8 @@ dependencies:
         repo_id: 1467653678
         uses:
             - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
-    'jdx/mise-action@v5.7.1':
-        ref: 'v5.7.1'
-        commit: 'sha1-a5ec3d509d64a7ab52a24d42140b1d69468bb72d'
+    'jdx/mise-action@v5.8.0':
+        ref: 'v5.8.0'
+        commit: 'sha1-52c224d3fd1306f28093070a2459b5ad26d3fcf7'
         owner_id: 216188
         repo_id: 738284564
